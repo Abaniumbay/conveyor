@@ -2,6 +2,8 @@ import { NoChangesError } from "../../src/codehost/types";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../src/plugins/github/shared/adapter";
 import { GitHubCodeHost } from "../../src/plugins/github/code/codehost";
 import { afterEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
+import { criterionTextHash } from "../../src/db/review-records";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1494,17 +1496,271 @@ describe("criterion tools through the dispatcher", () => {
   });
 });
 
+describe("criterion batches", () => {
+  const events = (w: Awaited<ReturnType<typeof world>>) =>
+    (w.store.sqlite().query("SELECT payload_json AS p, issue_id AS issue FROM events WHERE type = 'criterion.approvalChanged' ORDER BY rowid").all() as Array<{ p: string; issue: string }>)
+      .map((row): Record<string, unknown> => ({ ...JSON.parse(row.p) as Record<string, unknown>, issue: row.issue }));
+  const rows = (w: Awaited<ReturnType<typeof world>>) => w.store.sqlite().query("SELECT * FROM criterion_approvals ORDER BY criterion_id").all();
+  const dispatch = (w: Awaited<ReturnType<typeof world>>, name: string, input: unknown, live = "head1") =>
+    dispatchTool(
+      { name, input, actor: { id: "kaveh", name: "K", title: "T" } as never, grant: { runId: "run1", stageId: "review", issueScoped: true, actor: null, tasks: new Set([name]) } },
+      { registry, deps: () => w.deps, liveHeadSha: async () => live, store: w.store },
+    );
+  const seed = (w: Awaited<ReturnType<typeof world>>, criterionId: string, headSha: string, text = criterionText[criterionId]!) =>
+    w.store.criterionApprovals().approve({ issueId: "i1", criterionId, reviewer: "seed", headSha, checkedAt: "2026-01-01T00:00:00.000Z", textHash: criterionTextHash(text) });
+  const criterionText: Record<string, string> = { a: "It works", b: "It is fast", c: "Third" };
+  const BODY3 = BODY.replace("- [ ] [Manual]", "- [ ] Third <!-- conveyor:criterion:c -->\n- [ ] [Manual]");
+  const CHECK = "change.checkCriterion";
+  const UNCHECK = "change.uncheckCriterion";
+  const both = [CHECK, UNCHECK];
+
+  test("AC-1.1 AC-26.1 a batch approves every requested criterion at the head, one event each", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(rows(w)).toMatchObject([
+      { criterion_id: "a", head_sha: "head1", reviewer: "kaveh", text_hash: criterionTextHash("It works") },
+      { criterion_id: "b", head_sha: "head1", reviewer: "kaveh", text_hash: criterionTextHash("It is fast") },
+    ]);
+    expect(events(w)).toEqual([
+      { criterionId: "a", approved: true, headSha: "head1", issue: "i1" },
+      { criterionId: "b", approved: true, headSha: "head1", issue: "i1" },
+    ]);
+    const loaded = (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
+    expect((await run("change.criteriaChecked", { context: ctx({ item: { criteria: [{ id: "a", text: "x", manual: false }, { id: "b", text: "y", manual: false }, { id: "m", text: "[Manual] z", manual: true }] } as never, change: loaded }) })).status).toBe("pass");
+    expect(w.host.calls.filter(([n]) => n === "checklist")).toHaveLength(1);
+  });
+
+  test("AC-1.2 a batch moves an approval of an older head to the new head", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head0");
+    const before = events(w).length;
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(rows(w)).toMatchObject([{ criterion_id: "a", head_sha: "head1" }, { criterion_id: "b", head_sha: "head1" }]);
+    expect(events(w).slice(before)).toMatchObject([{ criterionId: "a", approved: true, headSha: "head1" }, { criterionId: "b", approved: true, headSha: "head1" }]);
+  });
+
+  test("AC-2.1 AC-27.1 a batch withdrawal deletes every requested row, one event each", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head1"); seed(w, "b", "head1");
+    const before = events(w).length;
+    await dispatch(w, UNCHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(rows(w)).toEqual([]);
+    expect(events(w).slice(before)).toEqual([{ criterionId: "a", approved: false, headSha: null, issue: "i1" }, { criterionId: "b", approved: false, headSha: null, issue: "i1" }]);
+  });
+
+  test("AC-3.1 AC-4.1 the legacy single-id calls keep their response", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    expect(await dispatch(w, CHECK, { criterionId: "a", headSha: "head1" })).toEqual({ criterionId: "a", headSha: "head1" });
+    expect(rows(w)).toHaveLength(1);
+    expect(events(w)).toMatchObject([{ criterionId: "a", approved: true }]);
+    expect(await dispatch(w, UNCHECK, { criterionId: "a", headSha: "head1" })).toEqual({ criterionId: "a", headSha: "head1" });
+    expect(rows(w)).toEqual([]);
+    expect(events(w)[1]).toMatchObject({ criterionId: "a", approved: false });
+  });
+
+  test("AC-6.1 AC-7.1 an empty list, or both forms, is rejected before anything is read or written", async () => {
+    for (const name of both) {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      seed(w, "a", "head1");
+      const snapshot = rows(w);
+      const before = events(w).length;
+      await expect(dispatch(w, name, { criterionIds: [], headSha: "head1" })).rejects.toThrow("criterionIds");
+      await expect(dispatch(w, name, { criterionId: "a", criterionIds: ["a", "b"], headSha: "head1" })).rejects.toBeInstanceOf(TaskInputError);
+      await expect(dispatch(w, name, { headSha: "head1" })).rejects.toBeInstanceOf(TaskInputError);
+      expect(rows(w)).toEqual(snapshot);
+      expect(events(w)).toHaveLength(before);
+      expect(w.host.calls).toEqual([]);
+      const schema = z.toJSONSchema(registry.require(name).input!, { io: "input", unrepresentable: "any" }) as { type: string; properties: Record<string, unknown> };
+      expect(schema.type).toBe("object");
+      expect(Object.keys(schema.properties)).toEqual(expect.arrayContaining(["criterionId", "criterionIds", "headSha"]));
+    }
+  });
+
+  test("AC-8.1 AC-8.2 a repeated id records one row and one event", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    await dispatch(w, CHECK, { criterionIds: ["a", "a", "b"], headSha: "head1" });
+    expect(rows(w)).toHaveLength(2);
+    expect(events(w)).toMatchObject([{ criterionId: "a" }, { criterionId: "b" }]);
+    await dispatch(w, UNCHECK, { criterionIds: ["a", "a", "b"], headSha: "head1" });
+    expect(events(w).slice(2)).toEqual([{ criterionId: "a", approved: false, headSha: null, issue: "i1" }, { criterionId: "b", approved: false, headSha: null, issue: "i1" }]);
+  });
+
+  test("AC-11.1 approvals of a batch stop counting when the head moves", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    const checked = async () => {
+      const loaded = (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
+      const item = { criteria: [{ id: "a", text: "x", manual: false }, { id: "b", text: "y", manual: false }, { id: "m", text: "[Manual] z", manual: true }] };
+      return { loaded, result: await run("change.criteriaChecked", { context: ctx({ item: item as never, change: loaded }) }) };
+    };
+    expect((await checked()).result.status).toBe("pass");
+    const moved = await world({ body: PR_BODY, change: request({ headSha: "head2" }) }, true, BODY);
+    seed(moved, "a", "head1"); seed(moved, "b", "head1");
+    const loaded = (await run("change.load", { context: {}, deps: moved.deps }) as Pass).output as ChangeContext;
+    expect(loaded.criteria.map((c) => c.approval)).toEqual([null, null, null]);
+    const result = await run("change.criteriaChecked", { context: ctx({ item: { criteria: [{ id: "a", text: "x", manual: false }, { id: "b", text: "y", manual: false }] } as never, change: loaded }) }) as Fail;
+    expect(result.message).toContain("head2");
+    expect(result.message).toMatch(/\ba\b.*\bb\b/);
+  });
+
+  test("AC-12.1 editing one criterion's text drops only its approval", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    const issue = w.store.getIssue("i1")!;
+    w.store.upsertIssue({ ...issue, body: BODY.replace("It works", "It works well"), sourceUpdatedAt: "2026-01-02T00:00:00Z" });
+    const loaded = (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
+    expect(loaded.criteria.map((c) => [c.id, c.approval !== null])).toEqual([["a", false], ["b", true], ["m", false]]);
+  });
+
+  test("AC-18.1 AC-18.2 unknown ids refuse the whole call and are named apart from the known ones", async () => {
+    for (const name of both) {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      seed(w, "a", "head1");
+      const snapshot = rows(w);
+      const message = String(await dispatch(w, name, { criterionIds: ["a", "ghost", "b", "phantom"], headSha: "head1" }).catch((e: Error) => e.message));
+      for (const id of ["a", "ghost", "b", "phantom"]) expect(message).toContain(id);
+      const unknown = /Unknown criteria: ([^.]*)\./.exec(message)![1]!;
+      expect(unknown).toContain("ghost");
+      expect(unknown).toContain("phantom");
+      expect(unknown).not.toMatch(/\b[ab]\b/);
+      for (const ids of [["ghost"], ["ghost", "phantom"]]) {
+        const only = await dispatch(w, name, { criterionIds: ids, headSha: "head1" }).catch((e: Error) => e.message);
+        expect(only).toContain(`Unknown criteria: ${ids.join(", ")}.`);
+      }
+      expect(rows(w)).toEqual(snapshot);
+    }
+  });
+
+  test("AC-19.1 AC-22.1 AC-23.1 AC-24.1 a stale head refuses the batch naming every id and both heads", async () => {
+    for (const name of both) {
+      for (const dispatcherLive of [null, "head1"]) {
+        const w = await world({ body: PR_BODY }, true, BODY);
+        seed(w, "a", "head0"); seed(w, "b", "head1");
+        const snapshot = rows(w);
+        const before = events(w).length;
+        // The dispatcher detects it when its read differs; otherwise the tool does, from the host's head.
+        const message = await dispatch(w, name, { criterionIds: ["a", "b"], headSha: "head2" }, dispatcherLive ?? "head2").catch((e: Error) => e.message);
+        for (const text of ["a", "b", "head2"]) expect(message).toContain(text);
+        if (dispatcherLive === null) expect(message).toContain("not the current change head");
+        expect(rows(w)).toEqual(snapshot);
+        expect(events(w)).toHaveLength(before);
+        expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+      }
+    }
+  });
+
+  test("AC-20.1 criteria that cannot be rendered refuse the batch, naming every id", async () => {
+    for (const name of both) {
+      const dup = BODY.replace("conveyor:criterion:m", "conveyor:criterion:a");
+      const w = await world({ body: PR_BODY }, true, dup);
+      const message = await dispatch(w, name, { criterionIds: ["a", "b"], headSha: "head1" }).catch((e: Error) => e.message);
+      expect(message).toContain("cannot be rendered");
+      expect(message).toMatch(/criteria a, b\b/);
+      expect(rows(w)).toEqual([]);
+      expect(events(w)).toEqual([]);
+      expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+    }
+  });
+
+  test("AC-22.1 AC-23.1 AC-24.1 unknown ids and malformed markers leave rows, events and the pull request alone", async () => {
+    const BROKEN = "Intro\n<!-- conveyor:acceptance-criteria:start -->\n- [ ] It works <!-- conveyor:criterion:a -->\n";
+    for (const name of both) {
+      for (const [hostBody, ids] of [[PR_BODY, ["a", "ghost"]], [BROKEN, ["a", "b"]]] as const) {
+        const w = await world({ body: hostBody }, true, BODY);
+        seed(w, "a", "head0"); seed(w, "b", "head1");
+        const snapshot = rows(w);
+        const before = events(w).length;
+        await expect(dispatch(w, name, { criterionIds: [...ids], headSha: "head1" })).rejects.toThrow();
+        expect(rows(w)).toEqual(snapshot);
+        expect(events(w)).toHaveLength(before);
+        expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+      }
+    }
+  });
+
+  test("AC-25.1 AC-25.2 a failing write rolls the whole batch back", async () => {
+    for (const variant of ["insert", "update"] as const) {
+      const w = await world({ body: PR_BODY }, true, BODY);
+      seed(w, "a", "head0");
+      if (variant === "update") seed(w, "b", "head0");
+      const snapshot = rows(w);
+      const before = events(w).length;
+      w.store.sqlite().exec(`CREATE TRIGGER fail_b BEFORE ${variant === "insert" ? "INSERT" : "UPDATE"} ON criterion_approvals WHEN NEW.criterion_id = 'b' BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+      await expect(dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" })).rejects.toThrow("disk full");
+      expect(rows(w)).toEqual(snapshot);
+      expect(events(w)).toHaveLength(before);
+      expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+    }
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head1"); seed(w, "b", "head1");
+    const snapshot = rows(w);
+    const before = events(w).length;
+    w.store.sqlite().exec("CREATE TRIGGER fail_b BEFORE DELETE ON criterion_approvals WHEN OLD.criterion_id = 'b' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+    await expect(dispatch(w, UNCHECK, { criterionIds: ["a", "b"], headSha: "head1" })).rejects.toThrow("disk full");
+    expect(rows(w)).toEqual(snapshot);
+    expect(events(w)).toHaveLength(before);
+  });
+
+  test("AC-28.1 AC-29.1 an already approved criterion is no error and records no event", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head1");
+    const before = events(w).length;
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(rows(w)).toMatchObject([{ criterion_id: "a", head_sha: "head1", reviewer: "seed" }, { criterion_id: "b", head_sha: "head1" }]);
+    expect(events(w).slice(before)).toMatchObject([{ criterionId: "b" }]);
+    await dispatch(w, CHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(events(w)).toHaveLength(before + 1);
+  });
+
+  test("AC-29.2 an approval of the same head for older text counts as a change", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head1", "Older text");
+    const before = events(w).length;
+    await dispatch(w, CHECK, { criterionIds: ["a"], headSha: "head1" });
+    expect(events(w).slice(before)).toMatchObject([{ criterionId: "a" }]);
+    expect(rows(w)).toMatchObject([{ criterion_id: "a", text_hash: criterionTextHash("It works") }]);
+  });
+
+  test("AC-30.1 AC-31.1 a withdrawal of an unapproved criterion is no error and records no event", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    seed(w, "a", "head1");
+    const before = events(w).length;
+    await dispatch(w, UNCHECK, { criterionIds: ["a", "b"], headSha: "head1" });
+    expect(rows(w)).toEqual([]);
+    expect(events(w).slice(before)).toMatchObject([{ criterionId: "a", approved: false }]);
+    await dispatch(w, UNCHECK, { criterionIds: ["b"], headSha: "head1" });
+    expect(events(w)).toHaveLength(before + 1);
+  });
+
+  test("AC-35.1 a batch leaves the approvals of other criteria untouched", async () => {
+    for (const name of both) {
+      const w = await world({ body: PR_BODY }, true, BODY3);
+      w.store.criterionApprovals().approve({ issueId: "i1", criterionId: "b", reviewer: "other", headSha: "head1", checkedAt: "2026-01-01T00:00:00.000Z", textHash: criterionTextHash("It is fast") });
+      seed(w, "c", "head0");
+      if (name === UNCHECK) seed(w, "a", "head1");
+      const others = () => rows(w).filter((row) => ["b", "c"].includes((row as { criterion_id: string }).criterion_id));
+      const snapshot = others();
+      const before = events(w).length;
+      await dispatch(w, name, { criterionIds: ["a"], headSha: "head1" });
+      expect(others()).toEqual(snapshot);
+      expect(events(w).slice(before).map((event) => event.criterionId)).toEqual(["a"]);
+    }
+  });
+});
+
 describe("malformed PR markers and invalid criteria", () => {
   const BROKEN = "Intro\n<!-- conveyor:acceptance-criteria:start -->\n- [ ] It works <!-- conveyor:criterion:a -->\n";
 
-  test("checkCriterion still records the approval but reports the checklist could not be updated", async () => {
-    const w = await world({ body: BROKEN }, true, BODY);
-    const result = await approve(w, "a") as Pass;
-    expect(result.status).toBe("pass");
-    expect(JSON.stringify(result.output)).toContain("could not be updated");
-    expect(JSON.stringify(result.output)).toContain("malformed");
-    expect(w.store.sqlite().query("SELECT COUNT(*) AS n FROM criterion_approvals").get()).toEqual({ n: 1 });
-    expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+  test("AC-21.1: malformed managed markers refuse the whole call, naming every id, and record nothing", async () => {
+    for (const [tool, input] of [["change.checkCriterion", { criterionIds: ["a", "b"], headSha: "head1" }], ["change.uncheckCriterion", { criterionIds: ["a", "b"], headSha: "head1" }], ["change.checkCriterion", { criterionId: "a", headSha: "head1" }]] as const) {
+      const w = await world({ body: BROKEN }, true, BODY);
+      const result = await run(tool, { context: {}, deps: { ...w.deps, run: { id: "run1", actor: { id: "reviewer-1" } } }, input, actor: "reviewer-1" }) as Fail;
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain("malformed");
+      for (const id of "criterionIds" in input ? input.criterionIds : [input.criterionId]) expect(result.message).toContain(id);
+      expect(w.store.sqlite().query("SELECT COUNT(*) AS n FROM criterion_approvals").get()).toEqual({ n: 0 });
+      expect(w.host.calls.some(([n]) => n === "checklist")).toBe(false);
+    }
   });
 
   test("change.load flags the projection error; criteriaInSync says so instead of listing missing ids", async () => {

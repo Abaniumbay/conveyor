@@ -44,19 +44,41 @@ export class CriterionApprovals {
 
   /** Records the approval, replacing any earlier one for the same criterion. */
   approve(input: CriterionApproval & { issueId: string }): void {
+    this.approveAll(input.issueId, [input]);
+  }
+
+  /**
+   * Records the approvals in one transaction, so a failure leaves none of them. A criterion already approved
+   * for the same head and text keeps its record and appends no event; a repeated id is recorded once.
+   */
+  approveAll(issueId: string, approvals: readonly CriterionApproval[]): void {
     this.#db.transaction(() => {
-      this.#db
-        .query(`INSERT INTO criterion_approvals(issue_id, criterion_id, reviewer, head_sha, checked_at, text_hash) VALUES (?, ?, ?, ?, ?, ?)
-                ON CONFLICT(issue_id, criterion_id) DO UPDATE SET reviewer = excluded.reviewer, head_sha = excluded.head_sha, checked_at = excluded.checked_at, text_hash = excluded.text_hash`)
-        .run(input.issueId, input.criterionId, input.reviewer, input.headSha, input.checkedAt, input.textHash);
-      eventLog(this.#db).append("criterion.approvalChanged", { criterionId: input.criterionId, approved: true, headSha: input.headSha }, { issueId: input.issueId });
+      const seen = new Set<string>();
+      for (const input of approvals) {
+        if (seen.has(input.criterionId)) continue;
+        seen.add(input.criterionId);
+        const held = this.#db.query("SELECT head_sha, text_hash FROM criterion_approvals WHERE issue_id = ? AND criterion_id = ?").get(issueId, input.criterionId) as { head_sha: string; text_hash: string } | null;
+        if (held && held.head_sha === input.headSha && held.text_hash === input.textHash) continue;
+        this.#db
+          .query(`INSERT INTO criterion_approvals(issue_id, criterion_id, reviewer, head_sha, checked_at, text_hash) VALUES (?, ?, ?, ?, ?, ?)
+                  ON CONFLICT(issue_id, criterion_id) DO UPDATE SET reviewer = excluded.reviewer, head_sha = excluded.head_sha, checked_at = excluded.checked_at, text_hash = excluded.text_hash`)
+          .run(issueId, input.criterionId, input.reviewer, input.headSha, input.checkedAt, input.textHash);
+        eventLog(this.#db).append("criterion.approvalChanged", { criterionId: input.criterionId, approved: true, headSha: input.headSha }, { issueId });
+      }
     })();
   }
 
   withdraw(issueId: string, criterionId: string): void {
+    this.withdrawAll(issueId, [criterionId]);
+  }
+
+  /** Removes the approvals in one transaction; a criterion with none appends no event. */
+  withdrawAll(issueId: string, criterionIds: readonly string[]): void {
     this.#db.transaction(() => {
-      const removed = this.#db.query("DELETE FROM criterion_approvals WHERE issue_id = ? AND criterion_id = ?").run(issueId, criterionId);
-      if (removed.changes > 0) eventLog(this.#db).append("criterion.approvalChanged", { criterionId, approved: false, headSha: null }, { issueId });
+      for (const criterionId of new Set(criterionIds)) {
+        const removed = this.#db.query("DELETE FROM criterion_approvals WHERE issue_id = ? AND criterion_id = ?").run(issueId, criterionId);
+        if (removed.changes > 0) eventLog(this.#db).append("criterion.approvalChanged", { criterionId, approved: false, headSha: null }, { issueId });
+      }
     })();
   }
 

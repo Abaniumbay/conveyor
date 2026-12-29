@@ -1049,6 +1049,7 @@ task-input breakdown.setPlan entries[].scope
 task-input breakdown.setPlan entries[].systemLabels
 task-input breakdown.setPlan entries[].title
 task-input change.checkCriterion criterionId
+task-input change.checkCriterion criterionIds
 task-input change.checkCriterion headSha
 task-input change.comment body
 task-input change.comment criteria
@@ -1084,6 +1085,7 @@ task-input change.resolveFinding lookups
 task-input change.resolveFinding verdict
 task-input change.setMetadata description
 task-input change.uncheckCriterion criterionId
+task-input change.uncheckCriterion criterionIds
 task-input change.uncheckCriterion headSha
 task-input ci.getLogs checkName
 task-input ci.getLogs lines
