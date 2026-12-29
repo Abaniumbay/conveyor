@@ -15,6 +15,7 @@ const itemSchema = z.object({
   text: z.string().trim().min(1).max(200),
   status: statusSchema.default("pending"),
   note: z.string().trim().max(500).optional(),
+  weight: z.number().int().positive().optional(),
 }).strict();
 
 export const todoSetInput = z.object({ items: z.array(itemSchema) }).strict();
@@ -97,7 +98,7 @@ const get: TaskDefinition<unknown, unknown, Deps> = {
 const set: TaskDefinition<unknown, z.output<typeof todoSetInput>, Deps> = {
   name: "todo.set",
   kind: "tool",
-  description: `Replace the current item's whole todo list: ordered items with a stable id, a short text and a status (pending, in_progress, done). Retain existing completed and Conveyor-skipped history with their ids unchanged; after feedback add new ids for each required fix, failing CI check, or open finding. At most ${MAX_UNFINISHED_ITEMS} pending or in_progress items and one in_progress.`,
+  description: `Replace the current item's whole todo list: ordered items with a stable id, a short text, a status (pending, in_progress, done) and an optional weight (a positive whole number for its share of the work, default 1; the owner reads progress as a percentage from the weights). Retain existing completed and Conveyor-skipped history with their ids unchanged; after feedback add new ids for each required fix, failing CI check, or open finding. At most ${MAX_UNFINISHED_ITEMS} pending or in_progress items and one in_progress.`,
   reads: [],
   writes: [],
   invalidates: [],

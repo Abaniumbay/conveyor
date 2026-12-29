@@ -8,20 +8,21 @@ export interface RoleStage {
   exitGate?: readonly { task: string }[] | undefined;
 }
 
-export type StageRole = "review" | "planning" | "refinement";
+export type StageRole = "review" | "planning" | "refinement" | "implementation";
 
-/** The task that makes a stage a review, planning or refinement stage. */
+/** The task that makes a stage a review, planning, refinement or implementation stage. */
 const ROLE_TASK: Record<StageRole, string> = {
   review: "change.findingsResolved",
   planning: "item.testPlanComplete",
   refinement: "item.criteriaDefined",
+  implementation: "workspace.pushed",
 };
 
 const tasksOf = (stage: RoleStage): readonly { id?: string | undefined; task: string }[] => [...(stage.actions ?? []), ...(stage.exitGate ?? [])];
 
-/** Whether the stage is configured for the role: a gate that decides a review (an exit gate, where the executor records the decision), a planned-tests gate or a criteria gate. */
+/** Whether the stage is configured for the role: a gate that decides a review (an exit gate, where the executor records the decision), a planned-tests gate, a criteria gate or, for an implementation stage, the gate that requires the branch to be pushed. */
 export function hasRole(stage: RoleStage, role: StageRole): boolean {
-  if (role === "review") return (stage.exitGate ?? []).some((entry) => entry.task === ROLE_TASK.review);
+  if (role === "review" || role === "implementation") return (stage.exitGate ?? []).some((entry) => entry.task === ROLE_TASK[role]);
   return tasksOf(stage).some((entry) => entry.task === ROLE_TASK[role]);
 }
 
