@@ -365,7 +365,31 @@ describe("dashboard application", () => {
       }
     }, 30_000);
 
-    test("AC-15.1, AC-16.1, AC-17.1: live patches move criteria in and out of the filtered list and update the count", async () => {
+    test("AC-17.1: the count rises while the filter is off, then falls while it is on, with the exact label each time", async () => {
+      const app = startApp({ issue: { acceptanceCriteria: mixed() } });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await open(page, app);
+        const label = async () => (await control(page).innerText()).trim();
+        expect(await label()).toBe("Needs attention (5)");
+        const [a, b, c, d, e, f, g] = mixed();
+        app.setCriteria([a!, b!, c!, { ...d!, approved: false }, e!, f!, g!]);
+        await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-section='acceptance-criteria'] button[aria-pressed]")?.textContent?.includes("(6)"));
+        expect(await label()).toBe("Needs attention (6)");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("false");
+        await control(page).click();
+        expect(await label()).toBe("Needs attention (6)");
+        app.setCriteria([{ ...a!, tests: [aTest] }, { ...b!, approved: true }, c!, { ...d!, approved: false }, e!, f!, g!]);
+        await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-section='acceptance-criteria'] button[aria-pressed]")?.textContent?.includes("(4)"));
+        expect(await label()).toBe("Needs attention (4)");
+        expect(await control(page).getAttribute("aria-pressed")).toBe("true");
+      } finally {
+        app.stop();
+      }
+    }, 30_000);
+
+    test("AC-15.1, AC-16.1: live patches move criteria in and out of the filtered list and update the count", async () => {
       const app = startApp({ issue: { acceptanceCriteria: mixed() } });
       try {
         browser = await chromium.launch();
@@ -429,12 +453,19 @@ describe("dashboard application", () => {
         await page.keyboard.press("Enter");
         expect(await control(page).getAttribute("aria-pressed")).toBe("false");
         expect(await crit(page).count()).toBe(7);
+        const scrollTop = () => page.locator("dialog[open]").evaluate((element) => element.scrollTop);
+        const inView = () => control(page).evaluate((element) => { const box = element.getBoundingClientRect(); return box.top >= 0 && box.bottom <= window.innerHeight; });
+        const before = await scrollTop();
         await page.keyboard.press("Space");
         expect(await control(page).getAttribute("aria-pressed")).toBe("true");
         expect(await crit(page).count()).toBe(5);
+        expect(await scrollTop()).toBe(before);
+        expect(await inView()).toBe(true);
         await page.keyboard.press("Space");
         expect(await control(page).getAttribute("aria-pressed")).toBe("false");
         expect(await crit(page).count()).toBe(7);
+        expect(await scrollTop()).toBe(before);
+        expect(await inView()).toBe(true);
         expect(await page.evaluate(() => document.activeElement?.hasAttribute("aria-pressed"))).toBe(true);
       } finally {
         app.stop();
@@ -443,7 +474,10 @@ describe("dashboard application", () => {
 
     test("AC-20.1, AC-21.1, AC-21.2: at 360 px a tap toggles the filter and nothing scrolls sideways", async () => {
       const long = "word ".repeat(30) + "x".repeat(80);
-      const rows = Array.from({ length: 12 }, (_, index) => criterionRow(`AC-${index + 1}`, index === 0 ? long : `Crit ${index + 1}`, { approved: true, ...(index % 2 === 0 ? { tests: [{ ...aTest, name: "a_very_long_test_name_".repeat(5), file: "tests/web/" + "deeply/".repeat(10) + "sample.test.ts" }] } : {}) }));
+      const longTest = { ...aTest, name: "a_very_long_test_name_".repeat(5), file: "tests/web/" + "deeply/".repeat(10) + "sample.test.ts" };
+      const rows = Array.from({ length: 12 }, (_, index) => index < 10
+        ? criterionRow(`AC-${index + 1}`, index === 0 ? long : `Crit ${index + 1}`, index === 1 ? { tests: [longTest] } : {})
+        : criterionRow(`AC-${index + 1}`, `Crit ${index + 1}`, { approved: true, tests: [aTest] }));
       const app = startApp({ issue: { acceptanceCriteria: rows } });
       try {
         browser = await chromium.launch();
@@ -451,17 +485,22 @@ describe("dashboard application", () => {
         await open(page, app);
         const measure = () => page.evaluate(() => {
           const sectionElement = document.querySelector("dialog[open] [data-summary-section='acceptance-criteria']")!;
+          sectionElement.querySelectorAll("details.criterion-evidence").forEach((details) => { (details as HTMLDetailsElement).open = true; });
           const dialog = document.querySelector("dialog[open]")!;
+          const dialogStyle = getComputedStyle(dialog);
+          const dialogEdge = dialog.getBoundingClientRect().right - parseFloat(dialogStyle.paddingRight) - parseFloat(dialogStyle.borderRightWidth);
           const button = sectionElement.querySelector("button[aria-pressed]")!.getBoundingClientRect();
-          return { section: sectionElement.scrollWidth - sectionElement.clientWidth, right: sectionElement.getBoundingClientRect().right, dialog: dialog.scrollWidth - dialog.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, buttonRight: button.right, buttonLeft: button.left };
+          return { section: sectionElement.scrollWidth - sectionElement.clientWidth, right: sectionElement.getBoundingClientRect().right, dialogEdge, dialog: dialog.scrollWidth - dialog.clientWidth, page: document.documentElement.scrollWidth - document.documentElement.clientWidth, buttonRight: button.right, buttonLeft: button.left, buttonHeight: button.height, minTarget: 2.75 * parseFloat(getComputedStyle(document.documentElement).fontSize) };
         });
-        const fits = (m: Awaited<ReturnType<typeof measure>>) => { expect(m.section).toBeLessThanOrEqual(0); expect(m.right).toBeLessThanOrEqual(360); expect(m.dialog).toBeLessThanOrEqual(0); expect(m.page).toBeLessThanOrEqual(0); expect(m.buttonRight).toBeLessThanOrEqual(360); expect(m.buttonLeft).toBeGreaterThanOrEqual(0); };
+        const fits = (m: Awaited<ReturnType<typeof measure>>) => { expect(m.section).toBeLessThanOrEqual(0); expect(m.right).toBeLessThanOrEqual(m.dialogEdge + 0.5); expect(m.right).toBeLessThanOrEqual(360); expect(m.dialog).toBeLessThanOrEqual(0); expect(m.page).toBeLessThanOrEqual(0); expect(m.buttonRight).toBeLessThanOrEqual(360); expect(m.buttonLeft).toBeGreaterThanOrEqual(0); };
         fits(await measure());
-        expect(await control(page).innerText()).toContain("6");
+        expect((await control(page).innerText()).trim()).toBe("Needs attention (10)");
         await control(page).tap();
         expect(await control(page).getAttribute("aria-pressed")).toBe("true");
-        expect(await crit(page).count()).toBe(6);
-        fits(await measure());
+        expect(await crit(page).count()).toBe(10);
+        const filtered = await measure();
+        fits(filtered);
+        expect(filtered.buttonHeight).toBeGreaterThanOrEqual(filtered.minTarget - 0.5);
         await control(page).tap();
         expect(await control(page).getAttribute("aria-pressed")).toBe("false");
         expect(await crit(page).count()).toBe(12);

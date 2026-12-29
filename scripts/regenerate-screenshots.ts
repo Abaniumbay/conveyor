@@ -1000,10 +1000,12 @@ async function capture(
   route: string,
   expected: string[],
   expectedHealth: Array<"Healthy" | "Degraded"> = [],
+  prepare?: (page: Page) => Promise<void>,
 ): Promise<void> {
   await page.goto(`${baseUrl}${route}`, { waitUntil: "networkidle" });
   await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
   await stabilize(page);
+  await prepare?.(page);
   for (const text of expected) await expectText(page, text);
   for (const health of expectedHealth)
     await page.getByRole("img", { name: health }).first().waitFor({ state: "visible", timeout: 10_000 });
@@ -1169,8 +1171,14 @@ async function main(): Promise<void> {
     await capture(page, baseUrl, "item", "/issues/demo/1", [
       "Ship a reliable dashboard overview",
       "Acceptance criteria",
+      "Needs attention",
       "Waiting",
-    ]);
+    ], [], async (itemPage) => {
+      // Open the criteria disclosure so the capture shows the Needs attention filter.
+      const criteria = itemPage.locator('[data-summary-section="acceptance-criteria"]');
+      if (!(await criteria.evaluate((element) => (element as HTMLDetailsElement).open)))
+        await criteria.locator("summary").first().click();
+    });
     await verifyPhoneLayouts(page, baseUrl);
 
     const phoneContext = await browser.newContext({
