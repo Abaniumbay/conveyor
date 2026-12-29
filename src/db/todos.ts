@@ -16,7 +16,7 @@ export interface TodoItem {
   status: TodoStatus;
   note?: string;
   /** The item's share of the work, a positive whole number; a todo stored without one counts as 1. */
-  weight?: number;
+  weight?: number | undefined;
 }
 
 export interface TodoList {
