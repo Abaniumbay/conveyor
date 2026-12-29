@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { RULES, findViolations, importSpecifiers, violationKey, violationsOf } from "../../scripts/architecture-boundaries";
+import { RULES, findViolations, formatViolation, importSpecifiers, violationKey, violationsOf } from "../../scripts/architecture-boundaries";
 
 const ROOT = path.join(import.meta.dir, "../..");
 const ALLOWLIST = path.join(ROOT, "scripts/architecture-allowlist.json");
@@ -111,5 +112,109 @@ describe("architecture boundaries", () => {
 
   test("re-exports, side-effect and dynamic imports are scanned", () => {
     expect(importSpecifiers('export { a } from "./a";\nimport "./b";\nconst c = await import("./c");')).toEqual(["./a", "./b", "./c"]);
+  });
+});
+
+describe("the quality gate's `lines` mode", () => {
+  const lines = (file: string, source: string) => violationsOf(file, source, FILES).map(formatViolation);
+
+  test("reports the line of the offending statement or call for each rule kind, comments included", () => {
+    expect(lines("src/core/scheduler.ts", '/* one\n two\n three */\nimport { x } from "../plugins/codex/harness";')[0]).toStartWith("src/core/scheduler.ts:4: ");
+    expect(lines("src/core/scheduler.ts", 'import {\n a,\n} from "../plugins/codex/harness";')[0]).toStartWith("src/core/scheduler.ts:1: ");
+    expect(lines("src/core/scheduler.ts", '// a\n// b\nimport { Database } from "bun:sqlite";')[0]).toStartWith("src/core/scheduler.ts:3: ");
+    expect(lines("src/core/scheduler.ts", "a;\nb;\nc;\nd;\nstore.sqlite();")[0]).toStartWith("src/core/scheduler.ts:5: ");
+    expect(lines("src/tasks/script.ts", 'const a = 1;\nBun.spawn(["x"]);')[0]).toStartWith("src/tasks/script.ts:2: ");
+  });
+
+  test("keeps the violation key, so allowlist entries stay valid", () => {
+    const [violation] = violationsOf("src/core/scheduler.ts", '\n\nimport { x } from "../plugins/codex/harness";', FILES);
+    expect(violationKey(violation!)).toBe("implementation-import src/core/scheduler.ts -> src/plugins/codex/harness.ts");
+  });
+
+  test("a violation repeated in one file is reported once, at its first occurrence", () => {
+    const source = 'import { a } from "../plugins/codex/harness";\n\n\n\n\nconst b = await import("../plugins/codex/harness");';
+    const found = lines("src/core/scheduler.ts", source);
+    expect(found).toHaveLength(1);
+    expect(found[0]).toStartWith("src/core/scheduler.ts:1: ");
+  });
+
+  /** A repository tree in a temp folder: the scanner and its allowlist under scripts/, and the given source files. */
+  async function tree(allowlist: string[], sources: Record<string, string>): Promise<string> {
+    const dir = await mkdtemp(path.join(tmpdir(), "architecture-"));
+    await mkdir(path.join(dir, "scripts"), { recursive: true });
+    await copyFile(path.join(ROOT, "scripts/architecture-boundaries.ts"), path.join(dir, "scripts/architecture-boundaries.ts"));
+    await writeFile(path.join(dir, "scripts/architecture-allowlist.json"), JSON.stringify(allowlist));
+    for (const [file, source] of Object.entries(sources)) {
+      await mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+      await writeFile(path.join(dir, file), source);
+    }
+    return dir;
+  }
+
+  /** Runs the command the quality config names, in `cwd`. */
+  async function configured(cwd: string): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+    const config = Bun.TOML.parse(await readFile(path.join(ROOT, "quality/config.toml"), "utf8")) as unknown as { architecture: Array<{ command: string[] }> };
+    const child = Bun.spawn([process.execPath, ...config.architecture[0]!.command.slice(1)], { cwd, stdout: "pipe", stderr: "pipe" });
+    const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { stdout, stderr, exitCode };
+  }
+
+  const SCHEDULER = 'import { codexHarness } from "../plugins/codex/harness";\n';
+  const VIOLATING = { "src/core/scheduler.ts": `// header\n${SCHEDULER}`, "src/plugins/codex/harness.ts": "export const codexHarness = 1;\n" };
+  const SCHEDULER_KEY = "implementation-import src/core/scheduler.ts -> src/plugins/codex/harness.ts";
+
+  test("prints one `path:line: message` line and exits non-zero for a violation outside the allowlist", async () => {
+    const dir = await tree([], VIOLATING);
+    try {
+      const { stdout, stderr, exitCode } = await configured(dir);
+      expect(stdout.trimEnd().split("\n")).toHaveLength(1);
+      expect(stdout.trimEnd()).toMatch(/^src\/core\/scheduler\.ts:2: .+$/);
+      expect(stdout).toContain("src/plugins/codex/harness.ts");
+      expect(stdout).toContain("implementation-import");
+      expect(stderr).not.toContain("scheduler.ts");
+      expect(exitCode).not.toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("prints nothing and exits zero when every violation is allowlisted", async () => {
+    const dir = await tree([SCHEDULER_KEY], VIOLATING);
+    try {
+      expect(await configured(dir)).toEqual({ stdout: "", stderr: "", exitCode: 0 });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("prints only the violation that is not allowlisted, and the repository itself is clean", async () => {
+    const dir = await tree([SCHEDULER_KEY], { ...VIOLATING, "src/core/other.ts": `\n\n${SCHEDULER}` });
+    try {
+      const { stdout, exitCode } = await configured(dir);
+      expect(stdout.trimEnd().split("\n")).toHaveLength(1);
+      expect(stdout).toStartWith("src/core/other.ts:3: ");
+      expect(exitCode).not.toBe(0);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+    expect(await configured(ROOT)).toEqual({ stdout: "", stderr: "", exitCode: 0 });
+  });
+
+  test("without the flag it still prints every violation as JSON, the allowlist ignored", async () => {
+    const dir = await tree([SCHEDULER_KEY], VIOLATING);
+    try {
+      const child = Bun.spawn([process.execPath, "scripts/architecture-boundaries.ts"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
+      const output = JSON.parse(await new Response(child.stdout).text()) as Array<{ rule: string; file: string; target: string }>;
+      expect(await child.exited).toBe(0);
+      expect(output.map((violation) => `${violation.rule} ${violation.file} -> ${violation.target}`)).toEqual([SCHEDULER_KEY]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("the scanner, its allowlist and this test stay in the repository", async () => {
+    for (const file of ["scripts/architecture-boundaries.ts", "scripts/architecture-allowlist.json", "tests/scripts/architecture-boundaries.test.ts"]) {
+      expect(await Bun.file(path.join(ROOT, file)).exists(), file).toBe(true);
+    }
   });
 });

@@ -39,11 +39,6 @@ jobs:
       - uses: ./.github/actions/setup-bubblewrap
       - name: Install Playwright Chromium
         run: bunx playwright install --with-deps chromium
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.15"
-      - name: Install pinned lizard
-        run: pip install -r quality/requirements.txt
       - name: Check release-note fragments
         run: bun run changelog > /dev/null
       - name: Check removed public names are marked breaking
@@ -61,50 +56,11 @@ jobs:
           path: test-results/junit.xml
           if-no-files-found: warn
           retention-days: 7
-      # The artifact name carries the Bun version: Bun versions count executable lines
+      # The baseline artifact name carries the Bun version: Bun versions count executable lines
       # differently, so a baseline from another Bun would show a false coverage drop.
-      - name: Store main LCOV
-        if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v7
+      - uses: Abaniumbay/quality-gate@v1.1.0
         with:
-          name: main-lcov-bun-1.5.0
-          path: coverage/lcov.info
-          if-no-files-found: error
-          retention-days: 30
-      - name: Download latest main LCOV
-        if: github.event_name == 'pull_request'
-        uses: dawidd6/action-download-artifact@v28
-        with:
-          workflow: check.yml
-          branch: main
-          name: main-lcov-bun-1.5.0
-          path: coverage/main
-          if_no_artifact_found: ignore
-          workflow_conclusion: ''
-      - name: Quality checks
-        shell: bash
-        run: |
-          baseline=()
-          if [[ -e coverage/main/lcov.info ]]; then
-            baseline=(--baseline-lcov coverage/main/lcov.info)
-          fi
-          bun run quality --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
-      - name: Upload quality report
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: quality-report
-          path: quality-report.json
-          if-no-files-found: warn
-          retention-days: 7
-      - name: Check changed production-line coverage
-        shell: bash
-        run: |
-          baseline=()
-          if [[ -e coverage/main/lcov.info ]]; then
-            baseline=(--baseline-lcov coverage/main/lcov.info)
-          fi
-          bun run scripts/check-changed-coverage.ts --base origin/main --lcov coverage/lcov.info "${baseline[@]}"
+          baseline-artifact: quality-baseline-bun-1.5.0
       - run: bun run benchmark:dashboard
       - run: bun run typecheck
       - name: Verify release tests after release preparation
@@ -140,11 +96,6 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - uses: ./.github/actions/setup-bubblewrap
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.15"
-      - name: Install pinned lizard
-        run: pip install -r quality/requirements.txt
       - name: Install Podman from the release's package
         run: |
           set -euo pipefail
