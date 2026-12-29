@@ -24,6 +24,7 @@ function headingOf(html: string, key: string): string {
   const section = sectionOf(html, key);
   return section.slice(section.indexOf("<summary"), section.indexOf("</summary>")).replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim();
 }
+const blockedBoxOf = (html: string) => sectionOf(html, "blocking-reason");
 const isOpen = (html: string, key: string) => / open(?=[ =]|$)/.test(sectionOf(html, key).split(">")[0] ?? "");
 
 const parent: IssueCardViewModel = {
@@ -1913,8 +1914,7 @@ describe("renderDashboard", () => {
     });
 
     expect(html).toContain(`class="issue-status-context" title="${reason}"`);
-    expect(html).toContain(`<div class="summary-body"><p class="blocked-summary-text">${reason}</p>`);
-    expect(html).toContain('data-summary-section="blocking-reason"');
+    expect(blockedBoxOf(html)).toContain(`<div class="summary-body"><p class="blocked-summary-text">${reason}</p>`);
     expect(html).toContain(".stage{width:min(20rem,86vw);min-width:min(20rem,86vw);max-width:min(20rem,86vw);flex:0 0 min(20rem,86vw)}");
     expect(html).toContain(".issue-status-context{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
   });
