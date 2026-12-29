@@ -67,7 +67,7 @@ async function setup(options: { ci?: Record<string, unknown> } = {}) {
     config: world.config, store: syncStore, source, fencedSource: () => source, trust: { isTrusted: async () => true },
     webhooks: { url: () => null, register: async () => {}, redeliverMissed: async () => 0, ping: async () => true },
     purge: async () => {}, resumePurges: () => {}, interruptIneligibleRuns: () => [], runsEnded: async () => {}, schedule: () => {},
-    refreshStatusComments: () => {}, restoreFeedback: () => {}, relabelOldPausedItems: async () => {}, upgradeLegacyApprovals: async () => {},
+    refreshStatusComments: () => {}, restoreFeedback: () => {}, relabelOldPausedItems: async () => {},
     reconcileRelationships: async () => {}, forgetRelationships: () => {}, backfillCiIndicators: async () => {}, applyCiEvent: async () => {},
     wakeClearedFollowUps: () => {}, restorePendingStatus: () => {}, recoverClosedItem: async () => {}, recoverPendingScheduledAnswers: () => {},
     recoverWorkspaceScratch: async () => {}, eventsSettled: async () => {}, shuttingDown: () => false, itemFields: (issueId) => ({ item: issueId }),

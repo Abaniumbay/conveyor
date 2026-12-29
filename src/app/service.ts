@@ -408,7 +408,6 @@ export class ConveyorService {
       refreshStatusComments: (issueIds) => this.refreshStatusComments(issueIds),
       restoreFeedback: (repositoryId) => this.#retries.restoreFeedback(repositoryId),
       relabelOldPausedItems: (repositoryId) => this.#admission.relabelOldPausedItems(repositoryId),
-      upgradeLegacyApprovals: (repositoryId) => this.#admission.upgradeLegacyApprovals(repositoryId),
       reconcileRelationships: (repositoryId, address, scope) => this.reconcileRelationships(repositoryId, address, scope),
       forgetRelationships: (repositoryId, numbers) => this.#rollups.forget(repositoryId, numbers),
       backfillCiIndicators: (repositoryId, scope) => this.backfillCiIndicators(repositoryId, scope),

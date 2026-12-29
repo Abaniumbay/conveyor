@@ -35,15 +35,24 @@ afterEach(async () => {
 
 interface FakeIssue { id: string; number: number; url: string; title: string; body: string; state: "open" | "closed"; stateReason: null; labels: string[]; updatedAt: string }
 
+/** `labels.approvalAliases` and the approval labels they make, as the configuration loader resolves them. */
+const approvalAliasLabels = (aliases: Record<string, string> = {}) => ({ approvalAliases: aliases, approvals: { ...aliases } });
+
+/** A pipeline of these native stages, which board approvals need, and a second one with a `deploy` stage of its own. */
+const nativePipelines = (stages?: readonly string[]) => stages === undefined ? {} : {
+  pipelines: {
+    default: { stages: stages.map((id) => ({ id, concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] })) },
+    other: { stages: [{ id: "deploy", concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] }] },
+  },
+};
+
 /** A running service with a control socket under a fresh home, two stopped items and a fake GitHub. */
 async function running(options: {
   rollup?: boolean;
   childCreationStage?: "implementation" | "refinement" | "work-breakdown";
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
-  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot;
-  /** The pipeline of the repository is these native stages (a second pipeline has a `deploy` stage of its own), which board approvals need. */
-  nativeStages?: readonly string[]; approvalAliases?: Record<string, string>;
+  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot; nativeStages?: readonly string[]; approvalAliases?: Record<string, string>;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -65,16 +74,11 @@ async function running(options: {
     labels: {
       enrollment: "conveyor", stageTemplate: "conveyor:{stage}",
       states: { done: "conveyor:done", blocked: "conveyor:blocked", error: "conveyor:error", "needs-intervention": "conveyor:needs-intervention" },
-      metadata: { closable: "conveyor:closable", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
-      approvalAliases: options.approvalAliases ?? {},
-      approvals: Object.fromEntries(Object.entries(options.approvalAliases ?? {})),
+      metadata: { closable: "conveyor:closable", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" }, ...approvalAliasLabels(options.approvalAliases),
     },
     runners: {},
     plans: [],
-    pipelines: options.nativeStages ? {
-      default: { stages: options.nativeStages.map((id) => ({ id, concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] })) },
-      other: { stages: [{ id: "deploy", concurrency: 1, actions: [], exitGate: [{ task: "change.mergeable" }] }] },
-    } : { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
+    pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
       ...(ciRetryRoute ? [
         { id: "implementation", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
         { id: "ci-gate", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
@@ -85,7 +89,7 @@ async function running(options: {
         ? [{ id: "implementation", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] }]
         : []),
     ] } },
-    repositories: { app: { source: "github", address: "owner/app", folder: childCreationTask ? repository : home, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [], ci: { mode: "disabled" } } },
+    repositories: { app: { source: "github", address: "owner/app", folder: childCreationTask ? repository : home, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [], ci: { mode: "disabled" } } }, ...nativePipelines(options.nativeStages),
     agents: childCreationTask ? { worker: { runner: "codex", instructions: path.join(home, "worker.md"), name: "Worker", title: "Builder", tasks: [childCreationTask] } } : {},
   } as unknown as ConveyorConfig;
   if (childCreationTask) await writeFile(path.join(home, "worker.md"), "Work.");

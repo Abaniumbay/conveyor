@@ -207,6 +207,15 @@ function board(sources: ControlSources, all: boolean) {
 const text = (value: unknown): string => typeof value === "string" ? value : "";
 
 /** The item commands whose input comes from the request body: retry, choosing an option, and answering in the owner's words. */
+/** Turns an item's approval requirement for one stage on, or with `off` off. */
+async function requireApproval(sources: ControlSources, issueId: string, fields: Record<string, unknown>, actor: CommandActor) {
+  const stage = text(fields.stage);
+  if (stage === "") throw new ControlError("name the stage: stage is required", 400);
+  const required = fields.off !== true;
+  const { result } = await sources.commands.dispatch("gate.setItemApproval", { issueId, stageId: stage, required }, actor);
+  return { result: { stage, required, changed: result.changed } };
+}
+
 const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, fields: Record<string, unknown>, actor: CommandActor) => Promise<{ result: object }>) | undefined> = {
   retry: (sources, issueId, fields, actor) => sources.commands.dispatch("item.retry", { issueId, note: text(fields.note) }, actor),
   choose: (sources, issueId, fields, actor) => {
@@ -214,13 +223,7 @@ const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, 
     return sources.commands.dispatch("item.choose", { issueId, optionId: text(fields.option), note: text(fields.note) }, actor);
   },
   answer: (sources, issueId, fields, actor) => sources.commands.dispatch("item.answer", { issueId, text: text(fields.text) }, actor),
-  "require-approval": async (sources, issueId, fields, actor) => {
-    const stage = text(fields.stage);
-    if (stage === "") throw new ControlError("name the stage: stage is required", 400);
-    const required = fields.off !== true;
-    const { result } = await sources.commands.dispatch("gate.setItemApproval", { issueId, stageId: stage, required }, actor);
-    return { result: { stage, required, changed: result.changed } };
-  },
+  "require-approval": requireApproval,
 };
 
 const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
@@ -248,13 +251,18 @@ function itemActions(sources: ControlSources, issueId: string, issue: NonNullabl
 function stageIdsOf(sources: ControlSources, issue: NonNullable<ReturnType<ControlSources["store"]["getIssue"]>>): string[] {
   const repository = sources.config.repositories[issue.repositoryId]
     ?? Object.values(sources.config.repositories).find((candidate) => candidate.address === issue.repositoryId);
-  return (repository ? sources.config.pipelines[repository.pipeline]?.stages ?? [] : []).map((stage) => stage.id);
+  const ids: string[] = [];
+  for (const stage of repository ? sources.config.pipelines[repository.pipeline]?.stages ?? [] : []) ids.push(stage.id);
+  return ids;
 }
 
 /** When the item's approval requirement was turned on or off at a stage, oldest first. */
 function approvalChanges(sources: ControlSources, issueId: string): Array<{ stage: string; required: boolean; createdAt: string }> {
-  return sources.store.events().read({ issueId, type: "gate.boardApprovalChanged" })
-    .flatMap((event) => isEventOf(event, "gate.boardApprovalChanged") ? [{ stage: event.payload.stageId, required: event.payload.required, createdAt: event.occurredAt }] : []);
+  const changes: Array<{ stage: string; required: boolean; createdAt: string }> = [];
+  for (const event of sources.store.events().read({ issueId, type: "gate.boardApprovalChanged" })) {
+    if (isEventOf(event, "gate.boardApprovalChanged")) changes.push({ stage: event.payload.stageId, required: event.payload.required, createdAt: event.occurredAt });
+  }
+  return changes;
 }
 
 function item(sources: ControlSources, issueId: string) {

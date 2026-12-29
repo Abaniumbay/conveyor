@@ -53,7 +53,7 @@ async function setup() {
     webhooks: { url: () => null, register: async () => {}, redeliverMissed: async () => 0, ping: async () => true },
     purge: async () => {}, resumePurges: () => {}, interruptIneligibleRuns: () => [], runsEnded: async () => {},
     schedule: () => { scheduler.schedule(); }, refreshStatusComments: () => {}, restoreFeedback: () => {},
-    relabelOldPausedItems: async () => {}, upgradeLegacyApprovals: async () => {},
+    relabelOldPausedItems: async () => {},
     reconcileRelationships: (repositoryId, address, scope) => rollups.reconcile(repositoryId, address, scope ?? undefined),
     forgetRelationships: (repositoryId, numbers) => { rollups.forget(repositoryId, numbers); },
     backfillCiIndicators: async () => {}, applyCiEvent: async () => {}, wakeClearedFollowUps: () => {}, restorePendingStatus: () => {},

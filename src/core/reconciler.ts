@@ -246,6 +246,18 @@ function recordWorkflowLabelEdit(input: ReconcileRepositoryInput, issueId: strin
   }
 }
 
+/** A pause the labels show for the first time is recorded in the item's journey. */
+function recordPause(input: ReconcileRepositoryInput, issueId: string, stage: string | null, state: string, priorState: string | null): void {
+  if (state !== "paused" || priorState === "paused") return;
+  input.store.recordJourneyEvent({ issueId, stage, kind: "paused", reason: `Paused: the ${input.labels.metadata.paused} label is present.` });
+}
+
+/** A warning about an approval label is shown from the labels on demand: a stored one would be lost to the next status message. */
+function withoutApprovalWarnings(input: ReconcileRepositoryInput, warnings: readonly string[], labels: readonly string[]): string[] {
+  const approval = unknownApprovalLabels(input.labels, input.stages, labels).map(unknownApprovalWarning);
+  return warnings.filter((warning) => !approval.includes(warning));
+}
+
 /**
  * A change of an approval label is a change of the item's approval requirement for that stage: it is
  * recorded once, whoever made it (a person on the source, the panel, the CLI), because the label is the
@@ -453,20 +465,12 @@ export async function reconcileRepository(
       ? questionRun?.stageId ?? current?.projectedStage ?? projected.stage
       : projected.stage;
     const priorState = current?.projectedState ?? null;
-    if (projectedState === "paused" && priorState !== "paused") {
-      input.store.recordJourneyEvent({
-        issueId,
-        stage: projected.stage,
-        kind: "paused",
-        reason: `Paused: the ${input.labels.metadata.paused} label is present.`,
-      });
-    }
+    recordPause(input, issueId, projected.stage, projectedState, priorState);
     const resumed = recordClearance(input.store, input.labels.metadata.paused, issueId, projected.stage, projectedState, priorState);
     input.store.setIssueProjection(issueId, {
       stage: visible ? projectedStage : null,
       state: projectedState,
-      // A warning about an approval label is shown from the labels on demand: a stored one would be lost to the next status message.
-      warning: [...projected.warnings.filter((warning) => !unknownApprovalLabels(input.labels, input.stages, sourceIssue.labels).some((label) => warning === unknownApprovalWarning(label))), ...snapshot.warnings].join("; ") || null,
+      warning: [...withoutApprovalWarnings(input, projected.warnings, sourceIssue.labels), ...snapshot.warnings].join("; ") || null,
     });
 
     if (visible) recordApprovalLabelChanges(input, issueId, current, sourceIssue.labels, projected.mode === "active" ? projected.stage : null);

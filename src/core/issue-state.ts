@@ -93,6 +93,26 @@ function templatePattern(template: string, token: string): RegExp {
   return new RegExp(`^${escaped.replace(`\\{${token}\\}`, "(.+)")}$`);
 }
 
+/** Control-form labels that name no stage, state or metadata of the configuration; an approval label of no stage is no such label. */
+function unknownStageLabelsOf(input: IssueStateInput, relevantLabels: readonly string[], stageLabels: ReadonlyMap<string, string>): string[] {
+  const knownControlLabels = new Set([
+    ...input.stages.map((stage) => approvalLabelOf(input.labels, stage)),
+    ...Object.values(input.labels.approvals ?? {}),
+    input.labels.enrollment,
+    ...stageLabels.keys(),
+    ...Object.values(input.labels.states),
+    input.labels.metadata.closable,
+    input.labels.metadata.noSplit,
+    input.labels.metadata.paused,
+  ]);
+  const orderPattern = templatePattern(input.labels.metadata.orderTemplate, "number");
+  const stagePattern = templatePattern(input.labels.stageTemplate, "stage");
+  const unknownApproval = unknownApprovalLabels(input.labels, input.stages, input.sourceLabels);
+  return relevantLabels.filter(
+    (label) => !knownControlLabels.has(label) && !unknownApproval.includes(label) && !orderPattern.test(label) && stagePattern.test(label),
+  );
+}
+
 export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState {
   const sourceLabels = new Set(input.sourceLabels);
   const relevantLabels = input.sourceLabels.filter(
@@ -135,28 +155,9 @@ export function evaluateIssueState(input: IssueStateInput): EvaluatedIssueState 
     warnings.push(`multiple exclusive state labels are present: ${selectedStates.join(", ")}`);
   }
 
-  const approvalLabels = new Set([...input.stages.map((stage) => approvalLabelOf(input.labels, stage)), ...Object.values(input.labels.approvals ?? {})]);
-  const knownControlLabels = new Set([
-    ...approvalLabels,
-    input.labels.enrollment,
-    ...stageLabels.keys(),
-    ...Object.values(input.labels.states),
-    input.labels.metadata.closable,
-    input.labels.metadata.noSplit,
-    input.labels.metadata.paused,
-  ]);
-  const orderPattern = templatePattern(input.labels.metadata.orderTemplate, "number");
-  const stagePattern = templatePattern(input.labels.stageTemplate, "stage");
+  const unknownStageLabels = unknownStageLabelsOf(input, relevantLabels, stageLabels);
   // An approval label of no configured stage only warns: it never makes the item inconsistent.
-  const unknownApproval = unknownApprovalLabels(input.labels, input.stages, input.sourceLabels);
-  const approvalWarnings = unknownApproval.map(unknownApprovalWarning);
-  const unknownStageLabels = relevantLabels.filter(
-    (label) =>
-      !knownControlLabels.has(label) &&
-      !unknownApproval.includes(label) &&
-      !orderPattern.test(label) &&
-      stagePattern.test(label),
-  );
+  const approvalWarnings = unknownApprovalLabels(input.labels, input.stages, input.sourceLabels).map(unknownApprovalWarning);
   if (unknownStageLabels.length > 0) {
     warnings.push(`unknown stage label(s): ${unknownStageLabels.join(", ")}`);
   }

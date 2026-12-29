@@ -68,7 +68,7 @@ async function setup(options: { webhook?: boolean } = {}) {
     schedule: () => { calls.scheduled += 1; calls.order.push("schedule"); },
     refreshStatusComments: (issueIds) => { calls.refreshed.push([...issueIds]); calls.order.push("refresh"); },
     restoreFeedback: () => {},
-    relabelOldPausedItems: async () => {}, upgradeLegacyApprovals: async () => {},
+    relabelOldPausedItems: async () => {},
     reconcileRelationships: async (_repositoryId, _address, scope) => {
       calls.relationships.push(scope === null ? null : [...scope]);
       if (failures.relationshipGate) await failures.relationshipGate;

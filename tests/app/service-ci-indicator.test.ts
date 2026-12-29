@@ -31,7 +31,23 @@ const run = (name: string, state: CiRun["state"], over: Partial<CiRun> = {}): Ci
 /** The config pieces that make the repository's webhook managed by Conveyor, for the one test that reads in changed mode. */
 const webhook = { managed: false, get web() { return this.managed ? "{ publicUrl: https://conveyor.example.com }" : "{}"; }, get source() { return this.managed ? ", autoConfigureWebhook: true" : ""; } };
 
-async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false, sourceLabels = false) {
+/** While set, setup gives the source the reads and label writes of a service that keeps the labels it writes. */
+const sourceLabels = { read: false };
+interface SourceState { sourceBody: string; sourceUpdatedAt: string; labels: string[] }
+const sourceIssue = (state: SourceState) => ({ id: "issue", number: 1, url: "u", title: "F", body: state.sourceBody, state: "open" as const, labels: [...state.labels], updatedAt: state.sourceUpdatedAt });
+
+/** The source reads and label writes the service makes when `sourceLabels.read` is set; as the GitHub adapter, a preserved label keeps its presence on the source. */
+function sourceLabelMethods(state: SourceState) {
+  return !sourceLabels.read ? {} : {
+    async getIssue() { return sourceIssue(state); },
+    async replaceConveyorLabels(_address: string, _number: number, requested: string[], preserve: readonly string[] = []) {
+      state.labels = [...requested.filter((label) => !preserve.includes(label)), ...state.labels.filter((label) => preserve.includes(label))];
+      state.sourceUpdatedAt = new Date(Date.parse(state.sourceUpdatedAt) + 1000).toISOString();
+    },
+  };
+}
+
+async function setup(ci = "", manual = false, reviewSettlement = false, laterNativeStage = false, legacyStage = false, followUps = false, entryApproval = false) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-ci-indicator-"));
   directories.push(root);
   log.configure({ sinks: [] });
@@ -85,7 +101,6 @@ repositories:
     head: "head1", runsHead: null as string | null, runs: [run("build", "running")] as CiRun[], listed: [] as string[], fail: false,
     issueListings: 0, headReads: 0, sourceBody: "", sourceUpdatedAt: "2026-01-01T00:00:00Z", labels: ["conveyor"],
   };
-  const sourceIssue = () => ({ id: "issue", number: 1, url: "u", title: "F", body: state.sourceBody, state: "open" as const, labels: [...state.labels], updatedAt: state.sourceUpdatedAt });
   const provider = {
     async list(_change: unknown, commit: string) {
       state.listed.push(commit);
@@ -97,16 +112,8 @@ repositories:
   const github = {
     async listIssues() {
       state.issueListings += 1;
-      return [sourceIssue()];
-    },
-    ...(sourceLabels ? {
-      async getIssue() { return sourceIssue(); },
-      // As the GitHub adapter: the requested labels replace Conveyor's own, and a preserved label keeps its presence.
-      async replaceConveyorLabels(_address: string, _number: number, requested: string[], preserve: readonly string[] = []) {
-        state.labels = [...requested.filter((label) => !preserve.includes(label)), ...state.labels.filter((label) => preserve.includes(label))];
-        state.sourceUpdatedAt = new Date(Date.parse(state.sourceUpdatedAt) + 1000).toISOString();
-      },
-    } : {}),
+      return [sourceIssue(state)];
+    }, ...sourceLabelMethods(state),
     async getIssueProvenance() {
       return { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } };
     },
@@ -435,7 +442,7 @@ test("clearing Follow-ups through source sync wakes and completes the parked sta
 });
 
 test("adding a board approval fences an active gate and rejects a stage already advancing", async () => {
-  const w = await setup("", false, false, false, false, false, false, true);
+  const w = await setupReadingSource();
   const journal = w.store.executions();
   const epoch = journal.stageEpoch("issue");
   journal.saveCursor({
@@ -458,7 +465,7 @@ test("adding a board approval fences an active gate and rejects a stage already 
 });
 
 test("a board approval can target a later native stage but not a past, legacy, completed, or offboarded item", async () => {
-  const w = await setup("", false, false, true, true, false, false, true);
+  const w = await setupReadingSource("", false, false, true, true);
   await w.service.setBoardApprovalRequirement("issue", "implementation", true);
   await w.service.setBoardApprovalRequirement("issue", "review", true);
   const card = w.card();
@@ -482,7 +489,7 @@ test("a board approval can target a later native stage but not a past, legacy, c
 });
 
 test("a board approval has its own receipt and removing it wakes its parked visit", async () => {
-  const w = await setup("", false, false, false, false, false, false, true);
+  const w = await setupReadingSource();
   await w.service.setBoardApprovalRequirement("issue", "implementation", true);
   parkBoardApproval(w.store);
   const dashboard = () => dashboardViews(w.service).dashboard("csrf", { view: "board", column: null, page: 1, doneLimit: 20, runId: null, issueId: "issue" });
@@ -497,7 +504,7 @@ test("a board approval has its own receipt and removing it wakes its parked visi
   ]));
   expect(w.store.listConversationMessages("issue").at(-1)).toMatchObject({ message: "Approved board approval." });
 
-  const w2 = await setup("", false, false, false, false, false, false, true);
+  const w2 = await setupReadingSource();
   await w2.service.setBoardApprovalRequirement("issue", "implementation", true);
   parkBoardApproval(w2.store);
   await w2.service.setBoardApprovalRequirement("issue", "implementation", false);
@@ -787,3 +794,8 @@ test("a pull request delivery does not reconcile the repository", async () => {
   expect(w.state.issueListings - listings).toBe(0);
   await w.service.close();
 });
+
+async function setupReadingSource(...args: Parameters<typeof setup>) {
+  sourceLabels.read = true;
+  try { return await setup(...args); } finally { sourceLabels.read = false; }
+}

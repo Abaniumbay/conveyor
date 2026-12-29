@@ -182,7 +182,7 @@ export class Admission {
    * An earlier version kept an item's approval requirements in the database; the label on the source is the
    * requirement now. Each one of an item still in play becomes its stage's label, once, and is then forgotten.
    */
-  async upgradeLegacyApprovals(repositoryId: string): Promise<void> {
+  private async upgradeLegacyApprovals(repositoryId: string): Promise<void> {
     const { config, store } = this.#deps;
     const gates = store.manualGates();
     for (const requirement of gates.listLegacyBoardRequirements()) {
@@ -219,6 +219,7 @@ export class Admission {
       }
       store.completePauseRelabel(issue.id);
     }
+    await this.upgradeLegacyApprovals(repositoryId);
   }
 
   /** An open item known to Conveyor (enrolled or paused), with its live source state. */

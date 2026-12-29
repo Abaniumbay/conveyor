@@ -316,6 +316,51 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   return options.renameStages ? renamedStages(withChecks as RenamableStage[], options.renameStages) : withChecks;
 }
 
+/** Every call the service makes to the code host is announced to `onCall` before the host answers it. */
+function announceHostCalls(host: object, onCall: ((method: string) => void | Promise<void>) | undefined): void {
+  if (!onCall) return;
+  for (const [name, member] of Object.entries(host)) {
+    if (typeof member !== "function") continue;
+    const method = member as (...args: unknown[]) => unknown;
+    Object.assign(host, { [name]: async (...args: unknown[]) => { await onCall(name); return method.apply(host, args); } });
+  }
+}
+
+/** The item Conveyor already knows at its first stage, unless the world has it read for the first time by the first sync. */
+function seedIssue(store: ConveyorStore, options: DeliveryWorldOptions, named: (stage: string) => string, configHash: string): void {
+  if (options.firstRead) return;
+  store.upsertIssue({
+    id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
+    title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", `conveyor:${named("refinement")}`],
+    sourceUpdatedAt: "2026-01-01T00:00:00Z",
+  });
+  store.setIssueProjection("issue", { stage: named("refinement"), state: "active", warning: null });
+  store.setQueueRank("issue", store.nextQueueRank());
+  store.setStageState({ issueId: "issue", stageId: named("refinement"), status: "ready", feedbackCycle: 0, configHash });
+}
+
+/** The issue on the fake GitHub at the start. */
+function initialSourceIssue(options: DeliveryWorldOptions, named: (stage: string) => string) {
+  return {
+    id: "issue", number: 1, url: "https://github.com/owner/conveyor/issues/1", title: "Add the feature", body: "A feature request.",
+    state: "open" as const, labels: [...(options.sourceLabels ?? ["conveyor", `conveyor:${named("refinement")}`])], updatedAt: "2026-01-01T00:00:00Z",
+  };
+}
+
+/** The packaged file a section of the configuration includes, or the copy of it in the directory when it carries aliases. */
+function includeSource(section: string, aliases: unknown): string {
+  return section === "providers" && aliases ? "" : "builtin:";
+}
+
+/** The labels block sits on the item providers of the packaged providers file; a copy of it carries the approval aliases. */
+async function writeAliasedProviders(directory: string, aliases: Readonly<Record<string, string>> | undefined): Promise<void> {
+  if (!aliases) return;
+  const providers = parse(await readFile(path.join(EXAMPLES, "config/providers.yaml"), "utf8")) as { items: Record<string, { labels: Record<string, unknown> }> };
+  const aliased = { ...providers.items.github!.labels, approvalAliases: aliases };
+  for (const entry of Object.values(providers.items)) entry.labels = aliased;
+  await writeFile(path.join(directory, "providers.yaml"), stringify(providers));
+}
+
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
@@ -323,13 +368,7 @@ async function writeConfiguration(root: string, directory: string, repository: u
 }): Promise<string> {
   const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
-  if (options.approvalAliases) {
-    // The labels block sits on the item providers of the packaged providers file; a copy of it carries the aliases.
-    const providers = parse(await readFile(path.join(EXAMPLES, "config/providers.yaml"), "utf8")) as { items: Record<string, { labels: Record<string, unknown> }> };
-    const aliased = { ...providers.items.github!.labels, approvalAliases: options.approvalAliases };
-    for (const entry of Object.values(providers.items)) entry.labels = aliased;
-    await writeFile(path.join(directory, "providers.yaml"), stringify(providers));
-  }
+  await writeAliasedProviders(directory, options.approvalAliases);
   await writeFile(entrypoint, [
     stringify({
       settings: {
@@ -347,7 +386,7 @@ async function writeConfiguration(root: string, directory: string, repository: u
       ...(ownStages ? { stages: ownStages } : {}),
     }),
     // The deprecated `pipelines:` mode carries the packaged reference pipeline in place of the stage list.
-    ...["providers", "harnesses", "agents", ...(options.legacyPipelines ? ["pipelines"] : ownStages ? [] : ["stages"])].map((section) => `${section}: !include ${section === "providers" && options.approvalAliases ? "" : "builtin:"}${section}.yaml`),
+    ...["providers", "harnesses", "agents", ...(options.legacyPipelines ? ["pipelines"] : ownStages ? [] : ["stages"])].map((section) => `${section}: !include ${includeSource(section, options.approvalAliases)}${section}.yaml`),
     "",
   ].join("\n"));
   return entrypoint;
@@ -563,14 +602,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       store.pauseRepository("conveyor", "operator", "Pause before CI dispatch");
     },
   });
-  if (options.onHostCall) {
-    // Every call the service makes to the code host is announced before the host answers it.
-    for (const [name, member] of Object.entries(host)) {
-      if (typeof member !== "function") continue;
-      const method = member as (...args: unknown[]) => unknown;
-      Object.assign(host, { [name]: async (...args: unknown[]) => { await options.onHostCall!(name); return method.apply(host, args); } });
-    }
-  }
+  announceHostCalls(host, options.onHostCall);
   const ci = firstCi(options.ciFailsFirstHead === undefined ? "passed" : "failed");
   const provider: CiProvider = {
     async start() { ci.starts += 1; return []; },
@@ -817,22 +849,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
   };
   let service = buildService(store);
 
-  if (!options.firstRead) {
-    store.upsertIssue({
-      id: "issue", repositoryId: "conveyor", sourceNumber: 1, sourceUrl: "https://github.com/owner/conveyor/issues/1",
-      title: "Add the feature", body: "A feature request.", sourceState: "open", labels: ["conveyor", `conveyor:${named("refinement")}`],
-      sourceUpdatedAt: "2026-01-01T00:00:00Z",
-    });
-  }
-  sourceIssue = {
-    id: "issue", number: 1, url: "https://github.com/owner/conveyor/issues/1", title: "Add the feature", body: "A feature request.",
-    state: "open", labels: [...(options.sourceLabels ?? ["conveyor", `conveyor:${named("refinement")}`])], updatedAt: "2026-01-01T00:00:00Z",
-  };
-  if (!options.firstRead) {
-    store.setIssueProjection("issue", { stage: named("refinement"), state: "active", warning: null });
-    store.setQueueRank("issue", store.nextQueueRank());
-    store.setStageState({ issueId: "issue", stageId: named("refinement"), status: "ready", feedbackCycle: 0, configHash: config.hash });
-  }
+  seedIssue(store, options, named, config.hash);
+  sourceIssue = initialSourceIssue(options, named);
 
   const executed: string[] = [];
   const world: DeliveryWorld = {
