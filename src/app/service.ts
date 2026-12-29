@@ -8,6 +8,7 @@ import type { StageOutcome } from "../engine/stage-executor";
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
 import { promotableIssue } from "../core/promotion";
+import { approvalLabelOf, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
@@ -1100,7 +1101,7 @@ export class ConveyorService {
     commands.handle("item.postMessage", (input, actor) => this.postIssueMessage(input.issueId, input.message, actor.name));
     commands.handle("question.answer", (input, actor) => this.answerQuestion(input.questionId, input.answer, actor.name));
     commands.handle("gate.approve", (input, actor) => this.approveManualGate(input.issueId, input.stageId, input.gateId, account(actor), input.headSha));
-    commands.handle("gate.setItemApproval", (input) => this.setBoardApprovalRequirement(input.issueId, input.stageId, input.required));
+    commands.handle("gate.setItemApproval", async (input) => ({ changed: await this.setBoardApprovalRequirement(input.issueId, input.stageId, input.required) }));
     commands.handle("finding.dismiss", (input, actor) => this.dismissFinding(input.issueId, input.findingId, input.reason, actor.name));
     commands.handle("finding.reclassify", (input, actor) => this.reclassifyFinding(input.issueId, input.findingId, input.type, actor.name));
     commands.handle("backlog.reorder", (input) => this.reorderBacklog(input.issueId, input.direction));
@@ -1378,7 +1379,7 @@ export class ConveyorService {
   private readonly boardApprovalStatus: BoardApprovalResolver = ({ issueId, stageId, stageEpoch, attempt }) => {
     const approval = this.#manualGateApprovals.getBoardApproval(issueId, stageId, stageEpoch, attempt);
     return {
-      required: this.#manualGateApprovals.hasBoardApprovalRequirement(issueId, stageId),
+      required: this.boardApprovalRequired(this.store.getIssue(issueId), stageId),
       approved: approval !== null,
       message: "Waiting for board approval",
     };
@@ -1422,7 +1423,7 @@ export class ConveyorService {
           stageId: stage.id,
           gateId: null,
           kind: "board" as const,
-          required: this.#manualGateApprovals.hasBoardApprovalRequirement(issue.id, stage.id),
+          required: this.boardApprovalRequired(issue, stage.id),
           waiting: visit?.list === "exit-gate" && visit.taskInstanceId === BOARD_APPROVAL_TASK_ID && visit.state === "pending" && visit.wakeAt === null,
           approvedBy: boardApproval?.accountName ?? null,
           approvedAt: boardApproval?.approvedAt ?? null,
@@ -1468,27 +1469,31 @@ export class ConveyorService {
     }
   }
 
-  /** Changes an enrolled item's final board-approval requirement without altering repository configuration. */
-  setBoardApprovalRequirement(issueId: string, stageId: string, required: boolean): void {
+  /** Whether the item carries the label that requires a person's approval at the stage: the label is the requirement. */
+  private boardApprovalRequired(issue: StoredIssue | null, stageId: string): boolean {
+    return issue?.labels.includes(approvalLabelOf(this.config.labels, stageId)) ?? false;
+  }
+
+  /**
+   * Turns an enrolled item's final board-approval requirement for a stage on or off by adding or removing
+   * its approval label on the source; false when the source already had it so. The requirement and its
+   * history follow from reading the label back, so a label edited on the source and a command agree.
+   */
+  async setBoardApprovalRequirement(issueId: string, stageId: string, required: boolean): Promise<boolean> {
     const issue = this.store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") throw new Error("issue not found");
     this.assertRepositoryActive(issue.repositoryId);
+    const stageIds: string[] = [];
+    for (const stage of this.manualGatePlan(issue).stages) stageIds.push(stage.id);
+    if (!stageIds.includes(stageId)) throw new Error(`stage "${stageId}" is not configured for this item; its stages are: ${stageIds.join(", ")}`);
     this.boardApprovalCandidate(issue, stageId);
-    const journal = this.store.executions();
-    const cursor = journal.getCursor(issueId);
-    const wasRequired = this.#manualGateApprovals.hasBoardApprovalRequirement(issueId, stageId);
-    if (required && !wasRequired && stageId === issue.projectedStage &&
+    if (required && !this.boardApprovalRequired(issue, stageId) && stageId === issue.projectedStage &&
       this.store.listStageTransitions(issueId).some((transition) => transition.fromStage === stageId && transition.status === "pending")) {
       throw new Error("board approval cannot be changed while the current stage is advancing");
     }
-    this.#manualGateApprovals.setBoardApprovalRequirement({ issueId, stageId, required, changedAt: new Date().toISOString() });
-    // A gate may have read its requirement immediately before this board action.
-    // Starting a new epoch makes that in-flight decision stale before it can advance.
-    // The fence must be synchronous: a subscriber would leave a window for the stale decision.
-    // Waking a gate parked on this requirement, and scheduling, follow from the change's event.
-    if (required && !wasRequired && stageId === issue.projectedStage && cursor?.stage === stageId && cursor.list === "exit-gate") {
-      journal.onStageChange(issueId);
-    }
+    return this.#admission.setItemLabel(
+      issueId, approvalLabelOf(this.config.labels, stageId), required, required ? "issue.labels.require-approval" : "issue.labels.release-approval",
+    );
   }
 
   /** Records a human receipt only for the current manual gate visit, then wakes that item. */
@@ -2675,7 +2680,7 @@ export class ConveyorService {
         address,
         issue.sourceNumber,
         labels,
-        [this.config.labels.metadata.noSplit, this.config.labels.metadata.paused],
+        preservedLabels(this.config.labels, issue.labels, issue.projectedStage),
       );
       this.store.completeSourceMutation(mutationId, { labels });
     } catch (error) {
@@ -2736,7 +2741,7 @@ export class ConveyorService {
     if (question) {
       await this.answerQuestion(question.id, answer!, username);
     } else {
-      const metadata = metadataLabels(issue.labels, this.config);
+      const metadata = metadataLabels(issue.labels, this.config, issue.projectedStage);
       const labels = [
         this.config.labels.enrollment,
         this.config.labels.stageTemplate.replace("{stage}", stageId),

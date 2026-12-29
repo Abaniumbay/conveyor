@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ConveyorConfig } from "../config/load";
+import { approvalLabelOf } from "../core/issue-state";
 import { reconcileRepository, type DeliveredActors, type ReconcileRepositoryInput } from "../core/reconciler";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
@@ -42,6 +43,11 @@ export function labelDefinitions(config: ConveyorConfig, repositoryId: string) {
       name: config.labels.stageTemplate.replace("{stage}", stage.id),
       color: "0ea5e9",
       description: `Conveyor stage: ${stage.id}`,
+    })),
+    ...pipeline.stages.map((stage) => ({
+      name: approvalLabelOf(config.labels, stage.id),
+      color: "f59e0b",
+      description: `Conveyor waits for a person's approval at ${stage.id}`,
     })),
     ...Object.entries(config.labels.states).map(([state, name]) => ({
       name,
@@ -83,7 +89,7 @@ export interface RepositorySyncDeps {
   refreshStatusComments: (issueIds: readonly string[]) => void;
   /** Restores a cross-stage retry's handoff once reconciliation reached its stage. */
   restoreFeedback: (repositoryId: string) => void;
-  /** Relabels items paused the old way, once. */
+  /** Relabels items paused the old way, and turns approval requirements an earlier version kept in the database into labels, once. */
   relabelOldPausedItems: (repositoryId: string) => Promise<void>;
   /** Reads relationships; `scope` names the issues to read afresh, null reads all. */
   reconcileRelationships: (repositoryId: string, address: string, scope: ReadonlySet<number> | null) => Promise<void>;

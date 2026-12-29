@@ -80,7 +80,7 @@ describe("item retries", () => {
     const issueId = blocked(world);
     const outcome = await retries.retry(issueId, "  Try again with the new token  ", "maintainer");
     expect(outcome).toEqual({ status: "queued", stageId: "implementation" });
-    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation"], preserve: ["conveyor:no-split", "conveyor:paused"] }]);
+    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation"], preserve: ["conveyor:no-split", "conveyor:paused", "conveyor:implementation:approval-required", "conveyor:review:approval-required"] }]);
     expect(world.items.issues.get(1)?.labels).toEqual(["bug", "conveyor", "conveyor:implementation"]);
     expect(calls.reconciled).toEqual([1]);
     expect(calls.settled).toBe(1);

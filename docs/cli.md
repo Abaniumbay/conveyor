@@ -249,6 +249,17 @@ Dismiss an open review finding with a reason.
 
 Pause an item (adds the conveyor:paused label; its stage and worktree are kept).
 
+### `conveyor item require-approval <item> --stage <id>`
+
+Require a person's board approval for one item at one stage (adds that stage's approval label; --off removes it).
+
+A person gives the approval in the dashboard; no command here does. The requirement is the label on the source item, so it can also be added or removed there.
+
+| Option | Description |
+| --- | --- |
+| `--stage <id>` | the stage, as configured for the item's pipeline (required) |
+| `--off` | remove the requirement instead of adding it |
+
 ### `conveyor item resume <item>`
 
 Resume a paused item (removes the conveyor:paused label; the same stage continues).

@@ -49,6 +49,22 @@ export const itemResume = defineOperatorTool({
   handler: async ({ input, facade }) => (await facade.dispatch("item.resume", { issueId: itemOf(facade, input.item).issueId })).result,
 });
 
+export const itemRequireApproval = defineOperatorTool({
+  name: "item_require_approval",
+  description: "Require a person's board approval for one item at one stage by adding that stage's approval label to the item, or remove the requirement with off. The stage must be configured for the item's pipeline. Only a person can give the approval, in the dashboard.",
+  inputSchema: z.object({
+    item: reference,
+    stage: z.string().trim().min(1).max(1_000).describe("The stage id, as configured for the item's pipeline."),
+    off: z.boolean().optional().describe("Remove the requirement instead of adding it."),
+  }).strict(),
+  handler: async ({ input, facade }) => {
+    const { issueId } = itemOf(facade, input.item);
+    const required = input.off !== true;
+    const { result } = await facade.dispatch("gate.setItemApproval", { issueId, stageId: input.stage, required });
+    return { item: input.item, stage: input.stage, required, ...z.object({ changed: z.boolean() }).parse(result) };
+  },
+});
+
 export const questionAnswer = defineOperatorTool({
   name: "question_answer",
   description: "Answer an item's open question by its question id.",

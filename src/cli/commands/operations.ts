@@ -184,6 +184,8 @@ const itemPath = (context: CommandContext, suffix = "") => `/v1/items/${encodeUR
 interface ItemPayload {
   item: string; title: string; url: string; stage: string | null; state: string | null; since: string | null;
   blocker: string | null; warning: string | null; paused: boolean; promoted: boolean;
+  /** The stage ids at which the item waits for a person's approval, and the warnings about approval labels that name no stage. */
+  approvalRequiredStages: string[]; approvalWarnings: string[];
   explanation: StopExplanationView | null;
   childrenContinue: boolean;
   question: { id: string; prompt: string; options: unknown[] } | null;
@@ -230,6 +232,8 @@ export const itemShow: Command = {
       ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
       ...stopLines(item),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),
+      ...item.approvalWarnings.map((warning) => `Warning: ${warning}`),
+      ...(item.approvalRequiredStages.length > 0 ? [`Approval required at: ${item.approvalRequiredStages.join(", ")}`] : []),
       ...(item.childrenContinue ? ["Children can keep running while this parent waits."] : []),
       ...(item.question ? [`Question ${item.question.id}: ${item.question.prompt}`] : []),
       item.actions.length > 0 ? "Actions:" : "No recovery action applies.",
@@ -241,17 +245,20 @@ export const itemShow: Command = {
 interface HistoryRun { id: string; stageId: string; stepId: string | null; kind: string; startedAt: string; finishedAt: string | null; outcome: string | null; machine: Machine | null }
 interface Transition { fromStage: string | null; toStage: string | null; kind: string; status: string; resultStatus: string | null; reason: string | null; actor: string; createdAt: string }
 
+interface ApprovalChange { stage: string; required: boolean; createdAt: string }
+
 export const itemHistory: Command = {
   name: "item history",
   usage: "<item>",
   summary: "list an item's stage transitions, oldest first",
   async run(context) {
-    const history = await control<{ item: string; transitions: Transition[]; runs: HistoryRun[] }>(context, "GET", itemPath(context, "/history"));
+    const history = await control<{ item: string; transitions: Transition[]; runs: HistoryRun[]; approvals: ApprovalChange[] }>(context, "GET", itemPath(context, "/history"));
     if (context.json) return printJson(context, history);
-    if (history.transitions.length === 0 && history.runs.length === 0) return context.out(`${history.item} has no transitions yet.`);
+    if (history.transitions.length === 0 && history.runs.length === 0 && history.approvals.length === 0) return context.out(`${history.item} has no transitions yet.`);
     const lines = history.transitions.map((entry) =>
       `${entry.createdAt}  ${entry.kind.padEnd(10)} ${entry.fromStage ?? "-"} -> ${entry.toStage ?? "-"}  ${entry.resultStatus ?? entry.status}  ${entry.actor}${entry.reason ? `\n    ${entry.reason}` : ""}`,
     );
+    for (const change of history.approvals) lines.push(`${change.createdAt}  approval   ${change.stage}  approval requirement turned ${change.required ? "on" : "off"}`);
     if (history.runs.length > 0) {
       lines.push("Runs and steps:");
       for (const run of history.runs) {
@@ -378,6 +385,25 @@ export const itemPause: Command = {
     const result = await control<{ item: string; stageId: string | null }>(context, "POST", itemPath(context, "/pause"));
     if (context.json) return printJson(context, result);
     context.out(`${result.item} paused${result.stageId ? ` at ${result.stageId}` : ""}.`);
+  },
+};
+
+export const itemRequireApproval: Command = {
+  name: "item require-approval",
+  usage: "<item> --stage <id>",
+  summary: "require a person's board approval for one item at one stage (adds that stage's approval label; --off removes it)",
+  details: "A person gives the approval in the dashboard; no command here does. The requirement is the label on the source item, so it can also be added or removed there.",
+  options: {
+    stage: { type: "string", value: "<id>", description: "the stage, as configured for the item's pipeline (required)" },
+    off: { type: "boolean", description: "remove the requirement instead of adding it" },
+  },
+  async run(context) {
+    const stage = stringOption(context, "stage");
+    if (!stage) throw new CliError("--stage is required", EXIT.usage);
+    const off = context.options.off === true;
+    const result = await control<{ item: string; stage: string; required: boolean; changed: boolean }>(context, "POST", itemPath(context, "/require-approval"), { stage, off });
+    if (context.json) return printJson(context, result);
+    context.out(`${result.item}: approval ${result.required ? "required" : "no longer required"} at ${result.stage}${result.changed ? "." : " (unchanged)."}`);
   },
 };
 

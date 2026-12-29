@@ -25,7 +25,7 @@ export interface CommandResults {
   "item.postMessage": unknown;
   "question.answer": void;
   "gate.approve": void;
-  "gate.setItemApproval": void;
+  "gate.setItemApproval": { changed: boolean };
   "finding.dismiss": void;
   "finding.reclassify": { changed: boolean };
   "backlog.reorder": void;

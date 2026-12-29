@@ -4,6 +4,7 @@
 // after a restart.
 
 import type { ConveyorConfig } from "../config/load";
+import { approvalLabelsAmong, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue, StoredQuestion } from "../db/store";
@@ -35,13 +36,13 @@ export interface QuestionAnswerDeps {
 }
 
 /** Conveyor's metadata labels among an item's labels: those a relabel keeps. */
-export function metadataLabels(sourceLabels: readonly string[], config: Pick<ConveyorConfig, "labels">): string[] {
+export function metadataLabels(sourceLabels: readonly string[], config: Pick<ConveyorConfig, "labels">, ownStage: string | null = null): string[] {
   const orderPrefix = config.labels.metadata.orderTemplate.split("{number}")[0]!;
   return sourceLabels.filter((label) =>
     label === config.labels.metadata.closable ||
     label === config.labels.metadata.noSplit ||
     label.startsWith(orderPrefix),
-  );
+  ).concat(approvalLabelsAmong(config.labels, sourceLabels, ownStage));
 }
 
 function questionAnswerText(answer: unknown): string | null {
@@ -162,13 +163,13 @@ export class QuestionAnswers {
     if (hadNeedsInput) {
       const runStage = question.runId ? store.getRun(question.runId)?.stageId : null;
       const stage = runStage ?? issue.projectedStage;
-      const metadata = metadataLabels(issue.labels, config);
+      const metadata = metadataLabels(issue.labels, config, issue.projectedStage);
       try {
         await github.replaceConveyorLabels(repository.address, issue.sourceNumber, [
           config.labels.enrollment,
           ...(stage ? [config.labels.stageTemplate.replace("{stage}", stage)] : []),
           ...metadata,
-        ], [config.labels.metadata.noSplit, config.labels.metadata.paused]);
+        ], preservedLabels(config.labels, issue.labels, issue.projectedStage));
       } catch (error) {
         if (error instanceof RepositoryPausedError) throw error;
         throw new Error("Your answer was saved but the question state could not be cleared. Submit the same answer to retry.");
@@ -185,12 +186,12 @@ export class QuestionAnswers {
       store.setIssueProjection(issue.id, { stage: resumedStage, state: "active", warning: null });
     }
     if (!parkedAgentWoken && issue.projectedStage) {
-      const metadata = metadataLabels(issue.labels, config);
+      const metadata = metadataLabels(issue.labels, config, issue.projectedStage);
       await github.replaceConveyorLabels(repository.address, issue.sourceNumber, [
         config.labels.enrollment,
         config.labels.stageTemplate.replace("{stage}", issue.projectedStage),
         ...metadata,
-      ], [config.labels.metadata.noSplit, config.labels.metadata.paused]);
+      ], preservedLabels(config.labels, issue.labels, issue.projectedStage));
     }
     this.#deps.schedule();
   }

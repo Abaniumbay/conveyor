@@ -180,7 +180,7 @@ describe("resuming a stopped parent", () => {
     expect(rollups.canResume("issue-1")).toBe(true);
     expect(rollups.canResume("issue-2")).toBe(false);
     expect(await rollups.resume("issue-1")).toEqual({ stageId: "implementation" });
-    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation"], preserve: ["conveyor:no-split", "conveyor:paused"] }]);
+    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation"], preserve: ["conveyor:no-split", "conveyor:paused", "conveyor:implementation:approval-required", "conveyor:review:approval-required"] }]);
     expect(world.store.getLatestSourceMutationByKeyPrefix("rollup-resume:issue-1:")?.status).toBe("succeeded");
     expect(calls.reconciled).toEqual([1]);
     expect(world.store.getIssue("issue-1")?.projectedState).toBe("active");

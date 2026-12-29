@@ -343,10 +343,11 @@ describe("onboarding and the startup pass", () => {
     ]);
   });
 
-  test("the labels cover enrollment, every stage, every state and the metadata labels", async () => {
+  test("the labels cover enrollment, every stage, every state, the metadata labels and each stage's approval label", async () => {
     const { world } = await setup();
     expect(labelDefinitions(world.config, "repo").map((label) => label.name)).toEqual([
       "conveyor", "conveyor:implementation", "conveyor:review",
+      "conveyor:implementation:approval-required", "conveyor:review:approval-required",
       "conveyor:done", "conveyor:blocked", "conveyor:error", "conveyor:needs-intervention",
       "conveyor:closable", "conveyor:no-split", "conveyor:paused",
     ]);

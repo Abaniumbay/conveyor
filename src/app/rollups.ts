@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
-import { evaluateIssueState } from "../core/issue-state";
+import { evaluateIssueState, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { applyRollupTransition, type TransitionStore } from "../core/transition";
 import type { ConversationStore, RunLogStore } from "../db/ports";
@@ -195,7 +195,7 @@ export class Rollups {
       config.labels.enrollment,
       ...stageLabel,
       doneLabel,
-      ...metadataLabels(current.labels, config)
+      ...metadataLabels(current.labels, config, parent.projectedStage)
         .filter((label) => label !== config.labels.metadata.closable),
     ].sort((left, right) => left.localeCompare(right));
     const currentConveyorLabels = current.labels
@@ -229,7 +229,7 @@ export class Rollups {
             address,
             parent.sourceNumber,
             labels,
-            [config.labels.metadata.noSplit, config.labels.metadata.paused],
+            preservedLabels(config.labels, parent.labels, parent.projectedStage),
           );
           store.completeSourceMutation(labelMutation.id, { labels });
         } catch (error) {
@@ -511,7 +511,7 @@ export class Rollups {
         const desiredLabels = [
           config.labels.enrollment,
           config.labels.stageTemplate.replace("{stage}", targetStage),
-          ...metadataLabels(parent.labels, config)
+          ...metadataLabels(parent.labels, config, parent.projectedStage)
             .filter((label) => label !== config.labels.metadata.closable),
         ].sort((left, right) => left.localeCompare(right));
         const currentLabels = parent.labels
@@ -668,7 +668,7 @@ export class Rollups {
             repository.address,
             issue.sourceNumber,
             conveyorLabels,
-            [config.labels.metadata.noSplit, config.labels.metadata.paused],
+            preservedLabels(config.labels, issue.labels, issue.projectedStage),
           );
           store.completeSourceMutation(mutation.id, { labels: conveyorLabels });
         } catch (error) {

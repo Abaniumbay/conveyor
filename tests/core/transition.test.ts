@@ -58,6 +58,37 @@ const labelConfig = {
 };
 
 describe("applyStageTransition", () => {
+  test("a write keeps another pipeline's approval-form label and drops only the item's own workflow label", async () => {
+    const store = await setup();
+    const foreign = "conveyor:foreign:approval-required";
+    const own = "conveyor:local:approval-required";
+    store.upsertIssue({
+      id: "issue", repositoryId: "repo", sourceNumber: 7, sourceUrl: "https://example.test/7", title: "Feature", body: "",
+      sourceState: "open", labels: ["conveyor", own, foreign], sourceUpdatedAt: "2026-01-01T00:00:00Z",
+    });
+    store.activateEnrollment("issue");
+    store.setIssueProjection("issue", { stage: "local:approval-required", state: "active", warning: null });
+    store.setStageState({ issueId: "issue", stageId: "local:approval-required", status: "ready", feedbackCycle: 0, configHash: "hash" });
+    const writes: { labels: string[]; preserved: string[] }[] = [];
+
+    await applyStageTransition({
+      store,
+      source: { async replaceConveyorLabels(_address, _number, labels, preserved) { writes.push({ labels: [...labels], preserved: [...(preserved ?? [])] }); } },
+      sourceName: "github", address: "owner/repo", configHash: "hash", transitionId: "t",
+      issue: store.getIssue("issue")!,
+      stages: ["local:approval-required", "next"],
+      labels: labelConfig,
+      result: { kind: "advance", stageId: "local:approval-required", nextStageId: "next", result: null, feedbackCycles: 0 },
+    });
+
+    expect(writes).toHaveLength(1);
+    expect(writes[0]!.labels).toContain("conveyor:next");
+    expect(writes[0]!.labels).not.toContain(own);
+    expect(writes[0]!.preserved).toContain(foreign);
+    expect(writes[0]!.preserved).not.toContain(own);
+    store.close();
+  });
+
   test("does not begin a source transition when in-flight admission is full", async () => {
     const store = await setup();
     const calls: string[][] = [];

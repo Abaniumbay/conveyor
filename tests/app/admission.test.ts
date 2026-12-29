@@ -88,7 +88,7 @@ describe("item pause", () => {
     world.items.add(1, ["conveyor", "conveyor:implementation", "bug"]);
     const issueId = world.seed(1, { stage: "implementation", state: "active" });
     expect(await admission.pauseItem(issueId, "maintainer")).toEqual({ stageId: "implementation" });
-    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation", "conveyor:paused"], preserve: ["conveyor:no-split"] }]);
+    expect(world.items.relabels).toEqual([{ number: 1, labels: ["conveyor", "conveyor:implementation", "conveyor:paused"], preserve: ["conveyor:no-split", "conveyor:implementation:approval-required", "conveyor:review:approval-required"] }]);
     expect(world.store.getLatestSourceMutationByKeyPrefix("issue.labels.pause:")?.status).toBe("succeeded");
     expect(calls.reconciled).toEqual([1]);
     expect(calls.interrupted).toBe(1);

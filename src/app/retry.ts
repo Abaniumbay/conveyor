@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
-import { evaluateIssueState } from "../core/issue-state";
+import { evaluateIssueState, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
@@ -343,7 +343,7 @@ export class ItemRetries {
           repository.address,
           issue.sourceNumber,
           conveyorLabels,
-          [config.labels.metadata.noSplit, config.labels.metadata.paused],
+          preservedLabels(config.labels, live.labels, evaluated.stage),
         );
       } catch (error) {
         if (error instanceof RepositoryPausedError) throw error;

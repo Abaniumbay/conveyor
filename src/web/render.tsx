@@ -316,6 +316,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           {issue.closable && <span>· Closable</span>}
           {issue.noSplit && <span>· No split</span>}
         </div>
+        {issue.approvalWarnings && issue.approvalWarnings.length > 0 && <ul class="issue-label-warnings" aria-label="Label warnings" data-approval-warnings>{issue.approvalWarnings.map((warning) => <li key={warning} class="issue-label-warning" role="alert">Warning: {warning}</li>)}</ul>}
         {canManage && issue.retryable && <form class="retry-form" data-retry-form data-retry-url={`/api/issues/${encodeURIComponent(issue.id)}/retry`}>
           {issue.retryTargetStage && <p>Retry will return this item to {issue.retryTargetStage}.</p>}
           <label for={`${id}-retry-note`}>Optional note for the next attempt</label>
