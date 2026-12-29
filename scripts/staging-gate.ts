@@ -162,11 +162,31 @@ export function dashboardProblems(scenarioId: string, outcome: Outcome, shownWhy
   return collapse(shownWhy) === collapse(outcome.why) ? [] : [`${scenarioId}: the dashboard's Why is not the recorded why`];
 }
 
+/** A stopped item's why as Conveyor records it and as the dashboard shows it, read at the same moment. */
+export interface WhyPair { recorded: string; shown: string | null }
+
+/**
+ * Reads the recorded why, the dashboard's Why, then the recorded why again. The Operator's stop summary can replace an
+ * item's why at any time after it stopped, so a recorded why that changed while the page was read is read again with the
+ * page, up to `attempts` times.
+ */
+export async function whyTogether(recorded: () => Promise<string>, shown: () => Promise<string | null>, attempts = 3): Promise<WhyPair> {
+  let before = await recorded();
+  for (let attempt = 1; ; attempt += 1) {
+    const page = await shown();
+    const after = await recorded();
+    if (after === before || attempt >= attempts) return { recorded: after, shown: page };
+    before = after;
+  }
+}
+
 /** Reads the dashboard for every item that ended stopped, and only those; the problems of each, prefixed with its scenario. */
-export async function dashboardChecks(items: Array<{ id: string; outcome: Outcome }>, read: (id: string) => Promise<string | null>): Promise<string[]> {
+export async function dashboardChecks(items: Array<{ id: string; outcome: Outcome }>, read: (id: string) => Promise<WhyPair>): Promise<string[]> {
   const problems: string[] = [];
   for (const { id, outcome } of items) {
-    if (outcome.state === "stopped") problems.push(...dashboardProblems(id, outcome, await read(id)));
+    if (outcome.state !== "stopped") continue;
+    const { recorded, shown } = await read(id);
+    problems.push(...dashboardProblems(id, { ...outcome, why: recorded }, shown));
   }
   return problems;
 }
@@ -363,7 +383,8 @@ async function problemsOf(item: Pending, dashboard: DashboardSession): Promise<s
   const outcome = item.outcome ?? item.last;
   if (!site) return ["--container-sample and --container-repository are needed for this scenario"];
   if (!outcome) return ["it did not finish or stop within an hour"];
-  return [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], () => dashboard.why(site.repository, issue))];
+  const read = () => whyTogether(async () => (await outcomeOf(site, issue)).why, () => dashboard.why(site.repository, issue));
+  return [...scenario.check(outcome), ...await dashboardChecks([{ id: scenario.id, outcome }], read)];
 }
 
 /** Creates one item per scenario, waits for each to finish or stop, and returns what was wrong with each. */

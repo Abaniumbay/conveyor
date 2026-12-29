@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   CLEARS_ERROR_LINE, CONTAINER_START_ERROR, DEPLOY_ERROR_LINE, MISSING_IMAGE, NOTHING_TO_CHANGE, PASSWORD_VARIABLE, SCENARIOS,
-  dashboardChecks, dashboardProblems, isFinal, options, type Outcome,
+  dashboardChecks, dashboardProblems, isFinal, options, whyTogether, type Outcome,
 } from "../../scripts/staging-gate";
 
 const scenario = (id: string) => SCENARIOS.find((entry) => entry.id === id)!;
@@ -145,7 +145,7 @@ describe("the dashboard's Why", () => {
   });
   test("AC-21.3 every stopped scenario is compared, and only the one that differs has a problem", async () => {
     const items = ["missing-command", "failing-script", "ci-fails"].map((id) => ({ id, outcome: base }));
-    const problems = await dashboardChecks(items, async (id) => (id === "failing-script" ? "something else" : why));
+    const problems = await dashboardChecks(items, async (id) => ({ recorded: why, shown: id === "failing-script" ? "something else" : why }));
     expect(problems).toEqual(["failing-script: the dashboard's Why is not the recorded why"]);
   });
   test("AC-22.1 the same text with other whitespace passes", () => {
@@ -153,8 +153,31 @@ describe("the dashboard's Why", () => {
   });
   test("AC-22.2 an item that did not end stopped is not read", async () => {
     let reads = 0;
-    expect(await dashboardChecks([{ id: "ordinary-item", outcome: done() }], async () => { reads += 1; return null; })).toEqual([]);
+    expect(await dashboardChecks([{ id: "ordinary-item", outcome: done() }], async () => { reads += 1; return { recorded: why, shown: null }; })).toEqual([]);
     expect(reads).toBe(0);
+  });
+  test("the Why is compared with the why recorded when the page was read, not when the item stopped", async () => {
+    const summarized = "The Operator says: the probe failed.\nThe error, as it was recorded:\nExit code 4.";
+    expect(await dashboardChecks([{ id: "failing-script", outcome: base }], async () => ({ recorded: summarized, shown: summarized }))).toEqual([]);
+  });
+});
+
+describe("reading both whys together", () => {
+  const reader = (values: string[]) => { let at = 0; return async () => values[Math.min(at++, values.length - 1)]!; };
+  test("a recorded why that did not change is read with the page once", async () => {
+    let pages = 0;
+    expect(await whyTogether(reader(["a", "a"]), async () => { pages += 1; return "a"; })).toEqual({ recorded: "a", shown: "a" });
+    expect(pages).toBe(1);
+  });
+  test("a recorded why that changed while the page was read is read again with the page", async () => {
+    const shown = ["old", "new"];
+    let pages = 0;
+    expect(await whyTogether(reader(["old", "new", "new"]), async () => shown[pages++]!)).toEqual({ recorded: "new", shown: "new" });
+    expect(pages).toBe(2);
+  });
+  test("a why that keeps changing stops after the last attempt with the latest pair", async () => {
+    let pages = 0;
+    expect(await whyTogether(reader(["1", "2", "3", "4"]), async () => `page ${++pages}`, 3)).toEqual({ recorded: "4", shown: "page 3" });
   });
 });
 
