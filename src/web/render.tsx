@@ -305,6 +305,10 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
       </nav>
       <section id={summaryId} role="tabpanel" aria-labelledby={`${summaryId}-tab`} data-detail-panel="summary" hidden={hiddenUnless("summary")}>
         <SectionScope.Provider value={id}>
+        {issue.approval && <section class="approval-banner" aria-labelledby={`${id}-approval-title`} data-approval-banner>
+          <h3 id={`${id}-approval-title`}>Approval needed</h3>
+          <ApprovalBody issue={issue} approval={issue.approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
+        </section>}
         {jumpLinks.length > 0 && <nav class="summary-links" aria-label="Jump to a section" data-summary-links>
           <ul>{jumpLinks.map((link) => <li key={link.name}><a href={`#${sectionDomId(id, link.name)}`} data-summary-link={link.name}>{link.label}</a></li>)}</ul>
         </nav>}
@@ -483,6 +487,30 @@ function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewM
         </li>
       ))}</ul>
     </SummarySection>
+  );
+}
+
+/** Why a person must approve, the matched files, the change request, and the Approve button (or who may press it). */
+function ApprovalBody({ issue, approval, canManage, csrfToken }: { issue: IssueCardViewModel; approval: NonNullable<IssueCardViewModel["approval"]>; canManage: boolean; csrfToken: string }) {
+  return (
+    <Fragment>
+      <span class="approval-reason" data-approval-reason>{approval.reason}</span>
+      {approval.paths.length > 0 && <ul class="approval-paths" aria-label="Protected files changed">{approval.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>}
+      {approval.changeUrl && <span class="approval-change"><a href={approval.changeUrl} target="_blank" rel="noopener noreferrer">Open the change request ↗</a></span>}
+      {canManage
+        ? <div class="manual-gate-actions approval-actions">
+          <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+            <input type="hidden" name="csrf" value={csrfToken} />
+            <input type="hidden" name="issueId" value={issue.id} />
+            <input type="hidden" name="stageId" value={approval.stageId} />
+            {approval.gateId !== null && <input type="hidden" name="gateId" value={approval.gateId} />}
+            {approval.headSha !== undefined && <input type="hidden" name="headSha" value={approval.headSha} />}
+            <button type="submit" class="approval-approve action-button action-button--primary">Approve</button>
+          </form>
+          <p class="manual-gate-status" role="status" data-manual-gate-status />
+        </div>
+        : <span class="approval-notice">A superuser must approve this item.</span>}
+    </Fragment>
   );
 }
 
@@ -697,6 +725,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       <p class="issue-status">
         <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
         <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
+        {issue.approval && <> · <span class="approval-badge">Approval needed</span></>}
         {statusContext && <> · <span class="issue-status-context" title={statusContext}>{statusContext}</span></>}
         {!issue.waiting && issue.stateChangedAt && <> · <RelativeTime value={issue.stateChangedAt} /></>}
         {issue.noSplit && <> · <span>No split</span></>}
@@ -1301,7 +1330,7 @@ function Graph({ model }: { model: DashboardViewModel }) {
 
 function NeedsYou({ model }: { model: DashboardViewModel }) {
   const canManage = canManageDashboard(model);
-  const { stopped, followUps, total } = needsYouItems(model);
+  const { approvals, stopped, followUps, total } = needsYouItems(model);
   return (
     <section class="needs-you" aria-labelledby="needs-you-heading" data-needs-you data-count={total}>
       <header><h2 id="needs-you-heading">
@@ -1312,6 +1341,16 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
       </h2></header>
       <div class="fold-body" id="needs-you-body"><div class="fold-inner">
       {total === 0 ? <p class="needs-you-empty">No items need your attention right now.</p> : <ol class="needs-you-list">
+        {approvals.map(({ issue, approval }) => (
+          <li class={`needs-you-item needs-you-item--approval repo-color-${issue.repositoryColor}`} key={issue.id}>
+            <span class="needs-you-approval" aria-hidden="true">✋</span>
+            <div class="approval-body">
+              <h3><span class="approval-heading">Approval needed</span><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
+              <ApprovalBody issue={issue} approval={approval} canManage={canManage} csrfToken={model.csrfToken} />
+            </div>
+            <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
+          </li>
+        ))}
         {stopped.map((issue) => (
           <li class={`needs-you-item repo-color-${issue.repositoryColor}`} key={issue.id}>
             <span class="andon andon--stop" aria-hidden="true" />
@@ -1435,13 +1474,15 @@ function needsYouReason(issue: IssueCardViewModel): string | null {
 
 function needsYouItems(model: DashboardViewModel) {
   const questionIssueIds = new Set(model.questions.map((question) => question.issueId));
+  const approvals = model.needsYou.flatMap((issue) => issue.approval && !questionIssueIds.has(issue.id) ? [{ issue, approval: issue.approval }] : []);
+  const approvalIssueIds = new Set(approvals.map(({ issue }) => issue.id));
   const followUps = model.needsYou.flatMap((issue) => {
     const gate = issue.manualGates?.find((candidate) => candidate.kind === "follow-up" && candidate.waiting);
     return gate ? [{ issue, gate }] : [];
   });
   const followUpIssueIds = new Set(followUps.map(({ issue }) => issue.id));
-  const stopped = model.needsYou.filter((issue) => !questionIssueIds.has(issue.id) && !followUpIssueIds.has(issue.id));
-  return { stopped, followUps, total: model.questions.length + followUps.length + stopped.length };
+  const stopped = model.needsYou.filter((issue) => !questionIssueIds.has(issue.id) && !followUpIssueIds.has(issue.id) && !approvalIssueIds.has(issue.id));
+  return { approvals, stopped, followUps, total: model.questions.length + approvals.length + followUps.length + stopped.length };
 }
 
 function Navigation({ model }: { model: DashboardViewModel }) {
@@ -1771,6 +1812,7 @@ function Attention({ model }: { model: DashboardViewModel }) {
 }
 
 function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
+  if (issue.approval) return "wait";
   if (issue.needsAttention) return "stop";
   if (issue.working) return "run";
   if (issue.waiting) return "wait";

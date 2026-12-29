@@ -375,7 +375,11 @@ test("a stale form for an earlier head is refused and records no receipt for the
   const wakeBefore = w.cursor()!.wakeAt;
   const refused = await post(stale);
   expect(refused.status).toBe(409);
-  expect(await refused.json()).toEqual({ error: expect.stringContaining("different head") });
+  const message = ((await refused.json()) as { error: string }).error;
+  expect(message).toContain("new commits");
+  expect(message).toContain("reviewed again");
+  expect(message).not.toContain("different head");
+  expect(message).not.toContain("manual gate is waiting");
   expect(w.receipts()).toEqual([]);
   expect(w.protectedGate()).toMatchObject({ waiting: true, approvedBy: null });
   expect(w.cursor()!.wakeAt).toBe(wakeBefore);

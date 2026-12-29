@@ -2453,3 +2453,174 @@ describe("a worker's load at 360 px", () => {
   test("the System panel and the worker's page stay within the screen and keep their colours in the light theme", () => checkScheme("light"), 60_000);
   test("the System panel and the worker's page stay within the screen and keep their colours in the dark theme", () => checkScheme("dark"), 60_000);
 });
+
+describe("Approval needed in a real browser", () => {
+  const MESSAGE = "The change has new commits since this page was shown. It must be reviewed again before it can be approved.";
+  const LONG = (letter: string) => `quality/${letter.repeat(52)}.yml`;
+  /** An item whose protected-paths gate waits for a person, until `world.approved`. */
+  function world(options: { paths?: string[]; stageName?: string } = {}) {
+    const state = { revision: "approval-1", approved: false, calls: 0, approve: null as null | (() => Promise<void>) };
+    const approvalCard = () => {
+      const card = issue("approval", 3, "Protected change");
+      card.manualGates = [{ stageId: "review", gateId: "protectedPaths", kind: "configured", required: true, waiting: !state.approved, approvedBy: state.approved ? "operator" : null, approvedAt: null, headSha: "a1a1a1a" }];
+      if (state.approved) return card;
+      card.needsAttention = true;
+      card.approval = {
+        kind: "protected-paths", stageId: "review", gateId: "protectedPaths", headSha: "a1a1a1a",
+        reason: `This change modifies protected files, so the configuration requires a person's approval before the item leaves ${options.stageName ?? "Review"}.`,
+        paths: options.paths ?? ["quality/rules.yml", "bunfig.toml", ".github/workflows/ci.yml"], changeUrl: "https://example.com/pull/5",
+      };
+      card.todos = { done: 1, total: 12, items: Array.from({ length: 12 }, (_, index) => ({ id: `t${index}`, text: `Todo ${index}`, status: index === 0 ? "done" : "pending", note: null })) } as never;
+      card.acceptanceCriteria = Array.from({ length: 12 }, (_, index) => ({ id: `AC-${index}`, text: `Criterion ${index}`, approved: false, manual: false, baseSatisfiedReason: null, tests: [] }));
+      return card;
+    };
+    const build = () => {
+      const card = approvalCard();
+      const plain = issue("plain", 4, "Plain waiting");
+      return { ...dashboard(state.revision, [card, plain]), needsYou: card.approval ? [card] : [] };
+    };
+    const server = startDashboard({
+      dashboard: build, revision: () => state.revision,
+      approveManualGate: async () => {
+        state.calls += 1;
+        if (state.approve) return state.approve();
+        state.approved = true;
+        state.revision = "approval-2";
+      },
+    });
+    return Object.assign(server, { state });
+  }
+  const mark = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
+  const untouched = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => (document.querySelector("main.dashboard") as unknown as { untouched?: boolean }).untouched === true);
+
+  test("Approve in the Needs you row keeps the board page, opens no dialog, and the row leaves through the live update", async () => {
+    const server = world();
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await openFold(page, "needs-you");
+      await mark(page);
+      const row = page.locator(".needs-you-item--approval");
+      expect(await row.locator("button.action-button--primary").textContent()).toBe("Approve");
+      await row.locator(".approval-approve").click();
+      await page.waitForFunction(() => document.querySelectorAll(".needs-you-item--approval").length === 0);
+      expect(server.state.calls).toBe(1);
+      expect(new URL(page.url()).pathname).toBe("/board");
+      expect(await page.locator("dialog.issue-details[open]").count()).toBe(0);
+      await page.waitForFunction(() => document.querySelector("[data-needs-you-count]")?.textContent === "(0)");
+      expect(await untouched(page)).toBe(true);
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("the row also leaves when the approval is recorded elsewhere, and the banner leaves the open item page", async () => {
+    const server = world();
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await openFold(page, "needs-you");
+      await page.locator('article.issue[data-issue-id="approval"] .card-open').click();
+      await page.locator("dialog.issue-details[open] [data-approval-banner]").waitFor();
+      await mark(page);
+      server.state.approved = true;
+      server.state.revision = "approval-elsewhere";
+      await page.waitForFunction(() => document.querySelectorAll("dialog.issue-details[open] [data-approval-banner]").length === 0);
+      expect(await page.locator("dialog.issue-details[open] .approval-approve").count()).toBe(0);
+      expect(await page.locator("dialog.issue-details[open]").count()).toBe(1);
+      await page.waitForFunction(() => document.querySelectorAll(".needs-you-item--approval").length === 0);
+      expect(await untouched(page)).toBe(true);
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("Approve in the banner removes the banner and keeps the dialog open", async () => {
+    const server = world();
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await page.locator('article.issue[data-issue-id="approval"] .card-open').click();
+      await page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve").waitFor();
+      await mark(page);
+      await page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve").click();
+      await page.waitForFunction(() => document.querySelectorAll("dialog.issue-details[open] [data-approval-banner]").length === 0);
+      expect(await page.locator("dialog.issue-details[open] .approval-approve").count()).toBe(0);
+      expect(await page.locator("dialog.issue-details[open]").count()).toBe(1);
+      expect(await untouched(page)).toBe(true);
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("a refused approval shows the plain message in the row and in the banner and the button is usable again", async () => {
+    const server = world();
+    server.state.approve = async () => { throw new Error(MESSAGE); };
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await openFold(page, "needs-you");
+      const row = page.locator(".needs-you-item--approval");
+      await row.locator(".approval-approve").click();
+      await page.waitForFunction((text) => document.querySelector(".needs-you-item--approval [role=status]")?.textContent?.includes(text), MESSAGE);
+      expect(await row.locator(".approval-approve").isEnabled()).toBe(true);
+      expect(await row.locator(".approval-approve").textContent()).toBe("Approve");
+
+      await page.locator('article.issue[data-issue-id="approval"] .card-open').click();
+      const banner = page.locator("dialog.issue-details[open] [data-approval-banner]");
+      await banner.locator(".approval-approve").click();
+      await page.waitForFunction((text) => document.querySelector("dialog.issue-details[open] [data-approval-banner] [role=status]")?.textContent?.includes(text), MESSAGE);
+      expect(await banner.locator(".approval-approve").isEnabled()).toBe(true);
+      expect(await banner.locator(".approval-approve").textContent()).toBe("Approve");
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("at 1280x800 the banner's Approve button is inside the viewport without scrolling", async () => {
+    const server = world();
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await page.goto(`http://127.0.0.1:${server.port}/issues/sample/3`);
+      const button = page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve");
+      await button.waitFor();
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(800);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await page.evaluate(() => document.querySelector("dialog.issue-details[open]")!.scrollTop)).toBe(0);
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("at 360x740 the Approve button is inside the viewport and nothing overflows horizontally", async () => {
+    const server = world({ paths: [LONG("a"), LONG("b"), LONG("c")], stageName: "A review stage with a deliberately long configured name" });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      await signIn(page, server.port);
+      await page.goto(`http://127.0.0.1:${server.port}/issues/sample/3`);
+      const button = page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve");
+      await button.waitFor();
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(0);
+      expect(box.y + box.height).toBeLessThanOrEqual(740);
+      expect(box.x + box.width).toBeLessThanOrEqual(360);
+      expect(await page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await page.evaluate(() => document.querySelector("dialog.issue-details[open]")!.scrollTop)).toBe(0);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(await page.evaluate(() => { const banner = document.querySelector("dialog.issue-details[open] [data-approval-banner]")!; return banner.scrollWidth <= banner.clientWidth; })).toBe(true);
+    } finally { server.stop(true); }
+  }, 30_000);
+
+  test("the Needs you filter shows the approval card and hides the plain waiting card", async () => {
+    const server = world();
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, server.port);
+      await page.goto(`http://127.0.0.1:${server.port}/board?state=needs-you`);
+      await page.locator("main.dashboard").waitFor();
+      await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="plain"]')?.hasAttribute("hidden") === true || getComputedStyle(document.querySelector('article.issue[data-issue-id="plain"]')!).display === "none");
+      expect(await page.locator('article.issue[data-issue-id="approval"]').isVisible()).toBe(true);
+      expect(await page.locator('article.issue[data-issue-id="plain"]').isVisible()).toBe(false);
+    } finally { server.stop(true); }
+  }, 30_000);
+});

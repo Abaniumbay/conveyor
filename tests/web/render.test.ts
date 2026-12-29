@@ -2868,3 +2868,173 @@ describe("jump links in the item panel's Summary", () => {
     expect(titleOfId(html, anchor.href, "indicator-ci")).toBe(title);
   });
 });
+
+describe("Approval needed", () => {
+  const superuser = { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } as const;
+  const reader = { id: "reader", username: "reader", role: "user", avatar: "🦊" } as const;
+  const approval = (kind: "protected-paths" | "configured" | "entry" | "board", over: Partial<NonNullable<IssueCardViewModel["approval"]>> = {}): NonNullable<IssueCardViewModel["approval"]> => ({
+    kind, stageId: "review", gateId: kind === "board" ? null : kind === "entry" ? "entry-approval" : "protectedPaths",
+    reason: kind === "protected-paths" ? "This change modifies protected files, so the configuration requires a person's approval before the item leaves Review."
+      : kind === "entry" ? "The configuration requires a person's approval before work starts in Review."
+      : kind === "board" ? "The item's approval label requires a person's approval before it leaves Review."
+      : "The configuration requires a person's approval before the item leaves Review.",
+    paths: kind === "protected-paths" ? ["quality/rules.yml", "bunfig.toml"] : [],
+    changeUrl: kind === "protected-paths" ? "https://example.com/pull/5" : null,
+    ...(kind === "protected-paths" ? { headSha: "a1a1a1" } : {}),
+    ...over,
+  });
+  const item = (id: string, number: number, over: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
+    ...parent, id, number, title: `Item ${number}`, csrfToken: "csrf-token", reason: null, waiting: null, working: false, needsAttention: true,
+    state: "active", tone: "active", blocked: false, children: [], parent: null, manualGates: [], approval: null, ...over,
+  });
+  const approving = (id: string, number: number, kind: Parameters<typeof approval>[0] = "protected-paths") => item(id, number, { approval: approval(kind) });
+  const blocked = item("blocked", 7, { state: "blocked", tone: "danger", blocked: true, reason: "Checks failed." });
+  const followUp = item("follow", 8, { manualGates: [{ stageId: "follow-up", gateId: "followUps", kind: "follow-up", required: true, waiting: true, approvedBy: null, approvedAt: null, notes: ["Announce it."] }] });
+  const question = { id: "q1", issueId: "asked", repository: "sample", repositoryColor: 1, issueNumber: 9, issueTitle: "Asked", prompt: "Which one?", reason: "Needs a choice", options: [], allowFreeText: true };
+  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+  const rowsOf = (html: string) => needsYouOf(html).split("<li ").slice(1).map((row) => `<li ${row}`);
+  const board = (needsYou: IssueCardViewModel[], account: typeof superuser | typeof reader = superuser, questions: unknown[] = []) =>
+    renderDashboard({ ...dashboard, needsYou, questions: questions as never, account, selectedIssue: null, stages: dashboard.stages });
+  const rowClasses = (html: string) => rowsOf(html).map((row) => /needs-you-item--(approval|follow-up|question)/.exec(row)?.[1] ?? "stopped");
+
+  test("an approval row is headed Approval needed, has the approval marker and no stop marker", () => {
+    const rows = rowsOf(board([approving("a", 1), blocked]));
+    const row = rows.find((candidate) => candidate.includes("needs-you-item--approval"))!;
+    expect(row).toContain("Approval needed");
+    expect(row).toContain('class="needs-you-approval" aria-hidden="true"');
+    expect(row).not.toContain("andon--stop");
+    expect(rows.find((candidate) => candidate.includes("#7"))).toContain("andon andon--stop");
+  });
+
+  test("approval rows come first, whatever the order of needsYou", () => {
+    const html = board([blocked, followUp, approving("a", 1), approving("b", 2, "entry")], superuser, [question]);
+    expect(rowClasses(html)).toEqual(["approval", "approval", "stopped", "follow-up", "question"]);
+    expect(rowClasses(board([blocked, approving("a", 1)]))[0]).toBe("approval");
+  });
+
+  test("an approval item counts once, and each kind adds once", () => {
+    const one = board([approving("a", 1)]);
+    expect(one).toContain('data-count="1"');
+    expect(one).toContain("(1)");
+    expect(rowsOf(one)).toHaveLength(1);
+    expect(one).toContain("<strong>1</strong> needs you");
+    const all = board([approving("a", 1), approving("b", 2, "entry"), blocked, followUp], superuser, [question]);
+    expect(all).toContain('data-count="5"');
+    expect(all).toContain("(5)");
+    expect(all).toContain("<strong>5</strong> need you");
+    expect(rowsOf(all)).toHaveLength(5);
+  });
+
+  test("a superuser's row has a primary Approve button whose form carries the gate, and the head only for protected paths", () => {
+    const field = (row: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(row)?.[1];
+    for (const [kind, gateId, head] of [["protected-paths", "protectedPaths", "a1a1a1"], ["configured", "protectedPaths", undefined], ["entry", "entry-approval", undefined], ["board", undefined, undefined]] as const) {
+      const row = rowsOf(board([approving("a", 1, kind)]))[0]!;
+      expect(row).toContain('action="/manual-gates/approve"');
+      expect(row).toMatch(/<button type="submit" class="approval-approve action-button action-button--primary">Approve<\/button>/);
+      expect(row).not.toContain("action-button--secondary\">Approve");
+      expect(field(row, "csrf")).toBe("csrf-token");
+      expect(field(row, "issueId")).toBe("a");
+      expect(field(row, "stageId")).toBe("review");
+      expect(field(row, "gateId")).toBe(gateId);
+      expect(field(row, "headSha")).toBe(head);
+    }
+  });
+
+  test("the row names the reason, the matched files as text and links the change request", () => {
+    const row = rowsOf(board([item("a", 1, { approval: approval("protected-paths", { paths: ["quality/<script>x</script>.yml"] }) })]))[0]!;
+    expect(row).toContain("modifies protected files");
+    expect(row).toContain("quality/&lt;script>x&lt;/script>.yml");
+    expect(row).not.toContain("<script>x</script>");
+    expect(row).toContain('<a href="https://example.com/pull/5"');
+    expect(rowsOf(board([approving("b", 2, "entry")]))[0]).not.toContain("<a href=\"https://");
+  });
+
+  test("a user who is not a superuser sees the reason and that a superuser must approve, with no Approve button", () => {
+    for (const kind of ["protected-paths", "configured", "entry", "board"] as const) {
+      const row = rowsOf(board([approving("a", 1, kind)], reader))[0]!;
+      expect(row).toContain("Approval needed");
+      expect(row).toContain(approval(kind).reason);
+      expect(row).toMatch(/a superuser must approve/i);
+      expect(row).not.toContain('action="/manual-gates/approve"');
+      expect(row).not.toContain(">Approve</button>");
+    }
+  });
+
+  test("a waiting Follow-ups acknowledgement stays a follow-up row, with no banner", () => {
+    const html = renderDashboard({ ...dashboard, needsYou: [followUp], questions: [], selectedIssue: followUp, account: superuser });
+    expect(rowClasses(html)).toEqual(["follow-up"]);
+    expect(needsYouOf(html)).toContain(">Done</button>");
+    expect(html).not.toContain("Approval needed");
+    expect(html).not.toContain("data-approval-banner");
+  });
+
+  test("the item page shows the banner before the Item facts, with the same reason, files and link, and Approve for a superuser", () => {
+    const selected = item("a", 1, { approval: approval("protected-paths"), activity: "review", stageBadge: { name: "Review", icon: null } });
+    const html = renderIssueDetails(selected, true);
+    const banner = html.slice(html.indexOf("data-approval-banner"), html.indexOf("</section>", html.indexOf("data-approval-banner")));
+    expect(banner).toContain("Approval needed");
+    expect(banner).toContain(approval("protected-paths").reason);
+    expect(banner).toContain("quality/rules.yml");
+    expect(banner).toContain("bunfig.toml");
+    expect(banner).toContain('<a href="https://example.com/pull/5"');
+    expect(banner).toMatch(/class="approval-approve action-button action-button--primary">Approve<\/button>/);
+    expect(banner).toContain('name="headSha" value="a1a1a1"');
+    const facts = html.indexOf('data-summary-section="item-facts"');
+    expect(facts).toBeGreaterThan(-1);
+    expect(html.indexOf("data-approval-banner")).toBeLessThan(facts);
+    const summary = html.indexOf('data-detail-panel="summary"');
+    expect(summary).toBeGreaterThan(-1);
+    expect(html.indexOf("data-approval-banner")).toBeGreaterThan(summary);
+  });
+
+  test("a non-superuser's banner has the reason and the superuser notice and no Approve", () => {
+    const html = renderIssueDetails(item("a", 1, { approval: approval("entry") }), false);
+    const banner = html.slice(html.indexOf("data-approval-banner"), html.indexOf("</section>", html.indexOf("data-approval-banner")));
+    expect(banner).toContain(approval("entry").reason);
+    expect(banner).toMatch(/a superuser must approve/i);
+    expect(banner).not.toContain("<form");
+    expect(banner).not.toContain("Approve</button>");
+  });
+
+  test("a stopped item, a running item and a follow-up have no banner", () => {
+    for (const issue of [{ ...blocked, manualGates: [] }, item("r", 3, { working: true }), followUp]) {
+      expect(renderIssueDetails(issue, true)).not.toContain("data-approval-banner");
+    }
+  });
+
+  test("the board card shows an Approval needed badge, no stop marker, and still filters as Needs you", () => {
+    const card = (issue: IssueCardViewModel) => {
+      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], needsYou: [], questions: [] });
+      const start = html.indexOf(`data-issue-id="${issue.id}"`);
+      const from = html.lastIndexOf("<article", start);
+      return html.slice(from, html.indexOf("</article>", start));
+    };
+    const withApproval = card(approving("a", 1));
+    expect(withApproval).toContain('class="approval-badge">Approval needed</span>');
+    expect(withApproval).not.toContain("andon--stop");
+    expect(withApproval).toContain('data-board-state="needs-you"');
+    expect(card(item("q", 2, { needsAttention: false, waiting: { kind: "queued", reason: "repo slots 1/1 busy" } as never }))).not.toContain("Approval needed");
+    expect(card(item("g", 3, { needsAttention: false }))).not.toContain("Approval needed");
+    const stopped = card(blocked);
+    expect(stopped).toContain("andon--stop");
+    expect(stopped).not.toContain("Approval needed");
+    expect(stopped).toContain('data-state-word="Blocked"');
+  });
+
+  test("the approval styles use only CSS variables for colour", () => {
+    const rules = dashboardCss.split("}").filter((rule) => rule.includes("approval")).map((rule) => `${rule}}`);
+    for (const selector of ["needs-you-approval", "needs-you-item--approval", "approval-banner", "approval-badge"]) {
+      expect(rules.some((rule) => rule.includes(`.${selector}`))).toBe(true);
+    }
+    for (const rule of rules) {
+      const body = rule.slice(rule.indexOf("{") + 1);
+      expect(body).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|oklch\(/);
+      for (const declaration of body.split(";")) {
+        const [property, value] = declaration.split(/:(.+)/);
+        if (property && /color|background|border/.test(property) && value && !/^\s*(\d|none|0|solid|dashed|inherit|transparent)/.test(value) ) {
+          expect(value).toMatch(/var\(--/);
+        }
+      }
+    }
+  });
+});

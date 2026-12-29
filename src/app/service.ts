@@ -1460,6 +1460,9 @@ export class ConveyorService {
             approvedAt: approval?.approvedAt ?? null,
             ...(followUp ? { notes: followUpsFromBody(issue.body) } : {}),
             ...(waitingHead === null ? {} : { headSha: waitingHead }),
+            ...(waitingHead === null || !visit ? {} : {
+              paths: this.store.executions().approvalPaths({ issueId: issue.id, stage: stage.id, stageEpoch: epoch, attempt: visit.attempt, taskInstanceId: task.id }),
+            }),
           }];
         });
         return [board, ...entry, ...configured];
@@ -1555,7 +1558,7 @@ export class ConveyorService {
       issueId: input.issueId, stage: input.stageId, stageEpoch: input.stageEpoch, attempt: input.attempt, taskInstanceId: input.gateId,
     });
     if (waitingHead === null) throw new Error("manual gate is not waiting for approval");
-    if (input.headSha !== undefined && input.headSha !== waitingHead) throw new Error("manual gate is waiting for approval of a different head");
+    if (input.headSha !== undefined && input.headSha !== waitingHead) throw new Error("The change has new commits since this page was shown. It must be reviewed again before it can be approved.");
     // A repeat after the first submission woke the item is a harmless no-op, as for every other gate.
     if (this.#manualGateApprovals.getHeadApproval(input.issueId, input.stageId, input.gateId, input.stageEpoch, input.attempt, waitingHead)) return;
     if (input.wakeAt !== null) throw new Error("manual gate is not waiting for approval");

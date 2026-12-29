@@ -26,7 +26,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -90,6 +90,21 @@ function withMissing<T extends { reason: string }>(waiting: T | null, enabled: b
 /** Whether an item needs a person: it stopped, asks for an answer or approval, or waited too long for its source. */
 function attention(state: string, asked: boolean, awaitingSource: AwaitingSourceViewModel | null): Pick<IssueCardViewModel, "awaitingSource" | "needsAttention"> {
   return { awaitingSource, needsAttention: asked || awaitingSource !== null || STOPPED_ISSUE_STATES.has(state) };
+}
+
+/** What a person must approve and why, in words; the stage is named as the board names it. */
+function approvalNeeded(gate: ManualGateViewModel, stageName: string, changeUrl: string | null): ApprovalNeededViewModel | null {
+  if (gate.kind === "follow-up") return null;
+  const base = { stageId: gate.stageId, gateId: gate.gateId, paths: [] as readonly string[], changeUrl };
+  if (gate.headSha !== undefined) {
+    return {
+      ...base, kind: "protected-paths", headSha: gate.headSha, paths: gate.paths ?? [],
+      reason: `This change modifies protected files, so the configuration requires a person's approval before the item leaves ${stageName}.`,
+    };
+  }
+  if (gate.kind === "entry") return { ...base, kind: "entry", reason: `The configuration requires a person's approval before work starts in ${stageName}.` };
+  if (gate.kind === "board") return { ...base, kind: "board", reason: `The item's approval label requires a person's approval before it leaves ${stageName}.` };
+  return { ...base, kind: "configured", reason: `The configuration requires a person's approval before the item leaves ${stageName}.` };
 }
 
 function todosView(items: readonly TodoItem[]): IssueTodosViewModel | null {
@@ -420,6 +435,9 @@ export class DashboardViews {
         acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
         testPlan: testPlanView(issue.body),
         manualGates,
+        approval: manualWaiting && !stopped
+          ? approvalNeeded(manualWaiting, stageNames.get(manualWaiting.stageId) ?? displayName(manualWaiting.stageId), this.#store.getCurrentPullRequest(issue.id)?.url ?? null)
+          : null,
         csrfToken,
         todos: todosView(todos.get(issue.id)?.items ?? []),
         stage: issue.projectedStage,
@@ -1213,6 +1231,9 @@ export class DashboardViews {
       acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
       testPlan: testPlanView(issue.body),
       manualGates,
+      approval: manualWaiting && !stopped
+        ? approvalNeeded(manualWaiting, stageNamesById.get(manualWaiting.stageId) ?? displayName(manualWaiting.stageId), this.#store.getCurrentPullRequest(issue.id)?.url ?? null)
+        : null,
       csrfToken,
       todos: todosView(todos.get(issue.id)?.items ?? []),
       stage: issue.projectedStage,

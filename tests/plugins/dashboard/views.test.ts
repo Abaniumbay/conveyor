@@ -12,6 +12,7 @@ import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
 import type { RuntimeIssueContext, ScopedMcpFactory } from "../../../src/app/runtime";
 import type { ConveyorConfig } from "../../../src/config/load";
 import { ConveyorStore } from "../../../src/db/store";
+import { createDashboard } from "../../../src/plugins/dashboard";
 import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
 import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
@@ -3969,6 +3970,56 @@ describe("finding priorities on the Journey", () => {
     const entries = new Map(journey().findings.map((entry) => [entry.summary, entry]));
     expect(entries.get("Still blocks")!.advisory).toBeUndefined();
     expect(entries.get("Limited")!.advisory).toBeUndefined();
+    store.close();
+  });
+});
+
+describe("a stopped item that also has a waiting approval gate", () => {
+  const STOPPED = ["blocked", "error", "needs-input", "needs-intervention", "rejected"] as const;
+  async function stoppedWorld(state: string) {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-approval-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "implementation", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] }] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    store.upsertIssue({ id: "item", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://github.com/owner/repo/issues/1", title: "Item", body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    store.setIssueProjection("item", { stage: "implementation", state, warning: "It stopped." });
+    store.setStageState({ issueId: "item", stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    const service = new ConveyorService(config, store, {} as never);
+    const sources = {
+      ...service.dashboardSources(),
+      manualGateViews: () => [{ stageId: "implementation", gateId: "ciGate", kind: "configured" as const, required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    };
+    const module = createDashboard({ events: service.events, sources });
+    return { model: module.views.dashboard("csrf"), store };
+  }
+  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+
+  test.each(STOPPED)("%s is one stopped row with the stop marker, no Approval needed row, and a card that shows its state", async (state) => {
+    const { model, store } = await stoppedWorld(state);
+    const html = renderDashboard(model);
+    const section = needsYouOf(html);
+    expect(section).toContain('data-count="1"');
+    expect(section.match(/<li /g)).toHaveLength(1);
+    expect(section).toContain("andon--stop");
+    expect(section).not.toContain("needs-you-item--approval");
+    expect(section).not.toContain("Approval needed");
+    expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
+    // As a board card the same item shows its stopped state, never the badge.
+    const cardHtml = renderDashboard({ ...model, needsYou: [], stages: [{ ...model.stages[0]!, issues: [model.needsYou[0]!] }] });
+    const start = cardHtml.indexOf('data-issue-id="item"');
+    const card = cardHtml.slice(cardHtml.lastIndexOf("<article", start), cardHtml.indexOf("</article>", start));
+    expect(card).toContain("andon--stop");
+    expect(card).not.toContain("Approval needed");
+    expect(card).toMatch(/data-state-word="(Blocked|Stopped|Error|Needs input|Needs intervention|Rejected)"/);
     store.close();
   });
 });
