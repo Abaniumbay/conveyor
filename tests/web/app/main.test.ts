@@ -76,8 +76,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const role = options.role ?? "superuser";
   const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [];
-  const reclassified: unknown[][] = [];
-  const dismissed: unknown[][] = [];
+  const reclassified: unknown[][] = [], dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
     id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
     ...(findingState === "open" ? { priority: "P1" } : {}),
