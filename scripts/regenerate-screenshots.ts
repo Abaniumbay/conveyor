@@ -993,14 +993,19 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** Opens the criteria disclosure so the capture shows the Needs attention filter. */
+async function openCriteria(page: Page): Promise<void> {
+  const criteria = page.locator('[data-summary-section="acceptance-criteria"]');
+  if (!(await criteria.evaluate((element) => (element as HTMLDetailsElement).open))) await criteria.locator("summary").first().click();
+}
+
 async function capture(
   page: Page,
   baseUrl: string,
   name: string,
   route: string,
   expected: string[],
-  expectedHealth: Array<"Healthy" | "Degraded"> = [],
-  prepare?: (page: Page) => Promise<void>,
+  { health: expectedHealth = [], prepare }: { health?: Array<"Healthy" | "Degraded">; prepare?: (page: Page) => Promise<void> } = {},
 ): Promise<void> {
   await page.goto(`${baseUrl}${route}`, { waitUntil: "networkidle" });
   await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
@@ -1150,13 +1155,13 @@ async function main(): Promise<void> {
       PHONE_OVERFLOW_REPOSITORY,
       PHONE_OVERFLOW_ADDRESS,
       DEGRADED_STATUS,
-    ], ["Healthy", "Degraded"]);
+    ], { health: ["Healthy", "Degraded"] });
     await capture(page, baseUrl, "repository", `/repositories/${encodeURIComponent(PHONE_OVERFLOW_REPOSITORY)}`, [
       PHONE_OVERFLOW_REPOSITORY,
       PHONE_OVERFLOW_ADDRESS,
       DEGRADED_STATUS,
       "Setup",
-    ], ["Degraded"]);
+    ], { health: ["Degraded"] });
     await capture(page, baseUrl, "team", "/team", ["Team", "Jamshid", "Omid"]);
     await capture(page, baseUrl, "operator", "/operator", [
       "Operator",
@@ -1173,12 +1178,7 @@ async function main(): Promise<void> {
       "Acceptance criteria",
       "Needs attention",
       "Waiting",
-    ], [], async (itemPage) => {
-      // Open the criteria disclosure so the capture shows the Needs attention filter.
-      const criteria = itemPage.locator('[data-summary-section="acceptance-criteria"]');
-      if (!(await criteria.evaluate((element) => (element as HTMLDetailsElement).open)))
-        await criteria.locator("summary").first().click();
-    });
+    ], { prepare: openCriteria });
     await verifyPhoneLayouts(page, baseUrl);
 
     const phoneContext = await browser.newContext({

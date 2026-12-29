@@ -74,7 +74,7 @@ const reportTotals = {
 
 function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
-  const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false, criteria: null as IssueCardViewModel["acceptanceCriteria"] | null };
+  const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [];
   const reclassified: unknown[][] = [];
   const dismissed: unknown[][] = [];
@@ -91,7 +91,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, state.criteria ? { ...options.issue, acceptanceCriteria: state.criteria } : options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.criteria ? { ...options.issue, acceptanceCriteria: state.criteria } : options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -193,11 +193,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       state.workerJobRuns = false;
       feed.invalidate();
     },
-    /** The item's criteria change, and the open panel is patched. */
-    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) {
-      state.criteria = criteria;
-      feed.invalidate();
-    },
+    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { options.issue = { ...options.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
     rename(title: string) {
       state.title = title;
       feed.invalidate();
