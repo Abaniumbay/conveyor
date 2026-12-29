@@ -532,6 +532,15 @@ export class ExecutionStore {
     return typeof headSha === "string" ? headSha : null;
   }
 
+  /** The changed paths that made a gate wait for approval of its head; empty when none were recorded. */
+  approvalPaths(fields: IdempotencyFields): string[] {
+    const row = this.#db.query("SELECT state, result_json FROM task_executions WHERE idempotency_key = ?")
+      .get(this.idempotencyKey(fields)) as { state: string; result_json: string | null } | null;
+    if (!row || row.state !== "pending" || row.result_json === null) return [];
+    const paths = (JSON.parse(row.result_json) as { approval?: { paths?: unknown } }).approval?.paths;
+    return Array.isArray(paths) ? paths.filter((path): path is string => typeof path === "string") : [];
+  }
+
   #execution(id: string): TaskExecutionRecord {
     const record = this.getExecution(id);
     if (!record) throw new Error(`Unknown task execution ${id}`);
@@ -567,7 +576,7 @@ export class ExecutionStore {
    */
   markPending(
     id: string,
-    times: { wakeAt: string | null; deadlineAt: string | null; message?: string; waitFor?: WaitFor | null; approval?: { headSha: string } },
+    times: { wakeAt: string | null; deadlineAt: string | null; message?: string; waitFor?: WaitFor | null; approval?: { headSha: string; paths?: readonly string[] } },
     expectedEpoch: number,
   ): TaskExecutionRecord {
     return this.#update(

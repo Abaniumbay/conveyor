@@ -19,7 +19,7 @@ export type Route = { retry: true } | { return: string } | { stop: string };
 
 export type TaskResult =
   | { status: "pass"; output?: unknown; /** A completed review: the head it covered, recorded as the item's review baseline when the journal accepts the result. */ reviewedHead?: string }
-  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true }
+  | { status: "pending"; message: string; after?: number; waitFor?: WaitFor; approval?: { headSha: string; paths?: readonly string[] }; unlimited?: true }
   | { status: "fail"; message: string; details?: unknown; route?: Route; /** What a stop for this failure is recorded as; a failure that says nothing is Other. */ cause?: StopCause; /** What a stop for this failure is explained from, when the task knows more than its message. */ facts?: StopFacts };
 
 export function pass(output?: unknown): TaskResult {
@@ -32,7 +32,7 @@ export function pass(output?: unknown): TaskResult {
  * `approval` makes a gate wait for a person's receipt for that change head instead of polling.
  * `unlimited` waits for something that is not the work's fault, such as a free machine: `wait.timeout` does not end it.
  */
-export function pending(message: string, options: { after?: number; waitFor?: WaitFor; approval?: { headSha: string }; unlimited?: true } = {}): TaskResult {
+export function pending(message: string, options: { after?: number; waitFor?: WaitFor; approval?: { headSha: string; paths?: readonly string[] }; unlimited?: true } = {}): TaskResult {
   return {
     status: "pending",
     message,

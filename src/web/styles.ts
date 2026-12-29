@@ -92,6 +92,14 @@ html{scrollbar-color:var(--steel) var(--concrete)}::selection{background:var(--s
 a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,[tabindex]:focus-visible{outline:3px solid var(--signal);outline-offset:2px}
 .board-filter-select{min-width:0;min-height:2.75rem;box-sizing:border-box;border:1px solid var(--steel);border-radius:2px;background:var(--concrete);color:var(--ink);padding:.45rem .6rem;font:inherit}
 @media(max-width:760px){.board-filter-choices{grid-column:1/-1}.board-filter-select{width:100%}}
+/* Waiting for a person's approval is not a stop. */
+.needs-you-approval{display:grid;width:1.25rem;height:1.25rem;place-items:center;line-height:1;border:2px solid var(--signal);border-radius:2px;color:var(--signal);font-size:var(--text-sm);font-weight:600}
+.needs-you-item--approval{border-left:3px solid var(--signal)}.needs-you-item--approval .approval-body{min-width:0}.needs-you-item--approval .approval-actions{justify-self:end}
+.approval-heading{margin-right:.4rem;color:var(--signal);font-weight:600}
+.approval-reason{display:block;margin:.1rem 0 0;color:var(--ink);font-size:var(--text-sm);overflow-wrap:anywhere}.approval-paths{margin:.25rem 0 0;padding-left:1.1rem;font-size:var(--text-sm);overflow-wrap:anywhere}.approval-paths code{overflow-wrap:anywhere;word-break:break-all}.approval-change{display:block;margin:.25rem 0 0;font-size:var(--text-sm)}.approval-notice{display:block;margin:.25rem 0 0;color:var(--steel);font-size:var(--text-sm)}
+.approval-actions{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem}.approval-actions form{display:inline-flex}.approval-actions .manual-gate-status{margin:0}
+.approval-banner{min-width:0;margin:0 0 .75rem;padding:.65rem .8rem;border:1px solid var(--signal);border-left-width:4px;border-radius:2px;background:var(--panel);color:var(--ink);overflow-wrap:anywhere}.approval-banner h3{margin:0 0 .25rem;color:var(--signal);font-size:var(--text-body);font-weight:600}.approval-banner .approval-actions{margin-top:.5rem}
+.approval-badge{display:inline-block;padding:0 .4rem;border:1px solid var(--signal);border-radius:2px;color:var(--signal);font-size:var(--text-sm);font-weight:600}
 `;
 
 export const stickyNavigationCss = `

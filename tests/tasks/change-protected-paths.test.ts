@@ -47,7 +47,7 @@ describe("change.protectedPathsApproved", () => {
   test("waits for the head and names every matching path once, and no other", async () => {
     const result = await run(inventory(["src/a.ts", ".github/workflows/ci.yml", "quality/rules.yml", "bunfig.toml", "README.md", "quality/rules.yml"]).codeHost) as Extract<TaskResult, { status: "pending" }>;
     expect(result.status).toBe("pending");
-    expect(result.approval).toEqual({ headSha: "h1" });
+    expect(result.approval).toEqual({ headSha: "h1", paths: [".github/workflows/ci.yml", "quality/rules.yml", "bunfig.toml"] });
     for (const path of [".github/workflows/ci.yml", "quality/rules.yml", "bunfig.toml"]) expect(result.message).toContain(path);
     expect(result.message).not.toContain("src/a.ts");
     expect(result.message).not.toContain("README.md");

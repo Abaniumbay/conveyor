@@ -49,7 +49,7 @@ const protectedPathsApproved: TaskDefinition<z.output<typeof config>, unknown, P
     if (matched.length === 0) return pass();
     return pending(
       `Protected paths changed at ${change.headSha}; waiting for approval: ${matched.join(", ")}`,
-      { approval: { headSha: change.headSha } },
+      { approval: { headSha: change.headSha, paths: matched } },
     );
   },
 };

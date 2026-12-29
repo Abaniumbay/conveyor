@@ -12,7 +12,7 @@ import { approvalLabelOf, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { SchedulerCandidate } from "../core/scheduler";
 import { applyClosedItemOffboarding, applyStageTransition } from "../core/transition";
-import { ContextSizeError } from "../db/journal";
+import { ContextSizeError, type IdempotencyFields } from "../db/journal";
 import { ConveyorStore, type StoredIssue } from "../db/store";
 import { localBackend } from "../execution/local";
 import type { ExecutionBackend } from "../execution/types";
@@ -1405,6 +1405,13 @@ export class ConveyorService {
     return this.manualGateViews(issue).some((gate) => gate.kind === "follow-up" && gate.waiting);
   }
 
+  /** The head a protected-paths gate waits on and the changed paths that matched, or null when it waits on none. */
+  private waitingHeadOf(fields: IdempotencyFields): { headSha: string; paths: string[] } | null {
+    const executions = this.store.executions();
+    const headSha = executions.approvalHead(fields);
+    return headSha === null ? null : { headSha, paths: executions.approvalPaths(fields) };
+  }
+
   private manualGateViews(issue: StoredIssue) {
     if (!issue.labels.includes(this.config.labels.enrollment) || !issue.projectedStage || issue.projectedState === "done" || issue.projectedState === "completed") return [];
     try {
@@ -1443,11 +1450,9 @@ export class ConveyorService {
         const configured = stage.exitGate.flatMap((task) => {
           const byHead = task.task === PROTECTED_PATHS_TASK;
           if (!task.manual && !byHead) return [];
-          const waitingHead = byHead && visit
-            ? this.store.executions().approvalHead({ issueId: issue.id, stage: stage.id, stageEpoch: epoch, attempt: visit.attempt, taskInstanceId: task.id })
-            : null;
+          const waiting = byHead && visit ? this.waitingHeadOf({ issueId: issue.id, stage: stage.id, stageEpoch: epoch, attempt: visit.attempt, taskInstanceId: task.id }) : null;
           const approval = !visit ? null
-            : byHead ? (waitingHead === null ? null : this.#manualGateApprovals.getHeadApproval(issue.id, stage.id, task.id, epoch, visit.attempt, waitingHead))
+            : byHead ? (waiting === null ? null : this.#manualGateApprovals.getHeadApproval(issue.id, stage.id, task.id, epoch, visit.attempt, waiting.headSha))
             : this.#manualGateApprovals.getApproval(issue.id, stage.id, task.id, epoch, visit.attempt);
           const followUp = task.task === FOLLOW_UP_GATE_TASK;
           return [{
@@ -1459,7 +1464,7 @@ export class ConveyorService {
             approvedBy: approval?.accountName ?? null,
             approvedAt: approval?.approvedAt ?? null,
             ...(followUp ? { notes: followUpsFromBody(issue.body) } : {}),
-            ...(waitingHead === null ? {} : { headSha: waitingHead }),
+            ...(waiting ?? {}),
           }];
         });
         return [board, ...entry, ...configured];
@@ -1555,7 +1560,7 @@ export class ConveyorService {
       issueId: input.issueId, stage: input.stageId, stageEpoch: input.stageEpoch, attempt: input.attempt, taskInstanceId: input.gateId,
     });
     if (waitingHead === null) throw new Error("manual gate is not waiting for approval");
-    if (input.headSha !== undefined && input.headSha !== waitingHead) throw new Error("manual gate is waiting for approval of a different head");
+    if (input.headSha !== undefined && input.headSha !== waitingHead) throw new Error("The change has new commits since this page was shown. It must be reviewed again before it can be approved.");
     // A repeat after the first submission woke the item is a harmless no-op, as for every other gate.
     if (this.#manualGateApprovals.getHeadApproval(input.issueId, input.stageId, input.gateId, input.stageEpoch, input.attempt, waitingHead)) return;
     if (input.wakeAt !== null) throw new Error("manual gate is not waiting for approval");

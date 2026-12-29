@@ -77,10 +77,27 @@ export interface ManualGateViewModel {
   notes?: readonly string[];
   /** The change head a protected-path gate waits on; the approval form submits it back. */
   headSha?: string;
+  /** The changed paths that matched a protected-paths gate waiting on `headSha`. */
+  paths?: readonly string[];
   required: boolean;
   waiting: boolean;
   approvedBy: string | null;
   approvedAt: string | null;
+}
+
+/** An item that waits only for a person's approval: what to say, which files matched, and what to submit. */
+export interface ApprovalNeededViewModel {
+  kind: "board" | "entry" | "configured" | "protected-paths";
+  stageId: string;
+  gateId: string | null;
+  /** The change head a protected-paths approval is for. */
+  headSha?: string;
+  /** Plain words saying why a person must approve. */
+  reason: string;
+  /** The changed paths that matched a protected-paths gate. */
+  paths: readonly string[];
+  /** The change request's address, when the item has one. */
+  changeUrl: string | null;
 }
 
 export type { IndicatorViewModel } from "../app/indicators";
@@ -113,6 +130,8 @@ export interface IssueCardViewModel {
   testPlan?: IssueTestPlanViewModel | null;
   /** Current and future native exit gates; absent on older API payloads. */
   manualGates?: readonly ManualGateViewModel[];
+  /** Set while the item is not stopped and its current gate waits for a person's approval. */
+  approval?: ApprovalNeededViewModel | null;
   /** Request token copied into superuser forms rendered from this card. */
   csrfToken?: string;
   /** The item's todo list, kept by Conveyor; null until one is written. */
