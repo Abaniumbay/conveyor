@@ -135,6 +135,7 @@ export function boundSnapshotLogs<T extends { runs: Array<{ log: string | null }
 export interface FailedRun { name: string; state: CiRunState; url: string | null; log: string | null }
 
 export const TEST_FAILURE_LINE = /^(?:(?:# Subtest:\s*|not ok \d+\s*-\s*|✖\s*|❌\s*|FAIL\s+|--- FAIL:\s*)(.+)|\(fail\)\s+(.+?)(?:\s+\[[^\]]+\])?)$/i;
+export const SUBTEST_LINE = /^# Subtest:/i;
 export const ERROR_LINE = /##\[error\]|\b(?:error|exception|assertion|expected|actual|fatal|failed)\b/i;
 
 /**
@@ -158,7 +159,9 @@ const LOG_UNAVAILABLE_PREFIX = "(log unavailable:";
 function ciFailureDiagnostics(log: string | null): string[] {
   if (!log || log.trimStart().startsWith(LOG_UNAVAILABLE_PREFIX)) return [];
   const lines = withoutEchoedScripts(log.split("\n").map(normalizeCiDiagnostic).filter(Boolean));
+  // A `# Subtest:` line opens every test of Node's runner, passing or not; only a result line says a test failed.
   const tests = lines
+    .filter((line) => !SUBTEST_LINE.test(line))
     .map((line) => {
       const match = line.match(TEST_FAILURE_LINE);
       return (match?.[1] ?? match?.[2])?.replace(/\s*\(failed\)$/i, "").trim() ?? null;

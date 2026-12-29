@@ -376,30 +376,31 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     const count = events === null ? 0 : Number(/^max (\d+)$/m.exec(events)?.[1] ?? 0);
     if (count > 0) rejected = true;
   };
-  let asking = false;
+  let asking: Promise<void> | null = null;
   let askedAt = 0;
-  const ask = async (): Promise<void> => {
-    asking = true;
+  const ask = (): Promise<void> => (asking = (async () => {
     askedAt = Date.now();
     try {
       const found = await runEngine(executable, ["inspect", "--type", "container", "--format", "{{.State.CgroupPath}}", name], env, INSPECT_MS, stopped.signal);
       const cgroup = found.code === 0 ? found.stdout.trim() : "";
       if (cgroup && folder === null) folder = path.join(CGROUP_ROOT, cgroup);
     } finally {
-      asking = false;
+      asking = null;
     }
-  };
+  })());
   // Created once: the poll pause ends when finish() aborts the watch instead of waiting for its sleep.
   const aborted = new Promise<void>((resolve) => stopped.signal.addEventListener("abort", () => resolve(), { once: true }));
   const watching = engine !== "podman" ? Promise.resolve() : (async () => {
     while (!stopped.signal.aborted) {
-      if (folder === null && !asking && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
+      if (folder === null && asking === null && Date.now() - askedAt >= ASK_MS) void ask().catch(() => undefined);
       await sample();
       await Promise.race([Bun.sleep(5), aborted]);
     }
   })().catch(() => undefined);
   return {
     async finish() {
+      // An inspect asked while the container ran may still be answering: its answer names the cgroup the last sample reads.
+      await asking?.catch(() => undefined);
       stopped.abort();
       await watching;
       await sample().catch(() => undefined);

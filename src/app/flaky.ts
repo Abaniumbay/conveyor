@@ -2,7 +2,7 @@
 // report, else from the runner's log, else not at all), comparing the executions of one check, and the wording of what the gate
 // tells. All of it is deterministic; no model decides whether a failure is flaky.
 
-import { ERROR_LINE, normalizeCiDiagnostic, TEST_FAILURE_LINE } from "./ci-gate";
+import { ERROR_LINE, normalizeCiDiagnostic, SUBTEST_LINE, TEST_FAILURE_LINE } from "./ci-gate";
 import type { CiChange, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "./ci-provider";
 import { flakyTestKey, type FailedTest, type FlakyExecution, type FlakyTest } from "../db/flaky";
 import { junitCases, type JunitCase } from "../tasks/change-criteria";
@@ -36,7 +36,7 @@ export function failuresFromLog(log: string | null | undefined): FailedTest[] | 
   const named = new Map<string, string>();
   for (const line of lines) {
     // A `# Subtest:` line opens a test; only a result line says it failed.
-    if (/^# Subtest:/i.test(line)) continue;
+    if (SUBTEST_LINE.test(line)) continue;
     const match = line.match(TEST_FAILURE_LINE);
     const name = (match?.[1] ?? match?.[2])?.replace(/\s*\(failed\)$/i, "").trim();
     if (!name) continue;

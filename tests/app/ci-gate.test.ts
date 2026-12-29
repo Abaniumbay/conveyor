@@ -342,6 +342,18 @@ describe("ciFailureFingerprint", () => {
     expect(ciFailureFingerprint([failure("Unit", "")])).toBeNull();
   });
 
+  test("a Node test runner's passing tests are not part of the failure", () => {
+    // Node's TAP output opens every test with `# Subtest:`, passing or not; tests merged meanwhile must not make a repeat look new.
+    const tap = (passing: string[], failing: string[]) => ciFailureFingerprint([failure("test", [
+      ...passing.flatMap((name, index) => [`# Subtest: ${name}`, `ok ${index + 1} - ${name}`]),
+      ...failing.flatMap((name) => [`# Subtest: ${name}`, `not ok 9 - ${name}`]),
+      "ERROR: staging scenario: expected greeting hello, got bye",
+    ].join("\n"))]);
+    expect(tap(["adds"], [])).toBe(tap(["adds", "greets a name"], []));
+    expect(tap(["adds"], ["taxes"])).toBe(tap(["adds", "greets a name"], ["taxes"]));
+    expect(tap(["adds"], ["taxes"])).not.toBe(tap(["adds"], ["rounds"]));
+  });
+
   test("recognizes Bun failure names independently of volatile output", () => {
     const failedTest = (name: string, timestamp: string, duration: string) => ciFailureFingerprint([
       failure("Tests and typecheck", `${timestamp} (fail) CI gate > ${name} [${duration}]\nerror: expect(received).toBe(expected)\nExpected: true`),
