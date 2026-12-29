@@ -210,6 +210,107 @@ describe("boundLog", () => {
 describe("ciFailureFingerprint", () => {
   const failure = (name: string, log: string | null) => ({ name, state: "failed" as const, url: null, log });
 
+  describe("echoed Run script blocks", () => {
+    const fp = (log: string, name = "Deploy") => ciFailureFingerprint([failure(name, log)]);
+    const run = (script: string[], ...after: string[]) => ["##[group]Run ./deploy.sh", ...script, "##[endgroup]", ...after].join("\n");
+    const echoed = ["echo \"ERROR: round $ID\"", "|| fail \"expected a tag\"", "shell: /usr/bin/bash -e {0}"];
+
+    test("AC-1.1 a changing printed line changes the fingerprint behind an identical echoed script", () => {
+      const a = fp(run(echoed, "ERROR: round 1"));
+      const b = fp(run(echoed, "ERROR: round 2"));
+      expect(a).not.toBeNull();
+      expect(b).not.toBeNull();
+      expect(a).not.toBe(b);
+    });
+
+    test("AC-2.1 different echoed error text with equal printed lines gives the same fingerprint", () => {
+      const a = fp(run(["echo \"ERROR: deploy failed\""], "ERROR: connection refused"));
+      const b = fp(run(["|| fail \"expected a tag\""], "ERROR: connection refused"));
+      expect(a).not.toBeNull();
+      expect(b).toBe(a);
+    });
+
+    test("AC-2.2 timestamp-prefixed lines still delimit the block", () => {
+      const stamp = (ts: string, log: string) => log.split("\n").map((l) => `${ts} ${l}`).join("\n");
+      const a = fp(stamp("2026-10-18T10:00:00.1234567Z", run(["echo \"ERROR: deploy failed\""], "ERROR: connection refused")));
+      const b = fp(stamp("2026-10-19T11:01:02.7654321Z", run(["|| fail \"expected a tag\""], "ERROR: connection refused")));
+      expect(a).not.toBeNull();
+      expect(b).toBe(a);
+    });
+
+    test("AC-2.3 a log with the Run block matches one without it", () => {
+      const a = fp(run(["echo \"ERROR: deploy failed\""], "ERROR: connection refused"));
+      expect(a).not.toBeNull();
+      expect(fp("ERROR: connection refused")).toBe(a);
+    });
+
+    test("AC-3.1 more than three echoed error lines do not crowd out the printed line", () => {
+      const a = fp(run(["echo \"ERROR: one\"", "echo \"error two\"", "|| fail \"expected a tag\"", "echo \"fatal: four\""], "ERROR: printed failure"));
+      expect(a).not.toBeNull();
+      expect(fp("ERROR: printed failure")).toBe(a);
+    });
+
+    test("AC-4.1 error lines only inside a Run block give null", () => {
+      expect(fp(["##[group]Run echo \"ERROR: deploy failed\"", "echo \"ERROR: deploy failed\"", "##[endgroup]", "Deploying…", "done"].join("\n"))).toBeNull();
+    });
+
+    test("AC-4.2 one check with only echoed errors makes the whole fingerprint null", () => {
+      const deploy = ["##[group]Run echo \"ERROR: deploy failed\"", "echo \"ERROR: deploy failed\"", "##[endgroup]", "done"].join("\n");
+      expect(ciFailureFingerprint([failure("Unit", "not ok 4 - rejects expired tokens"), failure("Deploy", deploy)])).toBeNull();
+    });
+
+    test("AC-5.1 both Run blocks are dropped and the line after the second counts", () => {
+      const log = (second: string, printed: string) => [
+        "##[group]Run echo \"ERROR: one\"", "echo \"ERROR: one\"", "##[endgroup]", "step one output",
+        "##[group]Run " + second, second, "##[endgroup]", printed,
+      ].join("\n");
+      const a = fp(log("echo \"ERROR: two\"", "ERROR: printed 1"));
+      const b = fp(log("echo \"ERROR: two\"", "ERROR: printed 2"));
+      expect(a).not.toBeNull();
+      expect(b).not.toBeNull();
+      expect(a).not.toBe(b);
+      expect(fp(log("|| fail \"expected a tag\"", "ERROR: printed 1"))).toBe(a);
+    });
+
+    test("AC-5.2 a line printed between two Run blocks is kept", () => {
+      const log = (printed: string) => [
+        "##[group]Run echo \"ERROR: one\"", "echo \"ERROR: one\"", "##[endgroup]", printed,
+        "##[group]Run echo \"ERROR: two\"", "echo \"ERROR: two\"", "##[endgroup]",
+      ].join("\n");
+      const a = fp(log("ERROR: between 1"));
+      const b = fp(log("ERROR: between 2"));
+      expect(a).not.toBeNull();
+      expect(b).not.toBeNull();
+      expect(a).not.toBe(b);
+    });
+
+    test("AC-6.1 error lines in a step-opened group still count", () => {
+      const log = (n: number) => ["##[group]Test results", `Error: assertion mismatch in case ${n}`, "##[endgroup]"].join("\n");
+      expect(fp(log(7))).not.toBeNull();
+      expect(fp(log(7))).not.toBe(fp(log(8)));
+    });
+
+    test("AC-6.2 a group titled Runtime errors is not a Run block", () => {
+      const log = (w: string) => ["##[group]Runtime errors", `Error: ${w}`, "##[endgroup]"].join("\n");
+      expect(fp(log("first"))).not.toBeNull();
+      expect(fp(log("first"))).not.toBe(fp(log("second")));
+    });
+
+    test("AC-6.3 a non-Run group after a Run block still counts", () => {
+      const log = (n: number) => ["##[group]Run echo \"ERROR: x\"", "echo \"ERROR: x\"", "##[endgroup]", "##[group]Test results", `Error: boom ${n}`, "##[endgroup]"].join("\n");
+      expect(fp(log(1))).not.toBeNull();
+      expect(fp(log(1))).not.toBe(fp(log(2)));
+    });
+
+    test("AC-7.1 logs without a Run group keep their pre-change digests", () => {
+      expect(fp("##[error]first substantive error\n##[error]second substantive error\n##[error]third substantive error\n##[error]fourth", "Errors"))
+        .toBe("de634a32b4781674936844c1400a52e45639c4603163a394f9cdb085ff3bd6cb");
+      expect(fp("not ok 4 - rejects expired tokens", "Unit")).toBe("faab58c1fb13501263668738a4569e8b6781564b05668f4c475d4cbbe6b8ed07");
+      expect(ciFailureFingerprint([failure("Unit", "##[group]Test results\nError: assertion mismatch in case 7\n##[endgroup]"), failure("Lint", "FAIL style.test.ts")]))
+        .toBe("f4d7ca156ec5486a558705b3b1305fd2959694d5d932cd3d11d6a336a42b5c0f");
+    });
+  });
+
   test("returns null for an unavailable-log note even when its text contains an error word", () => {
     expect(ciFailureFingerprint([failure("Tests", "(log unavailable: GitHub API GET repos/o/r/actions/jobs/1/logs failed: gh: Not Found (HTTP 404))")])).toBeNull();
   });
