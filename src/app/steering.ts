@@ -432,6 +432,7 @@ export class Steering {
       timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
       const result = await harness.run({
         command: runner.command,
+        runner,
         ...this.#runVariables({ runId, itemId: issueId, agentId }, runner),
         // Always the run's own empty scratch directory: the same filesystem a confined Operator gets.
         workspace: scratch,
@@ -535,6 +536,7 @@ export class Steering {
       const instructions = await readFile(agent.instructions, "utf8");
       const result = await steer({
         command: runner.command,
+        runner,
         ...this.#runVariables({ runId, agentId }, runner),
         workspace,
         artifactsDirectory: path.join(config.settings.artifacts, runId),

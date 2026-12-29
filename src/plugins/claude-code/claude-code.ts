@@ -357,7 +357,9 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     environment.CLAUDE_CONFIG_DIR = resolvedConfigDir;
     environment.TMPDIR = scratch.path;
     // The real credential stays on the host with the relay; the sandbox gets only a placeholder.
-    const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, input.egress?.relay, input.loginRefresh);
+    // The runner's `apiUrl`, when it names one, is where the relay sends model requests; the credential still stays on the host.
+    const apiUrl = typeof input.runner?.apiUrl === "string" ? { upstream: input.runner.apiUrl } : {};
+    const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, { ...apiUrl, ...input.egress?.relay }, input.loginRefresh);
     // A container never sees the service's config directory (it holds the login): it gets a private one with only the records of the session it resumes.
     const containerConfig = input.container ? await privateContainerConfig(preparedHome, resolvedConfigDir, input) : undefined;
     if (containerConfig) keepSessions = containerConfig.returnSessions;

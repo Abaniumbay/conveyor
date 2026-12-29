@@ -608,6 +608,22 @@ runners:
   });
 });
 
+describe("claude-code runner apiUrl", () => {
+  const runner = (url: string) => `
+runners:
+  claude: { type: claude-code, apiUrl: "${url}" }
+`;
+
+  test("accepts an https base URL", async () => {
+    const { config } = await load(runner("https://gateway.example.com/anthropic") + NATIVE_PIPELINE + repository());
+    expect(config.runners.claude).toMatchObject({ apiUrl: "https://gateway.example.com/anthropic" });
+  });
+
+  test("rejects a URL that is not https", async () => {
+    await expect(load(runner("http://gateway.example.com") + NATIVE_PIPELINE + repository())).rejects.toThrow("apiUrl: must be an https URL");
+  });
+});
+
 describe("script.run sandbox setting", () => {
   const stage = (sandbox: string) => `
 pipelines:

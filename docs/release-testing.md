@@ -123,7 +123,6 @@ echo '{"version":1,"outcome":"success","summary":"Bash, Node and Python ran","re
   ```yaml
   settings:
     image: { reference: example.com/conveyor-staging/does-not-exist:never }
-    retries: 0
   ```
 
   The step is a script step or an agent run of a worker that runs the item; the engine reports that it could not pull
