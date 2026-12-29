@@ -123,7 +123,6 @@ echo '{"version":1,"outcome":"success","summary":"Bash, Node and Python ran","re
   ```yaml
   settings:
     image: { reference: example.com/conveyor-staging/does-not-exist:never }
-    retries: 0
   ```
 
   The repository's environment check (see "Environment checks" in [operations](operations.md)) finds that the engine

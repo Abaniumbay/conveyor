@@ -118,6 +118,8 @@ interface Scenario {
   onEvent?: (event: unknown) => void;
   /** Runs while the fake claude is still running, with the run's directories. */
   during?: (paths: { directory: string; artifacts: string; config: string }) => Promise<void>;
+  /** The base path the runner's `apiUrl` names below the local upstream; absent: the runner names none and the test seam sets the upstream. */
+  apiPath?: string;
 }
 
 async function listen(): Promise<net.Server> {
@@ -159,6 +161,7 @@ async function run(scenario: Scenario) {
     env: { ...defaultRunVariables(), CAPTURE: capturePath, SCAN, CLAUDE_CONFIG_DIR: config, ...scenario.env },
     programVariables: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
     onEvent: (event) => { events.push(event); scenario.onEvent?.(event); },
+    ...(scenario.apiPath === undefined ? {} : { runner: { type: "claude-code", command: executable, apiUrl: `https://localhost:${upstream.port}${scenario.apiPath}` } }),
     ...(scenario.refresh ? { loginRefresh: { endpoint: scenario.refresh, ca: certificate.cert } } : {}),
     egress: {
       httpsHosts: scenario.egress ? ["registry.fake.test"] : [],
@@ -408,6 +411,11 @@ capture.args = args;`,
       expect(JSON.stringify(request)).not.toContain(capture.env.CONVEYOR_RELAY_PLACEHOLDER);
       expect(capture.env.CLAUDE_CODE_OAUTH_TOKEN).not.toBe("fixture-oauth-token");
       expect(capture.reply).toEqual({ status: 200, body: "upstream-ok" });
+    });
+
+    test("a runner's apiUrl is where model requests go, under its base path, with the real token", async () => {
+      const { upstream } = await run({ env: { CLAUDE_CODE_OAUTH_TOKEN: "fixture-oauth-token" }, apiPath: "/gateway", body: REQUEST });
+      expect(upstream.requests.map((request) => [request.url, request.headers.authorization])).toEqual([["/gateway/v1/messages?beta=true", "Bearer fixture-oauth-token"]]);
     });
 
     test("AC-4.2: the config directory the harness sees holds no credential, and the host's gains none", async () => {

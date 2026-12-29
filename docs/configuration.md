@@ -1440,7 +1440,7 @@ A harness entry under `harnesses` names a harness plugin with its `type` (`codex
 | `type` | Entry keys | Login | Runs |
 | --- | --- | --- | --- |
 | `codex` | `command`, `sandbox`, `automaticApprovals`, `controlPlaneHosts`, `settings` | `codex login`, or `OPENAI_API_KEY` / `CODEX_API_KEY` in the entry's `settings.environment` | `agent.run`, legacy stages and checks, the Operator |
-| `claude-code` | `command`, `configDir`, `controlPlaneHosts`, `settings` | `claude login`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` in the entry's `settings.environment` | `agent.run` |
+| `claude-code` | `command`, `configDir`, `controlPlaneHosts`, `apiUrl`, `settings` | `claude login`, or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` in the entry's `settings.environment` | `agent.run` |
 | `pi` | `command`, `configDir`, `provider`, `controlPlaneHosts`, `settings` (`credentialVariables` deprecated) | `pi auth login <provider>`, or the provider's key in the entry's `settings.environment` | `agent.run` |
 
 A variable in a harness entry's `settings.environment` reaches the harness program only, never its commands (see [Settings and run environments](#settings-and-run-environments)). The service's login directory is never mounted. Of the three Claude Code credentials, only the `claude login` credential is refreshed: when its access token has expired or is about to, Conveyor refreshes it on the host with the stored refresh token and writes the new login back to the login file, so the run never holds a token or refresh token. `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` are not refreshed and are forwarded as they are. If the refresh token is missing or the refresh is refused, the run fails and the login must be renewed with `claude login`; an unreachable refresh endpoint is retried as a transient failure. In a repository with `agentEgress`, the harness process reaches its model API through a token-protected proxy limited to the entry's `controlPlaneHosts`, and its commands reach only the repository's `httpsHosts` (see [operations.md](operations.md)).
@@ -1458,6 +1458,7 @@ A variable in a harness entry's `settings.environment` reaches the harness progr
 - A `workspace-write` Claude Code agent needs `network: true`: without `agentEgress` the Claude CLI's own API calls need the network, so its commands cannot be kept off it.
 - `network: true` also gives it WebFetch and WebSearch. Under `agentEgress` those tools stay off unless `network: true`, and then reach only the runner's `controlPlaneHosts`.
 - Under `agentEgress`, the default `controlPlaneHosts` are `api.anthropic.com`, `console.anthropic.com`, `platform.claude.com` and `claude.ai`, and its `Bash` commands reach only `httpsHosts` through `CLAUDE_CODE_SHELL_PREFIX`.
+- `apiUrl` is the HTTPS base URL the run's credential relay sends Claude Code's model requests to, such as a gateway in front of the API; the default is `https://api.anthropic.com`. A path in it is kept, so `https://gateway.example.com/anthropic` receives `/anthropic/v1/messages`. The relay on the host still adds the entry's credential, and the run sees only its placeholder. It applies to every run of the entry, the Operator's included; `ANTHROPIC_BASE_URL` in `settings.environment` has no effect.
 
 #### pi
 

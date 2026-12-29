@@ -145,6 +145,8 @@ describe("ConveyorService steering", () => {
     expect(capable.run).toMatchObject({ status: "succeeded" });
     expect(steered).toHaveLength(1);
     expect(steered[0]).toMatchObject({ command: "codex", sandbox: "read-only", automaticApprovals: true });
+    // The harness reads its own runner settings (such as Claude Code's apiUrl) from the runner it is given.
+    expect<unknown>(steered[0]!.runner).toEqual(config.runners.codex);
     expect(capable.events.at(-1)).toEqual(["report", "The board is healthy."]);
     expect(steered[0]!.prompt).toContain("agent.reportProgress → tools.mcp__conveyor__agent_reportProgress");
 
@@ -993,7 +995,7 @@ describe("Steering", () => {
   });
 
   test("AC-6.5: with no worker and no settings.image, the Operator and the stop summary still start here and complete", async () => {
-    const steered: { execution?: unknown }[] = [];
+    const steered: { execution?: unknown; runner?: unknown }[] = [];
     const harness: Harness = {
       id: "codex", capabilities: { sessionResume: true }, profile: codexProfile,
       run: async (input) => { steered.push(input); return { sessionId: "s", usage: SUMMARY.usage, durationMs: 1, exitCode: 0, stderr: "", stageResult: { outcome: "success", summary: "ok" } } as never; },
@@ -1012,6 +1014,8 @@ describe("Steering", () => {
     expect(steered).toHaveLength(2);
     // Started by the harness on this machine: no worker backend is handed to it.
     for (const input of steered) expect(input.execution).toBeUndefined();
+    // Both get the Operator's runner, so a harness reads its own runner settings from it.
+    expect(steered.map((input) => input.runner)).toEqual([world.config.runners.codex, world.config.runners.codex]);
     const events = world.store.listRunsByKind("steering").flatMap((run) => world.store.listRunEvents(run.id)).map((event) => event.type);
     expect(events).not.toContain("operator.stopSummaryFailed");
     expect(events).toContain("report");

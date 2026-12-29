@@ -12,5 +12,7 @@ export const claudeCodeRunnerSchema = z
     configDir: absolutePathSchema.transform(resolveFilesystemPath).optional(),
     /** Hosts the Claude Code process itself may reach when egress is enforced (default: Anthropic). */
     controlPlaneHosts: controlPlaneHostsSchema,
+    /** The HTTPS base URL the run's relay sends model requests to, such as a gateway in front of the API (default: Anthropic's API). */
+    apiUrl: z.url({ protocol: /^https$/, error: "must be an https URL" }).optional(),
   })
   .strict();

@@ -136,6 +136,8 @@ export interface SteeringRunInput {
   filesystem?: "scratch";
   /** Omit for disposable workspace-free scratch. */
   temporaryDirectory?: string;
+  /** The Operator's runner as its harness plugin's schema completed it, so a harness reads its own runner settings from it. */
+  runner?: HarnessRunnerConfig & Record<string, unknown>;
 }
 
 export interface SteeringRunResult {

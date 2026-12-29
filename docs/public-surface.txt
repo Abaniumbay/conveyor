@@ -338,6 +338,7 @@ config repositories.<name>.settings.writableRoots
 config repositories.<name>.source
 config repositories.<name>.systemLabels
 config runners
+config runners.<name>.apiUrl
 config runners.<name>.automaticApprovals
 config runners.<name>.command
 config runners.<name>.configDir

@@ -282,6 +282,12 @@ export async function clearClaudeCodeHome(artifactsDirectory: string, home: stri
 }
 
 /** The directory the run works in: its own scratch for a confined Operator run, else the given workspace. */
+/** The relay's settings for a run: the run's own, with the runner's `apiUrl`, when it names one, as where model requests go. */
+function relaySettings(input: ClaudeCodeRunInput) {
+  const apiUrl = input.runner?.apiUrl;
+  return { ...input.egress?.relay, ...(typeof apiUrl === "string" ? { upstream: apiUrl } : {}) };
+}
+
 function runWorkspace(input: ClaudeCodeRunInput, scratch: string): string {
   return input.confined ? scratch : resolveFilesystemPath(input.workspace);
 }
@@ -357,7 +363,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     environment.CLAUDE_CONFIG_DIR = resolvedConfigDir;
     environment.TMPDIR = scratch.path;
     // The real credential stays on the host with the relay; the sandbox gets only a placeholder.
-    const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, input.egress?.relay, input.loginRefresh);
+    const credentials = claudeCredentials(resolvePathEnvironment(environment), resolvedConfigDir, relaySettings(input), input.loginRefresh);
     // A container never sees the service's config directory (it holds the login): it gets a private one with only the records of the session it resumes.
     const containerConfig = input.container ? await privateContainerConfig(preparedHome, resolvedConfigDir, input) : undefined;
     if (containerConfig) keepSessions = containerConfig.returnSessions;
