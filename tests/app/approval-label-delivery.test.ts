@@ -321,6 +321,17 @@ describe("AC-18: an approval label naming no stage", () => {
     expect(approval.warnings).toEqual([expect.stringContaining(unknown)]);
     expect(evaluate(["conveyor", "conveyor:implementation", "conveyor:nonesuch"]).mode).toBe("inconsistent");
   });
+
+  test("a workflow label of the approval form gives no unknown-approval warning", () => {
+    const labels = {
+      enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" },
+      metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
+      approvals: { gate: "conveyor:gate-signoff", "gate:approval-required": "conveyor:gate-signoff-2" },
+      stageLabels: ["conveyor:gate", "conveyor:gate:approval-required"],
+    };
+    const state = evaluateIssueState({ sourceState: "open", sourceLabels: ["conveyor", "conveyor:gate:approval-required"], labels, stages: ["gate", "gate:approval-required"], expectedPostMergeClosure: false });
+    expect(state).toMatchObject({ mode: "active", eligible: true, stage: "gate:approval-required", warnings: [] });
+  });
 });
 
 describe("AC-21, AC-37: stage ids and aliases come from the configuration", () => {
@@ -350,5 +361,22 @@ describe("AC-21, AC-37: stage ids and aliases come from the configuration", () =
     expect(transitions(w, "implementation", "quality").length + transitions(w, "implementation", "review").length).toBeGreaterThan(0);
     expect(parked(w, "review")()).toBe(true);
     expect(stages.has("merge")).toBe(false);
+  });
+});
+
+describe("a stage whose workflow label has the approval form", () => {
+  test("a move out of it keeps no approval label for it, and the next sync keeps the item done", async () => {
+    const last = "review:approval-required";
+    world = await deliveryWorld({
+      renameStages: { merge: last },
+      approvalAliases: { [last]: "conveyor:signoff-last", review: "conveyor:signoff-review" },
+    });
+    const w = world;
+    await w.drive(120, () => w.store.getIssue("issue")!.projectedStage === last);
+    await w.drive(120);
+    await w.service.syncRepository("conveyor");
+
+    expect(w.store.getIssue("issue")!.projectedState).not.toBe("inconsistent");
+    expect(w.sourceLabels()).not.toContain(`conveyor:${last}`);
   });
 });

@@ -13,6 +13,8 @@ export interface LabelConfiguration {
   };
   /** Each stage's approval label; a stage missing here has the default label of its id. */
   approvals?: Readonly<Record<string, string>>;
+  /** The workflow label of every configured stage: such a label is never an approval label, even of the approval form. */
+  stageLabels?: readonly string[];
 }
 
 /** What an item shows for an approval label that names no configured stage. */
@@ -38,25 +40,26 @@ export function approvalRequiredStages(
 
 /** Labels of the approval form `<enrollment>:<x>:approval-required` whose `<x>` is no stage of the pipeline and that are no stage's alias. */
 export function unknownApprovalLabels(
-  labels: Pick<LabelConfiguration, "enrollment" | "approvals">,
+  labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageLabels">,
   stages: readonly string[],
   sourceLabels: readonly string[],
 ): string[] {
   const prefix = `${labels.enrollment}:`;
-  const known = new Set([...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
+  const known = new Set([...(labels.stageLabels ?? []), ...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
   return sourceLabels.filter((label) =>
     label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX) && label.length > prefix.length + APPROVAL_SUFFIX.length && !known.has(label));
 }
 
 /** The approval labels among an item's labels: each stage's own, and any of the approval form. */
-export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment" | "approvals">, itemLabels: readonly string[]): string[] {
+export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageLabels">, itemLabels: readonly string[]): string[] {
   const prefix = `${labels.enrollment}:`;
   const own = new Set(Object.values(labels.approvals ?? {}));
-  return itemLabels.filter((label) => own.has(label) || (label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
+  const workflow = new Set(labels.stageLabels ?? []);
+  return itemLabels.filter((label) => own.has(label) || (!workflow.has(label) && label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
 }
 
 /** Labels a Conveyor label write leaves as they are on the source, whatever the write requests: the ones a person owns besides the workflow. */
-export function preservedLabels(labels: Pick<LabelConfiguration, "enrollment" | "metadata" | "approvals">, itemLabels: readonly string[] = []): string[] {
+export function preservedLabels(labels: Pick<LabelConfiguration, "enrollment" | "metadata" | "approvals" | "stageLabels">, itemLabels: readonly string[] = []): string[] {
   return [...new Set([
     labels.metadata.noSplit, labels.metadata.paused,
     ...Object.values(labels.approvals ?? {}),

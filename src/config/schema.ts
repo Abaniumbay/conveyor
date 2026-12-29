@@ -1133,9 +1133,11 @@ export const configSchema = baseConfigSchema.transform((config, context) => {
     repositories[id] = { ...repository, pipeline };
   }
   const pipelines = config.stages ? { ...config.pipelines, [STAGES_PIPELINE]: { stages: config.stages } } : config.pipelines;
-  const approvals = resolveApprovalLabels(config.labels, Object.values(pipelines).flatMap((pipeline) => pipeline.stages.map((stage) => stage.id)), context);
+  const stageIds = Object.values(pipelines).flatMap((pipeline) => pipeline.stages.map((stage) => stage.id));
+  const approvals = resolveApprovalLabels(config.labels, stageIds, context);
   if (approvals === null) return z.NEVER;
-  return { ...config, labels: { ...config.labels, approvals }, pipelines, repositories };
+  const stageLabels = [...new Set(stageIds)].map((stage) => config.labels.stageTemplate.replace("{stage}", stage));
+  return { ...config, labels: { ...config.labels, approvals, stageLabels }, pipelines, repositories };
 });
 
 export type ConveyorConfigData = z.output<typeof configSchema>;

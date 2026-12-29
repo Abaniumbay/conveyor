@@ -18,7 +18,7 @@ type Repository = ConveyorConfig["repositories"][string];
 
 export interface AdmissionDeps {
   config: {
-    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata" | "approvals">;
+    labels: Pick<ConveyorConfig["labels"], "enrollment" | "metadata" | "approvals" | "stageLabels">;
     labelPrefix: string;
     repositories: Readonly<Record<string, Repository>>;
   };

@@ -23,6 +23,7 @@ const LABELS: ConveyorConfig["labels"] = {
   metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}", noSplit: "conveyor:no-split", paused: "conveyor:paused" },
   approvalAliases: {},
   approvals: {},
+  stageLabels: [],
 };
 
 async function answers(options: { markerExists?: boolean; commentFails?: () => boolean; extraLabels?: string[] } = {}) {
