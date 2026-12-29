@@ -62,26 +62,42 @@ edit files.
           fi
 ```
 
-The sample's CI step has two more cases for the stops below. Each reads the label of the pull request's issue, the
-same way as `ci-fail`:
+The sample's CI has two more cases for the stops below. Each reads the label of the pull request's issue, the same
+way as `ci-fail`. Keep them in a script file the step runs rather than inline in the workflow: Conveyor leaves out the
+script GitHub echoes for a step, but a log that shows only what the cases print is easier to read in a stop reason.
 
 ```yaml
       - name: Staging scenarios that fail on purpose
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_REF: ${{ github.head_ref }}
-        run: |
-          n=$(echo "$HEAD_REF" | sed -nE 's#^conveyor/([0-9]+)-.*#\1#p')
-          labels=$([ -n "$n" ] && gh api "repos/$GITHUB_REPOSITORY/issues/$n/labels" --jq '.[].name')
-          if echo "$labels" | grep -qx review-limit; then
-            echo "ERROR: staging scenario: round $GITHUB_RUN_ID"
-            exit 1
-          fi
-          if echo "$labels" | grep -qx operator-clears-stop && [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
-            echo "ERROR: staging scenario: this check fails once"
-            exit 1
-          fi
+        run: ./scripts/ci-scenarios.sh
 ```
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+n=$(echo "${HEAD_REF:-}" | sed -nE "s#^conveyor/([0-9]+)-.*#\1#p")
+[ -n "$n" ] || exit 0
+labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$n/labels" --jq ".[].name")
+if echo "$labels" | grep -qx review-limit; then
+  # A different line on every push: each failure is a new one, so only the return limit stops the item.
+  echo "ERROR: staging scenario: round $GITHUB_RUN_NUMBER"
+  exit 1
+fi
+if echo "$labels" | grep -qx operator-clears-stop; then
+  # It fails until a run of the branch was run again, not on the first attempt of each run: the branch is brought
+  # up to date when other items merge, and each update starts a new run.
+  reran=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=$HEAD_REF" --jq '[.workflow_runs[] | select(.run_attempt > 1)] | length')
+  if [ "$GITHUB_RUN_ATTEMPT" = 1 ] && [ "$reran" = 0 ]; then
+    echo "ERROR: staging scenario: this check fails once"
+    exit 1
+  fi
+fi
+```
+
+The round is the run number, not the run id: Conveyor reads a long number such as a run id as a commit id when it
+compares two failures, so every round would look the same.
 
 Add the labels `deploy-fail`, `review-limit` and `operator-clears-stop` to the sample as well.
 
@@ -156,11 +172,12 @@ echo '{"version":1,"outcome":"success","summary":"Bash, Node and Python ran","re
   CI check that fails with a new `ERROR:` line on every push (see the CI step above), so each return fails again until
   the limit stops it. The scenario's issue text tells the builder to commit one small change to `NOTES.md` in every round,
   whatever the CI check reports: a returned item that makes no new commit stops as a CI stop, not at the return limit. This is the slowest scenario: it needs two full rounds of the agents inside the gate's
-  one-hour limit.
+  one-hour limit. The last round's failure is the one the stop records, so its line differs from the line of every
+  return before it.
 - **Nothing to change (scenario 9).** No label: the item asks for `greet hello`, which the sample already has, so its
   branch has no commit of its own and no pull request can be opened. Keep that subcommand in the sample.
 - **The Operator clears a stop (scenario 10).** `web.steering` is set, `recovery.enabled: true`, and the item carries the
-  `operator-clears-stop` label: its CI check fails on the first attempt only, with the `ERROR:` line of the step above.
+  `operator-clears-stop` label: its CI check fails until one of the branch's runs is run again, with the `ERROR:` line of the script above.
   The cause is gone when the Operator reviews the stop, so it clears the stop and the item goes on to be merged.
 
 ## 4. Scenarios
@@ -177,7 +194,7 @@ and in `conveyor item show`. "Shows" means the words are in **Why**, not only un
 | 5 | CI fails | a small new feature, with the `ci-fail` label as well as `conveyor` | it goes back to the builder once; with no new commit it stops at once, shows the `ERROR:` line, and the CI run has one attempt |
 | 6 | The container cannot start (`container-cannot-start`) | an item in the second sample repository, whose image does not exist (setup above) | it waits, never stops, and its blocker says `Waiting for the environment` and names the missing image |
 | 7 | A deploy fails (`deploy-fails`) | a small new feature with the `deploy-fail` label as well as `conveyor` | it stops once at the deploy stage and shows the deploy script's line `ERROR: staging deploy: the target refused the release` |
-| 8 | The review limit is reached (`review-limit`) | a small new feature with the `review-limit` label as well as `conveyor` | it stops once, says it was sent back the maximum number of times, and shows the failure line that sent it back last |
+| 8 | The review limit is reached (`review-limit`) | a small new feature with the `review-limit` label as well as `conveyor` | it stops once at the return limit, and the recorded stop reason shows the failure line of the last CI run, not of an earlier round (the gate reads the recorded stop, as the Operator's summary rewrites the why in its own words) |
 | 9 | There is nothing to change (`nothing-to-change`) | an item that asks for `greet hello`, which the sample already has | it stops once, no change is merged, and it shows `nothing to open a pull request for` |
 | 10 | The Operator clears a stop (`operator-clears-stop`) | the `operator-clears-stop` label as well as `conveyor`, with `web.steering` set and `recovery.enabled: true` | it stops once with the `ERROR: staging scenario: this check fails once` line in the recorded stop reason, the stop is cleared by the Operator (not a person, not Conveyor) and the item is done; every other stop is reviewed, hands over with reason and options |
 

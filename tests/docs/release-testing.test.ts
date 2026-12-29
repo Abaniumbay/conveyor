@@ -34,7 +34,7 @@ describe("docs/release-testing.md", () => {
     expect((await rowOf("deploy-fails")).passes).toContain(DEPLOY_ERROR_LINE);
     const review = (await rowOf("review-limit")).passes;
     expect(review).toContain("once");
-    expect(review).toContain("failure line that sent it back last");
+    expect(review).toContain("failure line of the last CI run");
     expect((await rowOf("nothing-to-change")).passes).toContain(NOTHING_TO_CHANGE);
     const operator = (await rowOf("operator-clears-stop")).passes;
     expect(operator).toContain("cleared by the Operator");
