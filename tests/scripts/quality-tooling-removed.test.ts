@@ -84,3 +84,17 @@ describe("the guides", () => {
     expect(usage).toContain("JSON");
   });
 });
+
+describe("the product readers of the quality report", () => {
+  test("ci-quality-report.ts and change-quality.ts are unchanged against the base branch", async () => {
+    const run = (args: string[]) => Bun.spawnSync(["git", ...args], { cwd: root, stdout: "pipe", stderr: "pipe" });
+    const readers = ["src/app/ci-quality-report.ts", "src/tasks/change-quality.ts"];
+    for (const file of readers) expect(await exists(file), file).toBe(true);
+    const base = run(["merge-base", "origin/main", "HEAD"]);
+    // Without the base branch in the clone there is nothing to compare with.
+    if (base.exitCode !== 0) return;
+    const diff = run(["diff", "--name-only", base.stdout.toString().trim(), "--", ...readers]);
+    expect(diff.exitCode).toBe(0);
+    expect(diff.stdout.toString().trim()).toBe("");
+  });
+});
