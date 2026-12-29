@@ -1483,7 +1483,8 @@ export class ConveyorService {
     const issue = this.store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") throw new Error("issue not found");
     this.assertRepositoryActive(issue.repositoryId);
-    const stageIds = this.manualGatePlan(issue).stages.map((stage) => stage.id);
+    const stageIds: string[] = [];
+    for (const stage of this.manualGatePlan(issue).stages) stageIds.push(stage.id);
     if (!stageIds.includes(stageId)) throw new Error(`stage "${stageId}" is not configured for this item; its stages are: ${stageIds.join(", ")}`);
     this.boardApprovalCandidate(issue, stageId);
     if (required && !this.boardApprovalRequired(issue, stageId) && stageId === issue.projectedStage &&

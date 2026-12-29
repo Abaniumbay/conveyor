@@ -249,8 +249,7 @@ function itemActions(sources: ControlSources, issueId: string, issue: NonNullabl
 
 /** The stage ids of the pipeline the item follows. */
 function stageIdsOf(sources: ControlSources, issue: NonNullable<ReturnType<ControlSources["store"]["getIssue"]>>): string[] {
-  const repository = sources.config.repositories[issue.repositoryId]
-    ?? Object.values(sources.config.repositories).find((candidate) => candidate.address === issue.repositoryId);
+  const repository = sources.config.repositories[issue.repositoryId];
   const ids: string[] = [];
   for (const stage of repository ? sources.config.pipelines[repository.pipeline]?.stages ?? [] : []) ids.push(stage.id);
   return ids;
