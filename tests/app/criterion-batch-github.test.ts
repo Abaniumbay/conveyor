@@ -170,7 +170,6 @@ repositories:
   service.start();
   await flush();
   while (!finished) { jest.advanceTimersByTime(5_000); await flush(); }
-  expect(finished).toBe(true);
   jest.useRealTimers();
   const final = { rows: rowsOf(store), events: eventCount(store) };
   await service.webhooksSettled();
