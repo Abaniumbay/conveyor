@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { evaluateIssueState } from "../../src/core/issue-state";
+import { evaluateIssueState, preservedLabels } from "../../src/core/issue-state";
 import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
 
 let world: DeliveryWorld | null = null;
@@ -334,6 +334,27 @@ describe("AC-18: an approval label naming no stage", () => {
   });
 });
 
+describe("an approval-form label that is another pipeline's workflow label", () => {
+  const labels = {
+    enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" },
+    metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" },
+    approvals: { work: "conveyor:work:approval-required", "gate:approval-required": "conveyor:signoff-gate" },
+    stageLabels: ["conveyor:work", "conveyor:gate:approval-required"],
+  };
+  const foreign = "conveyor:gate:approval-required";
+
+  test("the item stays active with a warning, and a write keeps the label", () => {
+    const state = evaluateIssueState({ sourceState: "open", sourceLabels: ["conveyor", "conveyor:work", foreign], labels, stages: ["work"], expectedPostMergeClosure: false });
+    expect(state).toMatchObject({ mode: "active", eligible: true, stage: "work" });
+    expect(state.warnings).toEqual([expect.stringContaining(foreign)]);
+    expect(preservedLabels(labels, ["conveyor", "conveyor:work", foreign])).toContain(foreign);
+  });
+
+  test("the item's own workflow label of the approval form is still dropped by a write", () => {
+    expect(preservedLabels(labels, ["conveyor", foreign])).not.toContain(foreign);
+  });
+});
+
 describe("AC-21, AC-37: stage ids and aliases come from the configuration", () => {
   test("AC-21.1 a stage id that is not a packaged one waits at its own approval", async () => {
     const w = await labelled([label("before-review")], { checkOnlyStageBefore: ["review"] });
@@ -376,7 +397,7 @@ describe("a stage whose workflow label has the approval form", () => {
     await w.drive(120);
     await w.service.syncRepository("conveyor");
 
-    expect(w.store.getIssue("issue")!.projectedState).not.toBe("inconsistent");
+    expect(w.store.getIssue("issue")!.projectedState).toBe("done");
     expect(w.sourceLabels()).not.toContain(`conveyor:${last}`);
   });
 });

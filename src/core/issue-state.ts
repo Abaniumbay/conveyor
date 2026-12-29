@@ -40,12 +40,13 @@ export function approvalRequiredStages(
 
 /** Labels of the approval form `<enrollment>:<x>:approval-required` whose `<x>` is no stage of the pipeline and that are no stage's alias. */
 export function unknownApprovalLabels(
-  labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageLabels">,
+  labels: Pick<LabelConfiguration, "enrollment" | "approvals" | "stageTemplate">,
   stages: readonly string[],
   sourceLabels: readonly string[],
 ): string[] {
   const prefix = `${labels.enrollment}:`;
-  const known = new Set([...(labels.stageLabels ?? []), ...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
+  // Only a workflow label of this pipeline's stages is no approval label: another pipeline's stage cannot select a stage here.
+  const known = new Set([...stages.map((stage) => labels.stageTemplate.replace("{stage}", stage)), ...stages.map((stage) => approvalLabelOf(labels, stage)), ...Object.values(labels.approvals ?? {})]);
   return sourceLabels.filter((label) =>
     label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX) && label.length > prefix.length + APPROVAL_SUFFIX.length && !known.has(label));
 }
@@ -55,7 +56,10 @@ export function approvalLabelsAmong(labels: Pick<LabelConfiguration, "enrollment
   const prefix = `${labels.enrollment}:`;
   const own = new Set(Object.values(labels.approvals ?? {}));
   const workflow = new Set(labels.stageLabels ?? []);
-  return itemLabels.filter((label) => own.has(label) || (!workflow.has(label) && label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
+  // The item's own workflow label is the one stage label it carries; with several, the others are approval labels of another pipeline's stage.
+  const stageLabelsOnItem = itemLabels.filter((label) => workflow.has(label));
+  const ownWorkflow = stageLabelsOnItem.length === 1 ? stageLabelsOnItem[0] : undefined;
+  return itemLabels.filter((label) => own.has(label) || (label !== ownWorkflow && label.startsWith(prefix) && label.endsWith(APPROVAL_SUFFIX)));
 }
 
 /** Labels a Conveyor label write leaves as they are on the source, whatever the write requests: the ones a person owns besides the workflow. */
