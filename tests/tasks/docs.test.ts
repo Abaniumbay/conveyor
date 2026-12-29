@@ -106,7 +106,7 @@ describe("docs/tasks.md", () => {
     expect(specification).toContain("the exit gate runs `change.baseTestsFailed` after `change.criterionTestsVerified`");
     expect(specification).toContain("lists the already-satisfied criteria as skipped with their reason");
     expect(specification).toContain("passes with a result saying the base run is not configured");
-    expect(specification).toContain("Reviewers approve each non-manual criterion as soon as they trace it to code and credible test evidence");
+    expect(specification).toContain("Reviewers approve every non-manual criterion they verified for the current head in one `change.checkCriterion` call");
   });
 
   test("explains the semantics an operator needs", () => {
@@ -176,4 +176,14 @@ describe("docs/tasks.md: reuse of a script step's result", () => {
     expect(text).toContain("Only a successful result");
     expect(text).toContain("Reuse is opt-in");
   });
+});
+
+test("AC-33.1: docs/tasks.md describes the list input and the legacy single id for both criterion tools", async () => {
+  const docs = await Bun.file(path.join(import.meta.dir, "../../docs/tasks.md")).text();
+  for (const tool of ["change.checkCriterion", "change.uncheckCriterion"]) {
+    const row = docs.split("\n").find((line) => line.startsWith(`| \`${tool}\``))!;
+    expect(row).toContain("criterionIds");
+    expect(row).toContain("criterionId (legacy");
+    expect(row).toContain("all-or-nothing");
+  }
 });

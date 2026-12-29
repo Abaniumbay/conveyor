@@ -153,6 +153,8 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   mutating?: boolean;
   /** Tools only: false when the tool is state-idempotent (upsert/delete), so the dispatcher runs every call instead of replaying a journaled response. */
   journal?: boolean;
+  /** Tools only: the dispatcher reads the change head fresh, once, and refuses on that read, instead of re-reading before it refuses a head that looks stale. */
+  freshHead?: true;
   /** Tools only: a reason to refuse a call, asked by the dispatcher before the call is journaled, so a refusal records and writes nothing. */
   refuse?: (args: { deps: D; input: I | undefined; stage: string | undefined }) => string | null | Promise<string | null>;
   /**

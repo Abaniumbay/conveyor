@@ -56,14 +56,20 @@ async function refuseBeforeJournal(definition: TaskDefinition, input: unknown, c
 }
 
 /** Refuses a tool whose headSha is not the change's current head. */
-async function assertCurrentHead(name: string, headSha: string, env: DispatchEnv): Promise<void> {
-  let live = await env.liveHeadSha();
+async function assertCurrentHead(name: string, input: unknown, headSha: string, env: DispatchEnv, fresh: boolean): Promise<void> {
+  // A fresh tool reads the head from the code host once, so a refusal costs no second read.
+  let live = await env.liveHeadSha(fresh ? { refresh: true } : undefined);
   // A cached change can lag a push whose webhook never arrived: read it once more before refusing.
-  if (live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
+  if (!fresh && live !== null && live !== headSha) live = await env.liveHeadSha({ refresh: true });
   // Before a change exists, workspace.push validates its lease against origin itself. Every
   // other SHA-bearing tool remains fenced by the authoritative change head.
   if (live === null && name !== "workspace.push") throw new ToolRequestError(`${name}: the item has no change request to check headSha ${headSha} against${omitHint(name)}`);
-  if (live !== null && live !== headSha) throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}; read change.get and retry`);
+  if (live !== null && live !== headSha) {
+    const { criterionId, criterionIds } = input as { criterionId?: unknown; criterionIds?: unknown };
+    const requested = [...(typeof criterionId === "string" ? [criterionId] : []), ...(Array.isArray(criterionIds) ? criterionIds.filter((id): id is string => typeof id === "string") : [])];
+    const refused = requested.length > 0 ? ` (refused criteria: ${[...new Set(requested)].join(", ")})` : "";
+    throw new ToolRequestError(`${name}: headSha ${headSha} is not the current change head ${live}${refused}; read change.get and retry`);
+  }
 }
 
 export async function dispatchTool(
@@ -88,7 +94,7 @@ export async function dispatchTool(
 
   const headSha = (input as { headSha?: unknown }).headSha;
   // A system-scoped Operator tool has no item grant to read a head from: it checks the head it is given itself.
-  if (typeof headSha === "string" && grant.issueScoped) await assertCurrentHead(name, headSha, env);
+  if (typeof headSha === "string" && grant.issueScoped) await assertCurrentHead(name, input, headSha, env, definition.freshHead === true);
 
   await refuseBeforeJournal(definition, input, call, env);
 

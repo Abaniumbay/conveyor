@@ -25,7 +25,8 @@ export interface ChangeCriteriaDeps extends Pick<TaskDeps, "config" | "repositor
 type Deps = ChangeCriteriaDeps;
 type CriteriaHost = NonNullable<Deps["codeHost"]>;
 
-const criterionInput = z.object({ criterionId: z.string().min(1), headSha: z.string().min(1) }).strict();
+const criterionInput = z.object({ criterionId: z.string().min(1).optional(), criterionIds: z.array(z.string().min(1)).min(1).optional(), headSha: z.string().min(1) }).strict()
+  .refine((input) => (input.criterionId === undefined) !== (input.criterionIds === undefined), { message: "supply criterionId or criterionIds, not both", path: ["criterionIds"] });
 type CriterionInput = z.output<typeof criterionInput>;
 const oneLine = z.string().refine((value) => value.trim().length > 0 && !/[\r\n]/.test(value), "must be non-empty and one line");
 const repositoryFile = safeRepositoryPath;
@@ -314,7 +315,7 @@ async function syncChecklistNow(host: CriteriaHost, deps: Deps, changeId: string
 function criterionTool(
   name: "change.checkCriterion" | "change.uncheckCriterion",
   description: string,
-  record: (approvals: CriterionApprovals, input: CriterionInput, reviewer: string, issueId: string, textHash: string) => void,
+  record: (approvals: CriterionApprovals, issueId: string, entries: Array<{ criterionId: string; textHash: string }>, headSha: string, reviewer: string) => void,
 ): TaskDefinition<unknown, CriterionInput, Deps> {
   return {
     name,
@@ -324,44 +325,53 @@ function criterionTool(
     mutating: true,
     // An upsert or delete: replaying a journaled response would skip a later check after an uncheck.
     journal: false,
+    freshHead: true,
     input: criterionInput,
     async run({ deps, input, actor }: TaskArgs<unknown, CriterionInput, Deps>) {
-      const { criterionId, headSha } = input!;
+      const { headSha } = input!;
+      const single = input!.criterionId !== undefined;
+      const requested = [...new Set(single ? [input!.criterionId!] : input!.criterionIds!)];
+      const refused = `Refused criteria ${requested.join(", ")}`;
       const stored = deps.store.getCurrentPullRequest(deps.issueId);
       if (!stored) return fail(NO_CHANGE);
-      const known = criteriaOf(deps.store.getIssue(deps.issueId)?.body ?? "").map((criterion) => criterion.id);
-      if (!known.includes(criterionId)) {
-        return fail(`Unknown criterion "${criterionId}"; the criteria of this item are: ${known.join(", ") || "(none)"}`);
+      const criteria = criteriaOf(deps.store.getIssue(deps.issueId)?.body ?? "");
+      const known = criteria.map((criterion) => criterion.id);
+      const unknown = requested.filter((id) => !known.includes(id));
+      if (unknown.length > 0) {
+        return fail(`${refused}. Unknown criteria: ${unknown.join(", ")}. The criteria of this item are: ${known.join(", ") || "(none)"}`);
       }
       const host = deps.codeHost;
       if (!host) throw new Error(`no code host configured for ${deps.issueId}`);
+      // The one read of the change in this call; it holds the head and the published markers.
       const live = await host.getChange({ address: deps.repository.address, id: stored.id });
-      if (live.headSha !== headSha) return fail(`The change head is ${live.headSha}, not ${headSha}; read change.get and retry`);
+      if (live.headSha !== headSha) return fail(`${refused}: headSha ${headSha} is not the current change head ${live.headSha}; read change.get and retry`);
       const reviewer = actor ?? deps.run?.actor?.id;
       if (!reviewer) throw new Error(`${name} needs an actor`);
-      const criterion = criteriaOf(deps.store.getIssue(deps.issueId)?.body ?? "").find((c) => c.id === criterionId)!;
       const problem = render(deps, headSha);
-      if ("error" in problem) return fail(problem.error);
-      record(deps.store.criterionApprovals(), input!, reviewer, deps.issueId, criterionTextHash(criterion.text));
+      if ("error" in problem) return fail(`${refused}: ${problem.error}`);
+      const markers = projectedChecklist(live.body ?? "").error;
+      if (markers) return fail(`${refused}: ${MALFORMED(markers)}`);
+      record(deps.store.criterionApprovals(), deps.issueId, requested.map((criterionId) => ({ criterionId, textHash: criterionTextHash(criteria.find((c) => c.id === criterionId)!.text) })), headSha, reviewer);
       const synced = await syncChecklist(host, deps, stored.id);
-      return pass(synced.ok
-        ? { criterionId, headSha }
-        : { criterionId, headSha, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}` });
+      const result = single ? { criterionId: requested[0]!, headSha } : { criterionIds: requested, headSha };
+      return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}` });
     },
   };
 }
 
 export const checkCriterion = criterionTool(
   "change.checkCriterion",
-  "Approve one acceptance criterion for the current change head and tick it in the pull request checklist. headSha must be the current head.",
-  (approvals, input, reviewer, issueId, textHash) =>
-    approvals.approve({ issueId, criterionId: input.criterionId, reviewer, headSha: input.headSha, checkedAt: new Date().toISOString(), textHash }),
+  "Approve acceptance criteria for the current change head and tick them in the pull request checklist: criterionIds approves a list in one all-or-nothing call that publishes the checklist once, criterionId (legacy, one criterion) is still accepted; supply one of them. headSha must be the current head.",
+  (approvals, issueId, entries, headSha, reviewer) => {
+    const checkedAt = new Date().toISOString();
+    approvals.approveAll(issueId, entries.map(({ criterionId, textHash }) => ({ criterionId, reviewer, headSha, checkedAt, textHash })));
+  },
 );
 
 export const uncheckCriterion = criterionTool(
   "change.uncheckCriterion",
-  "Withdraw the approval of one acceptance criterion and untick it in the pull request checklist. headSha must be the current head.",
-  (approvals, input, _reviewer, issueId) => approvals.withdraw(issueId, input.criterionId),
+  "Withdraw the approval of acceptance criteria and untick them in the pull request checklist: criterionIds withdraws a list in one all-or-nothing call that publishes the checklist once, criterionId (legacy, one criterion) is still accepted; supply one of them. headSha must be the current head.",
+  (approvals, issueId, entries) => approvals.withdrawAll(issueId, entries.map((entry) => entry.criterionId)),
 );
 
 /** Why the entries cannot be recorded: each criterion, planned case and lookup they name must exist on the item. Null when all do. */

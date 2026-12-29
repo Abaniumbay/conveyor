@@ -349,7 +349,7 @@ describe("reference configuration", () => {
     });
   });
 
-  test("packaged implementer and reviewer instructions record and approve criteria incrementally", () => {
+  test("packaged implementer instructions record criteria incrementally and reviewer instructions approve them in one call", () => {
     const kaveh = BUILTIN_FILES["instructions/kaveh.md"]!;
     expect(kaveh).toContain("as soon as that criterion's proving test is committed, immediately record its exact test name");
     expect(kaveh).toContain("omit `headSha` before a change exists, otherwise use the live current head from `change.get`");
@@ -357,9 +357,9 @@ describe("reference configuration", () => {
     expect(kaveh).toContain("individually in the item details");
 
     const reviewer = BUILTIN_FILES["instructions/reviewer.md"]!;
-    expect(reviewer).toContain("As soon as you trace each non-manual acceptance criterion to code and credible test evidence at the current head");
-    expect(reviewer).toContain("do not wait for the remaining criteria, the end of the review, or the findings round");
-    expect(reviewer).toContain("immediately withdraw it with `change.uncheckCriterion`");
+    expect(reviewer).toContain("approve all of them for that head in one call: `change.checkCriterion` with `criterionIds`");
+    expect(reviewer).not.toContain("do not wait for the remaining criteria");
+    expect(reviewer).toContain("withdraw them together with `change.uncheckCriterion`");
     expect(reviewer).toContain("whole review in one findings round");
     expect(reviewer).toContain("criterion explicitly marked manual or post-deployment");
   });

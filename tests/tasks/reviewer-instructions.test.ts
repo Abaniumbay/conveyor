@@ -45,3 +45,13 @@ test("AC-22.1/AC-26.2: step 7 and step 9 agree: a line defect is anchored, excep
   expect(stepOf(text, 7)).toContain("report it as step 9 says");
   expect(stepOf(text, 9)).toContain("how step 7 lets you report an earlier fix that does not hold on a line outside the range");
 });
+
+test("AC-32.1: the reviewer approves every verified non-manual criterion for the current head in one criterionIds call", async () => {
+  const text = await reviewer();
+  const step = stepOf(text, 10);
+  for (const part of ["change.checkCriterion", "criterionIds", "in one call", "non-manual", "current head", "Do not approve a criterion explicitly marked manual or post-deployment"]) expect(step).toContain(part);
+  expect(step).not.toContain("as soon as you trace");
+  expect(step).not.toContain("do not wait for the remaining criteria");
+  const { BUILTIN_FILES } = await import("../../src/config/builtin");
+  expect(BUILTIN_FILES["instructions/reviewer.md"]).toBe(text);
+});
