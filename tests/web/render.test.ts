@@ -2734,11 +2734,12 @@ describe("jump links in the item panel's Summary", () => {
   const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
   const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
   const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
-  /** The name shown in the heading of the section with this id, without its count or status metadata. */
-  const titleOfId = (html: string, id: string) => {
-    const start = html.indexOf(`id="${id}"`);
-    const title = html.slice(start).match(/<span class="summary-title">([\s\S]*?)<\/span>/);
-    return start < 0 || !title ? null : textOf(title[1]!);
+  /** The name in the heading of the top-level disclosure that carries this id on its own opening tag, else null. */
+  const titleOfId = (html: string, id: string, key: string) => {
+    const section = sectionOf(html, key);
+    if (!(section.split(">")[0] ?? "").includes(` id="${id}"`)) return null;
+    const title = section.match(/<span class="summary-title">([\s\S]*?)<\/span>/);
+    return title ? textOf(title[1]!) : null;
   };
   const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
   const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
@@ -2778,7 +2779,7 @@ describe("jump links in the item panel's Summary", () => {
       "blocking-reason": "Blocking reason", "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
       todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
     };
-    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href), label: anchor.label }));
+    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href, anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length)), label: anchor.label }));
     for (const target of targets) {
       expect(target.title).toBe(target.label);
       expect(expected[target.key]).toBe(target.label);
@@ -2826,6 +2827,6 @@ describe("jump links in the item panel's Summary", () => {
     expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
     expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
     const anchor = anchorsOf(html).find((candidate) => candidate.label === title)!;
-    expect(titleOfId(html, anchor.href)).toBe(title);
+    expect(titleOfId(html, anchor.href, "indicator-ci")).toBe(title);
   });
 });

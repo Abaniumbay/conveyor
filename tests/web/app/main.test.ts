@@ -1386,6 +1386,7 @@ describe("Summary jump links", () => {
         const panel = nav.closest("[data-detail-panel]")!.getBoundingClientRect();
         return { top: box.top, bottom: box.bottom, panelTop: panel.top, panelBottom: panel.bottom, tabsBottom: document.querySelector("dialog[open] .details-tabs")!.getBoundingClientRect().bottom };
       });
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
       const before = await rect();
       expect(before.top).toBeGreaterThanOrEqual(before.tabsBottom - 1);
       await panelOf(page).evaluate((panel) => { panel.scrollTop = 800; });
@@ -1439,6 +1440,7 @@ describe("Summary jump links", () => {
       await open(page, app);
       // Acceptance criteria is long, so Source labels sits far below the fold; it starts and stays collapsed.
       await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "source-labels", true);
       await setOpen(page, "source-labels", false);
       await belowTheFold(page, "source-labels");
       const todosBefore = await isOpenNow(page, "todos");
@@ -1447,14 +1449,14 @@ describe("Summary jump links", () => {
         const target = document.querySelector("dialog[open] [data-summary-section='source-labels']") as HTMLDetailsElement;
         const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
         const writes: boolean[] = [];
-        (window as unknown as { writes: boolean[] }).writes = writes;
+        (window as Window & { writes?: boolean[] }).writes = writes;
         Object.defineProperty(panel, "scrollTop", { configurable: true, get() { return native.get!.call(this); }, set(value: number) { writes.push(target.open); native.set!.call(this, value); } });
       });
       await link(page, "Source labels").click();
       await expectClear(page, "source-labels");
       expect(await isOpenNow(page, "source-labels")).toBe(true);
       expect(await sectionOf(page, "source-labels").locator(".summary-body").isVisible()).toBe(true);
-      const writes = await page.evaluate(() => (window as unknown as { writes: boolean[] }).writes);
+      const writes = await page.evaluate(() => (window as Window & { writes?: boolean[] }).writes ?? []);
       expect(writes.length).toBeGreaterThan(0);
       expect(writes.every(Boolean)).toBe(true);
       expect(await isOpenNow(page, "todos")).toBe(todosBefore);
