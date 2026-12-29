@@ -1,5 +1,5 @@
 import { createContext, Fragment, type ComponentChildren } from "preact";
-import { useContext } from "preact/hooks";
+import { useContext, useState } from "preact/hooks";
 import { Accounts, Profile } from "./account-pages";
 import { Notifications } from "./notification-page";
 import { Reports } from "./report-page";
@@ -325,12 +325,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         <IndicatorDetails issue={issue} />
         {issue.manualGates && issue.manualGates.length > 0 && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
         <TodoChecklist issue={issue} />
-        {!rollup && <SummarySection name="acceptance-criteria" class="criteria" title="Acceptance criteria" meta={`${approvedCriteria} of ${issue.acceptanceCriteria.length} approved`}>
-          <p class="criterion-guidance">Marker key: the first check is an implementer-linked test; the second is reviewer approval.</p>
-          {issue.acceptanceCriteria.length > 0
-            ? <ul class="criteria-list criterion-list">{issue.acceptanceCriteria.map((criterion) => <CriterionRow key={criterion.id} criterion={criterion} cases={casesFor(criterion.id)} />)}</ul>
-            : <p class="details-empty">No acceptance criteria recorded.</p>}
-        </SummarySection>}
+        {!rollup && <CriteriaSection issue={issue} casesFor={casesFor} approvedCriteria={approvedCriteria} />}
         {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
         {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
         {(issue.issueType || issue.issueFields.length > 0) && (
@@ -485,6 +480,31 @@ function ItemFactsSection({ facts }: { facts: { label: string; value: string }[]
       <dl class="details-facts">
         {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
       </dl>
+    </SummarySection>
+  );
+}
+
+/** A criterion needs attention when it lacks reviewer approval, or (unless manual) a linked test. A planned case is not a linked test. */
+function needsAttention(criterion: IssueCriterionViewModel): boolean {
+  return !criterion.approved || (!criterion.manual && criterion.tests.length === 0);
+}
+
+/** The filter is view state of this open panel: it starts off, and a live redraw keeps the component, so it keeps the choice. */
+function CriteriaSection({ issue, casesFor, approvedCriteria }: { issue: IssueCardViewModel; casesFor: (criterionId: string) => readonly { id: string; kind: string; proves: string }[]; approvedCriteria: number }) {
+  const [filtered, setFiltered] = useState(false);
+  const criteria = issue.acceptanceCriteria;
+  const attention = criteria.filter(needsAttention).length;
+  const shown = filtered ? criteria.filter(needsAttention) : criteria;
+  return (
+    <SummarySection name="acceptance-criteria" class="criteria" title="Acceptance criteria" meta={`${approvedCriteria} of ${criteria.length} approved`}>
+      <p class="criterion-guidance">Marker key: the first check is an implementer-linked test; the second is reviewer approval.</p>
+      {criteria.length > 0 && <div class="criteria-filter">
+        <button type="button" class="action-button action-button--secondary criteria-filter-button" aria-pressed={filtered ? "true" : "false"} onClick={() => setFiltered(!filtered)}>Needs attention ({attention})</button>
+        {attention === 0 && <p class="criteria-none" role="status">No criteria need attention</p>}
+      </div>}
+      {criteria.length > 0
+        ? <ul class="criteria-list criterion-list">{shown.map((criterion) => <CriterionRow key={criterion.id} criterion={criterion} cases={casesFor(criterion.id)} />)}</ul>
+        : <p class="details-empty">No acceptance criteria recorded.</p>}
     </SummarySection>
   );
 }
