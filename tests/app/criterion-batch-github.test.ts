@@ -74,24 +74,9 @@ const checkedIn = (body: string) => Object.fromEntries(CRITERIA.map(({ id }) => 
 interface Setup { tasks?: string[]; pullBody?: string; approved?: string[]; headSha?: string }
 interface Calls { settle: () => Promise<void>; call: (tool: string, input: Record<string, unknown>) => Promise<{ ok: true; value: unknown } | { ok: false; error: string }>; tap: Tap; simulator: GitHubSimulator; store: () => ConveyorStore }
 
-/** Runs `script` as the review agent of one item and returns when it has finished. */
-async function review(setup: Setup, script: (calls: Calls) => Promise<void>): Promise<{ tap: Tap; simulator: GitHubSimulator; rows: unknown[]; events: number }> {
-  log.configure(process.env.BENCHMARK_LOG ? { level: "debug", sinks: [new ConsoleSink()] } : { sinks: [] });
-  jest.useFakeTimers();
-  jest.setSystemTime(START);
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-criterion-batch-"));
-  directories.push(root);
-  const repositoryPath = path.join(root, "repo");
-  const origin = path.join(root, "origin.git");
-  git(root, "init", "--quiet", "--bare", "-b", "main", origin);
-  git(root, "clone", "--quiet", origin, repositoryPath);
-  await writeFile(path.join(repositoryPath, "README.md"), "app\n");
-  git(repositoryPath, "add", "README.md");
-  git(repositoryPath, "commit", "--quiet", "-m", "Start");
-  git(repositoryPath, "push", "--quiet", "origin", "main");
-  await writeFile(path.join(root, "instructions.md"), "Work.");
-  const tasks = setup.tasks ?? ["change.get", "change.checkCriterion", "change.uncheckCriterion"];
-  await writeFile(path.join(root, "config.yml"), `
+/** The service configuration of one review stage whose reviewer holds `tasks`. */
+function configText(root: string, repositoryPath: string, tasks: string[]): string {
+  return `
 settings: { database: ${root}/db.sqlite, logs: ${root}/logs, workspaces: ${root}/workspaces, artifacts: ${root}/artifacts, image: { reference: example.com/app:1 } }
 web: { publicUrl: "https://conveyor.example.com" }
 sources: { github: { type: github, webhookSecret: secret, autoConfigureWebhook: true } }
@@ -123,7 +108,27 @@ pipelines:
           - { id: mergeable, task: change.mergeable, wait: { timeout: 30m, poll: 1m } }
 repositories:
   app: { source: github, address: ${ADDRESS}, folder: ${repositoryPath}, pipeline: default }
-`);
+`;
+}
+
+/** Runs `script` as the review agent of one item and returns when it has finished. */
+async function review(setup: Setup, script: (calls: Calls) => Promise<void>): Promise<{ tap: Tap; simulator: GitHubSimulator; rows: unknown[]; events: number }> {
+  log.configure(process.env.BENCHMARK_LOG ? { level: "debug", sinks: [new ConsoleSink()] } : { sinks: [] });
+  jest.useFakeTimers();
+  jest.setSystemTime(START);
+  const root = await mkdtemp(path.join(tmpdir(), "conveyor-criterion-batch-"));
+  directories.push(root);
+  const repositoryPath = path.join(root, "repo");
+  const origin = path.join(root, "origin.git");
+  git(root, "init", "--quiet", "--bare", "-b", "main", origin);
+  git(root, "clone", "--quiet", origin, repositoryPath);
+  await writeFile(path.join(repositoryPath, "README.md"), "app\n");
+  git(repositoryPath, "add", "README.md");
+  git(repositoryPath, "commit", "--quiet", "-m", "Start");
+  git(repositoryPath, "push", "--quiet", "origin", "main");
+  await writeFile(path.join(root, "instructions.md"), "Work.");
+  const tasks = setup.tasks ?? ["change.get", "change.checkCriterion", "change.uncheckCriterion"];
+  await writeFile(path.join(root, "config.yml"), configText(root, repositoryPath, tasks));
   const config = await loadConfig(path.join(root, "config.yml"));
   const simulator = new GitHubSimulator();
   const tap = new Tap(simulator);
