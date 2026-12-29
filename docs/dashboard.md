@@ -88,7 +88,7 @@ Select any combination of type chips and repositories; selections, including pag
 
 ## Keyboard and assistive technology
 
-Every view has its own page title, and a **Skip to content** link is the first tab stop. Issue and agent cards open from the button in their title with Enter or Space; inside an item, the arrow keys, Home and End move between Summary, Conversation, Journey and Technical logs, and Escape closes it and returns to the card. Following a link moves to the start of the new view. Live updates keep the focused control and anything half-entered, such as a draft message in an open item.
+Every view has its own page title, and a **Skip to content** link is the first tab stop. Issue and agent cards open from the button in their title with Enter or Space; inside an item, the arrow keys, Home and End move between Summary, Conversation, Journey and Technical logs, and Escape closes it and returns to the card. The Summary's jump links are ordinary links in the Tab order; Enter on one opens its section if collapsed and moves focus to that section's heading. Following a link moves to the start of the new view. Live updates keep the focused control and anything half-entered, such as a draft message in an open item.
 
 A live update does not reload the page. Only the cards that changed are redrawn; a card that did not change keeps its place in the page. If cards appear or move above the one you are reading, the page scrolls by the same distance, so that card stays where it was on the screen. If that card disappears, the scroll offsets you had are kept. A scroll still under way is never reset.
 
