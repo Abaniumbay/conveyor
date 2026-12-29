@@ -2734,6 +2734,12 @@ describe("jump links in the item panel's Summary", () => {
   const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
   const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
   const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
+  /** The name shown in the heading of the section with this id, without its count or status metadata. */
+  const titleOfId = (html: string, id: string) => {
+    const start = html.indexOf(`id="${id}"`);
+    const title = html.slice(start).match(/<span class="summary-title">([\s\S]*?)<\/span>/);
+    return start < 0 || !title ? null : textOf(title[1]!);
+  };
   const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
   const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
   const minimal = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
@@ -2767,6 +2773,17 @@ describe("jump links in the item panel's Summary", () => {
     expect(new Set(anchors.map((anchor) => anchor.href)).size).toBe(anchors.length);
     for (const anchor of anchors) expect(idCount(html, anchor.href)).toBe(1);
     expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
+    // Each link resolves to the section it is named for: its target key and its heading are both written out here.
+    const expected: Record<string, string> = {
+      "blocking-reason": "Blocking reason", "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
+      todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
+    };
+    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href), label: anchor.label }));
+    for (const target of targets) {
+      expect(target.title).toBe(target.label);
+      expect(expected[target.key]).toBe(target.label);
+    }
+    expect(targets.map((target) => target.key).sort()).toEqual(Object.keys(expected).sort());
     expect(linkRowOf(html)).toMatch(/^<nav class="summary-links" aria-label="[^"]+"/);
     expect(headingOf(html, "todos")).toContain("Todos");
   });
@@ -2776,6 +2793,11 @@ describe("jump links in the item panel's Summary", () => {
     const dialogs = html.split('<dialog class="issue-details').slice(1);
     expect(dialogs.length).toBe(2);
     const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!);
+    for (const dialog of dialogs) {
+      const own = [...dialog.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!);
+      expect(own.filter((id, index) => own.indexOf(id) !== index)).toEqual([]);
+    }
+    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
     for (const dialog of dialogs) for (const anchor of anchorsOf(dialog)) {
       expect(dialog).toContain(`id="${anchor.href}"`);
       expect(ids.filter((id) => id === anchor.href).length).toBe(1);
@@ -2792,7 +2814,7 @@ describe("jump links in the item panel's Summary", () => {
     expect(html).not.toContain('data-summary-section="acceptance-criteria"');
   });
 
-  test("AC-3.3: the sparsest panel (a roll-up with no labels) links only its relationships, never an empty row", () => {
+  test("AC-3.3: the smallest representable Summary (a one-child roll-up, which always has Relationships) shows a one-link row, never an empty one", () => {
     const html = renderIssueDetails(minimal({ children: [one] }));
     expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships"]);
   });
@@ -2803,5 +2825,7 @@ describe("jump links in the item panel's Summary", () => {
     expect(linkRowOf(html)).not.toContain("<b>");
     expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
     expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
+    const anchor = anchorsOf(html).find((candidate) => candidate.label === title)!;
+    expect(titleOfId(html, anchor.href)).toBe(title);
   });
 });
