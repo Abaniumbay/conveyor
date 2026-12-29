@@ -74,23 +74,21 @@ const reportTotals = {
 
 function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
-  const state = { title: "Before", workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
-  const drains: string[] = [];
-  const reclassified: unknown[][] = [], dismissed: unknown[][] = [];
+  const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
+  const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
     id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
     ...(findingState === "open" ? { priority: "P1" } : {}),
     ...(findingState === "advisory" ? { priority: "P3", advisory: true as const } : {}),
     ...(findingState === "dismissed" ? { dismissal: { actor: "human:amir", reason: "Known risk" } } : {}),
   }));
-  const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
-  const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
+  const passwordHash = hashPassword(password, { salt: "0123456789abcdef" }), account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
   const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
     id: state.workerId, name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, drained: state.workerDrained,
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, options.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, options.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -192,7 +190,8 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       state.workerJobRuns = false;
       feed.invalidate();
     },
-    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { options.issue = { ...options.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
+    setCriteria(criteria: IssueCardViewModel["acceptanceCriteria"]) { state.issue = { ...state.issue, acceptanceCriteria: criteria }; feed.invalidate(); },
+    setIssue(overrides: Partial<IssueCardViewModel>) { state.issue = overrides; feed.invalidate(); },
     rename(title: string) {
       state.title = title;
       feed.invalidate();
@@ -1499,6 +1498,358 @@ describe("dashboard application", () => {
         expect({ colorScheme, page: Math.max(0, fit.page), right: Math.max(0, fit.right) }).toEqual({ colorScheme, page: 0, right: 0 });
         await page.close();
       }
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+});
+
+describe("Summary jump links", () => {
+  const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
+  const todoItems = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, text: `Todo number ${index}`, status: "pending" as const }));
+  const long = (extra: Partial<IssueCardViewModel> = {}): Partial<IssueCardViewModel> => ({
+    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, skipped: 0, current: null },
+    acceptanceCriteria: Array.from({ length: 20 }, (_, index) => criterion(`AC-${index + 1}`, `Criterion number ${index + 1}`)), ...extra,
+  });
+  /** Every top-level section at once, one of them with a long unbroken name. */
+  const everything = (): Partial<IssueCardViewModel> => long({
+    blocked: true, reason: "Stopped", activity: "Running verification", duration: "3m 12s", issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }],
+    dependencies: [{ id: "dep", repository: "foundation", number: 40, title: "Required foundation", url: null, satisfied: true }],
+    indicators: [{ id: "long", label: "A".repeat(60), state: "passing" as const, symbol: "✓", stateWord: "passing", progress: "1/1", detail: "ok", url: null, observedAt: "2026-09-29T11:59:00Z", reference: null, entries: [] }],
+    manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["src/engine"], reuse: ["a"], redLines: ["b"] } },
+  });
+  const everyLabel = ["Blocking reason", "Item facts", "Relationships", "A".repeat(60), "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
+  const row = (page: Page) => page.locator("dialog[open] [data-summary-links]");
+  const link = (page: Page, label: string) => row(page).getByRole("link", { name: label, exact: true });
+  const sectionOf = (page: Page, key: string) => page.locator(`dialog[open] [data-summary-section="${key}"]`);
+  const panelOf = (page: Page) => page.locator("dialog[open] [data-detail-panel='summary']");
+  const isOpenNow = (page: Page, key: string) => sectionOf(page, key).evaluate((element) => (element as HTMLDetailsElement).open);
+  async function open(page: Page, app: { url: string }, path = "/issues/sample/20") {
+    await signIn(page, app.url);
+    await page.goto(`${app.url}${path}`);
+    await page.locator("dialog[open] .details-header h2").waitFor();
+    // The panel slides in; measure once it has arrived.
+    await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
+  }
+  /** Opens or closes a section with the disclosure control a reader uses, then checks it got there. */
+  async function setOpen(page: Page, key: string, want: boolean, tap = false) {
+    if ((await isOpenNow(page, key)) !== want) {
+      const heading = sectionOf(page, key).locator("summary").first();
+      if (tap) await heading.tap(); else await heading.click();
+    }
+    expect(await isOpenNow(page, key)).toBe(want);
+  }
+  async function expandAll(page: Page) {
+    for (const key of await page.locator("dialog[open] [data-summary-section]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-summary-section")!))) await setOpen(page, key, true);
+  }
+  /** Where the section's heading sits against the link row and the visible panel. */
+  const geometry = (page: Page, key: string) => page.evaluate((name) => {
+    const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
+    const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
+    const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+    return { top: heading.top, bottom: heading.bottom, rowTop: nav.top, rowBottom: nav.bottom, panelTop: panel.top, panelBottom: panel.bottom };
+  }, key);
+  /** Waits until the heading has landed clear of the row and inside the panel, then checks it. */
+  const expectClear = async (page: Page, key: string) => {
+    await page.waitForFunction((name) => {
+      const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
+      const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
+      const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+      return heading.top >= nav.bottom - 1 && heading.bottom <= panel.bottom + 1;
+    }, key);
+    const g = await geometry(page, key);
+    expect(g.top).toBeGreaterThanOrEqual(g.rowBottom - 1);
+    expect(g.bottom).toBeLessThanOrEqual(g.panelBottom + 1);
+  };
+  const activeSection = (page: Page) => page.evaluate(() => document.activeElement?.closest("[data-summary-section]")?.getAttribute("data-summary-section") ?? null);
+  /** Scrolls the panel to its start (opening a section scrolls its heading into view) and checks the section starts below the visible part. */
+  const belowTheFold = async (page: Page, key: string) => {
+    await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
+    const g = await geometry(page, key);
+    expect(g.top).toBeGreaterThan(g.panelBottom);
+  };
+  /** Presses Tab from the selected tab until the link with this label has focus. */
+  async function tabTo(page: Page, label: string) {
+    await page.locator("dialog[open] [role='tab'][aria-selected='true']").focus();
+    const count = await row(page).locator("a").count();
+    for (let step = 0; step < count; step += 1) {
+      await page.keyboard.press("Tab");
+      if ((await page.evaluate(() => document.activeElement?.closest("[data-summary-links]") !== null && document.activeElement?.tagName === "A")) && (await page.evaluate(() => document.activeElement?.textContent)) === label) return;
+    }
+    throw new Error(`Tab never reached the ${label} link`);
+  }
+  const flag = (page: Page) => page.evaluate(() => { (document.documentElement as HTMLElement & { flag?: boolean }).flag = true; });
+  const flagKept = (page: Page) => page.evaluate(() => (document.documentElement as HTMLElement & { flag?: boolean }).flag);
+
+  test("AC-1.2, AC-5.1, AC-5.2: the row tops the Summary and shows on no other tab", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      expect(await row(page).isVisible()).toBe(true);
+      const first = await row(page).evaluate((nav) => ({ nav: nav.getBoundingClientRect().top, status: document.querySelector("dialog[open] .details-status")!.getBoundingClientRect().top, tabs: document.querySelector("dialog[open] .details-tabs")!.getBoundingClientRect().bottom }));
+      expect(first.nav).toBeLessThan(first.status);
+      expect(first.nav).toBeGreaterThanOrEqual(first.tabs - 1);
+      for (const tab of ["Conversation", "Journey", "Technical logs"]) {
+        await page.locator("dialog[open] [role='tab']", { hasText: tab }).click();
+        await row(page).waitFor({ state: "hidden" });
+        expect(await page.locator("dialog[open] [data-summary-links]:visible").count()).toBe(0);
+      }
+      await page.locator("dialog[open] [role='tab']", { hasText: "Summary" }).click();
+      await row(page).waitFor({ state: "visible" });
+      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await page.locator("dialog[open] .details-header h2").waitFor();
+      expect(await row(page).count()).toBe(1);
+      expect(await row(page).isVisible()).toBe(false);
+      expect(await row(page).evaluate((nav) => nav.closest("[data-detail-panel]")?.getAttribute("data-detail-panel"))).toBe("summary");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-9: an ordinary scroll keeps the row at the top of the panel, clear of the tabs, and the Conversation tab hides it", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await expandAll(page);
+      const rect = () => row(page).evaluate((nav) => {
+        const box = nav.getBoundingClientRect();
+        const panel = nav.closest("[data-detail-panel]")!.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, panelTop: panel.top, panelBottom: panel.bottom, tabsBottom: document.querySelector("dialog[open] .details-tabs")!.getBoundingClientRect().bottom };
+      });
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
+      const before = await rect();
+      expect(before.top).toBeGreaterThanOrEqual(before.tabsBottom - 1);
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = 800; });
+      await page.waitForFunction(() => (document.querySelector("dialog[open] [data-detail-panel='summary']") as HTMLElement).scrollTop > 0);
+      const after = await rect();
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+      expect(after.bottom).toBeGreaterThan(after.top);
+      expect(after.top).toBeGreaterThanOrEqual(after.panelTop - 1);
+      expect(after.bottom).toBeLessThanOrEqual(after.panelBottom);
+      expect(after.top).toBeGreaterThanOrEqual(after.tabsBottom - 1);
+      const hit = await row(page).evaluate((nav) => { const a = nav.querySelector("a")!.getBoundingClientRect(); return document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2)?.closest("a")?.textContent; });
+      expect(hit).toBe(await row(page).locator("a").first().innerText());
+      await page.locator("dialog[open] [role='tab']", { hasText: "Conversation" }).click();
+      await row(page).waitFor({ state: "hidden" });
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-6, AC-12.4: a click lands an expanded section clear of the sticky row without leaving the route", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await expandAll(page);
+      await flag(page);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").click();
+      await expectClear(page, "source-labels");
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+      expect(new URL(page.url()).pathname).toBe("/issues/sample/20");
+      expect(await flagKept(page)).toBe(true);
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Summary");
+      // From the bottom of the panel, the first section's heading must not end up under the row.
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
+      await page.waitForFunction(() => { const panel = document.querySelector("dialog[open] [data-detail-panel='summary']") as HTMLElement; return panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1; });
+      await link(page, "Item facts").click();
+      await expectClear(page, "item-facts");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-7, AC-8: a collapsed destination below the fold opens before the scroll, others keep their state, an open one stays open", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      // Acceptance criteria is long, so Source labels sits far below the fold; it starts and stays collapsed.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "source-labels", true);
+      await setOpen(page, "source-labels", false);
+      await belowTheFold(page, "source-labels");
+      const todosBefore = await isOpenNow(page, "todos");
+      // Record, at every real scroll write, whether the destination was open; the native setter still runs.
+      await panelOf(page).evaluate((panel) => {
+        const target = document.querySelector("dialog[open] [data-summary-section='source-labels']") as HTMLDetailsElement;
+        const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+        const writes: boolean[] = [];
+        (window as Window & { writes?: boolean[] }).writes = writes;
+        Object.defineProperty(panel, "scrollTop", { configurable: true, get() { return native.get!.call(this); }, set(value: number) { writes.push(target.open); native.set!.call(this, value); } });
+      });
+      await link(page, "Source labels").click();
+      await expectClear(page, "source-labels");
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await sectionOf(page, "source-labels").locator(".summary-body").isVisible()).toBe(true);
+      const writes = await page.evaluate(() => (window as Window & { writes?: boolean[] }).writes ?? []);
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.every(Boolean)).toBe(true);
+      expect(await isOpenNow(page, "todos")).toBe(todosBefore);
+      // An open section stays open after each activation.
+      await setOpen(page, "todos", true);
+      for (let press = 0; press < 2; press += 1) {
+        await link(page, "Todos").click();
+        expect(await isOpenNow(page, "todos")).toBe(true);
+        await expectClear(page, "todos");
+      }
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-10, AC-11, AC-12: Tab visits every link in order; Enter on an expanded section far below jumps and focuses its heading", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      const labels = await row(page).locator("a").allInnerTexts();
+      expect(labels.length).toBeGreaterThanOrEqual(3);
+      await page.locator("dialog[open] [role='tab'][aria-selected='true']").focus();
+      for (const label of labels) {
+        await page.keyboard.press("Tab");
+        const active = await page.evaluate(() => ({ text: document.activeElement?.textContent, tab: document.activeElement?.getAttribute("tabindex"), outline: getComputedStyle(document.activeElement!).outlineWidth, inRow: document.activeElement?.closest("[data-summary-links]") !== null }));
+        expect(active.inRow).toBe(true);
+        expect(active.text).toBe(label);
+        expect(active.tab).toBeNull();
+        expect(active.outline).not.toBe("0px");
+      }
+      // Expanded, below the fold, reached by Tab.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "source-labels", true);
+      await belowTheFold(page, "source-labels");
+      await tabTo(page, "Source labels");
+      await page.keyboard.press("Enter");
+      await expectClear(page, "source-labels");
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await activeSection(page)).toBe("source-labels");
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("SUMMARY");
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-11.2, AC-12.2: Enter on the link of a collapsed section opens it, focuses its heading and clears the row", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "acceptance-criteria", false);
+      await tabTo(page, "Acceptance criteria");
+      await page.keyboard.press("Enter");
+      expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
+      expect(await activeSection(page)).toBe("acceptance-criteria");
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("SUMMARY");
+      await expectClear(page, "acceptance-criteria");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-13: at 360 px every link of a full panel fits, wraps and stays a small share of the screen in both themes", async () => {
+    const app = startApp({ issue: everything() });
+    try {
+      browser = await chromium.launch();
+      const context = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      const page = await context.newPage();
+      await open(page, app);
+      expect(await row(page).locator("a").allInnerTexts()).toEqual(everyLabel);
+      for (const scheme of ["light", "dark"] as const) {
+        await page.emulateMedia({ colorScheme: scheme });
+        const fit = await page.evaluate(() => ({
+          page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          row: (() => { const nav = document.querySelector("dialog[open] [data-summary-links]")!; return { overflow: nav.scrollWidth - nav.clientWidth, height: nav.getBoundingClientRect().height }; })(),
+          links: [...document.querySelectorAll("dialog[open] [data-summary-links] a")].map((a) => { const r = a.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }),
+        }));
+        expect(fit.page).toBeLessThanOrEqual(0);
+        expect(fit.row.overflow).toBeLessThanOrEqual(0);
+        expect(fit.row.height).toBeLessThanOrEqual(296);
+        for (const [index, box] of fit.links.entries()) {
+          expect(box.left).toBeGreaterThanOrEqual(0);
+          expect(box.right, JSON.stringify(fit.links)).toBeLessThanOrEqual(360);
+          expect(box.bottom - box.top).toBeGreaterThanOrEqual(24);
+          for (const other of fit.links.slice(index + 1)) expect(box.right <= other.left + 0.5 || other.right <= box.left + 0.5 || box.bottom <= other.top + 0.5 || other.bottom <= box.top + 0.5).toBe(true);
+        }
+      }
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-14: on a phone a tap on a link lands its heading clear of the row, opening a collapsed section first", async () => {
+    const app = startApp({ issue: everything() });
+    try {
+      browser = await chromium.launch();
+      const context = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      const page = await context.newPage();
+      await open(page, app);
+      await setOpen(page, "todos", true, true);
+      await setOpen(page, "todos", false, true);
+      await link(page, "Todos").tap();
+      expect(await isOpenNow(page, "todos")).toBe(true);
+      await expectClear(page, "todos");
+      await setOpen(page, "acceptance-criteria", true, true);
+      await setOpen(page, "source-labels", true, true);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").tap();
+      await expectClear(page, "source-labels");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-15, AC-16: a live update adds and removes links, keeps the panel and what the reader opened or closed", async () => {
+    const app = startApp({ issue: long({ labels: [] }) });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await flag(page);
+      const before = await row(page).locator("a").allInnerTexts();
+      expect(before).not.toContain("Source labels");
+      // The reader opens a default-closed section and closes the default-open one, through the controls.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "item-facts", false);
+      await setOpen(page, "todos", true);
+      await setOpen(page, "todos", false);
+      app.setIssue(long({ labels: ["web"] }));
+      await link(page, "Source labels").waitFor();
+      expect(await row(page).locator("a").allInnerTexts()).toEqual([...before, "Source labels"]);
+      expect(await page.evaluate(() => { const a = document.querySelector("dialog[open] [data-summary-links] a[data-summary-link='source-labels']")!; return document.querySelector("dialog[open]")!.querySelectorAll(`[id="${a.getAttribute("href")!.slice(1)}"]`).length; })).toBe(1);
+      expect(await flagKept(page)).toBe(true);
+      // The new link jumps: its section is collapsed and below the fold until the click.
+      expect(await isOpenNow(page, "source-labels")).toBe(false);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").click();
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await activeSection(page)).toBe("source-labels");
+      await expectClear(page, "source-labels");
+      app.setIssue(long({ labels: [] }));
+      await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-links] a[data-summary-link='source-labels']") === null);
+      expect(await sectionOf(page, "source-labels").count()).toBe(0);
+      const dangling = await row(page).evaluate((nav) => [...nav.querySelectorAll("a")].filter((a) => !document.getElementById(a.getAttribute("href")!.slice(1))).length);
+      expect(dangling).toBe(0);
+      expect(await flagKept(page)).toBe(true);
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Summary");
+      expect(await isOpenNow(page, "todos")).toBe(false);
+      expect(await isOpenNow(page, "item-facts")).toBe(false);
+      expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
+      await link(page, "Todos").click();
+      expect(await isOpenNow(page, "todos")).toBe(true);
+      await expectClear(page, "todos");
     } finally {
       app.stop();
     }

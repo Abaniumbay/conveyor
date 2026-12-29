@@ -2767,3 +2767,104 @@ describe("the Needs attention filter markup", () => {
     expect(html).not.toContain("No criteria need attention");
   });
 });
+
+describe("jump links in the item panel's Summary", () => {
+  const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
+  const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
+  const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
+  /** The name in the heading of the top-level disclosure that carries this id on its own opening tag, else null. */
+  const titleOfId = (html: string, id: string, key: string) => {
+    const section = sectionOf(html, key);
+    if (!(section.split(">")[0] ?? "").includes(` id="${id}"`)) return null;
+    const title = section.match(/<span class="summary-title">([\s\S]*?)<\/span>/);
+    return title ? textOf(title[1]!) : null;
+  };
+  const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
+  const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
+  const minimal = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
+    ...parent, labels: [], issueType: null, issueFields: [], todos: null, indicators: [], blocked: false, reason: null, activity: null, cost: null, duration: null,
+    parent: null, children: [], dependencies: [], manualGates: [], ...extra,
+  });
+  const indicator = (title: string): IssueCardViewModel["indicators"][number] => ({ ...ciView("passing", "2/2", "✓", "passing"), id: "ci", label: title });
+  const everything = minimal({
+    blocked: true, reason: "Stopped here", activity: "Running", labels: ["web"], issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }],
+    dependencies: parent.dependencies,
+    todos: { items: [{ id: "a", text: "First", status: "done" }, { id: "b", text: "Second", status: "pending" }], total: 3, finished: 2, skipped: 0, current: null },
+    indicators: [indicator("CI")],
+    manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
+    testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },
+  });
+  const allLabels = ["Blocking reason", "Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
+
+  test("AC-1.1: one labelled row opens the Summary panel, before the status line", () => {
+    const html = renderIssueDetails(everything);
+    expect(html.split("data-summary-links").length - 1).toBe(1);
+    const summary = html.slice(html.indexOf('data-detail-panel="summary"'), html.indexOf('data-detail-panel="conversation"'));
+    expect(summary).toContain('<nav class="summary-links" aria-label="Jump to a section"');
+    expect(summary.indexOf("data-summary-links")).toBeLessThan(summary.indexOf("details-status"));
+    expect(html.slice(html.indexOf('data-detail-panel="conversation"'))).not.toContain("data-summary-links");
+  });
+
+  test("AC-2.1, AC-4.1, AC-10.2: every section has one link to its single id, labelled with its heading", () => {
+    const html = renderIssueDetails(everything);
+    const anchors = anchorsOf(html);
+    expect(anchors.map((anchor) => anchor.label)).toEqual(allLabels);
+    expect(new Set(anchors.map((anchor) => anchor.href)).size).toBe(anchors.length);
+    for (const anchor of anchors) expect(idCount(html, anchor.href)).toBe(1);
+    expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
+    // Each link resolves to the section it is named for: its target key and its heading are both written out here.
+    const expected: Record<string, string> = {
+      "blocking-reason": "Blocking reason", "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
+      todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
+    };
+    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href, anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length)), label: anchor.label }));
+    for (const target of targets) {
+      expect(target.title).toBe(target.label);
+      expect(expected[target.key]).toBe(target.label);
+    }
+    expect(targets.map((target) => target.key).sort()).toEqual(Object.keys(expected).sort());
+    expect(linkRowOf(html)).toMatch(/^<nav class="summary-links" aria-label="[^"]+"/);
+    expect(headingOf(html, "todos")).toContain("Todos");
+  });
+
+  test("AC-2.2: two panels in one page never share an id", () => {
+    const html = `${renderIssueDetails(everything)}${renderIssueDetails({ ...everything, id: "other", number: 42 })}`;
+    const dialogs = html.split('<dialog class="issue-details').slice(1);
+    expect(dialogs.length).toBe(2);
+    const ids = [...html.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!);
+    for (const dialog of dialogs) {
+      const own = [...dialog.matchAll(/ id="([^"]+)"/g)].map((match) => match[1]!);
+      expect(own.filter((id, index) => own.indexOf(id) !== index)).toEqual([]);
+    }
+    expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
+    for (const dialog of dialogs) for (const anchor of anchorsOf(dialog)) {
+      expect(dialog).toContain(`id="${anchor.href}"`);
+      expect(ids.filter((id) => id === anchor.href).length).toBe(1);
+    }
+  });
+
+  test("AC-3.1: an item with few sections lists only those", () => {
+    expect(anchorsOf(renderIssueDetails(minimal())).map((anchor) => anchor.label)).toEqual(["Acceptance criteria"]);
+  });
+
+  test("AC-3.2: a roll-up has no Acceptance criteria link", () => {
+    const html = renderIssueDetails(minimal({ labels: ["web"], children: [one] }));
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships", "Source labels"]);
+    expect(html).not.toContain('data-summary-section="acceptance-criteria"');
+  });
+
+  test("AC-3.3: the smallest representable Summary (a one-child roll-up, which always has Relationships) shows a one-link row, never an empty one", () => {
+    const html = renderIssueDetails(minimal({ children: [one] }));
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships"]);
+  });
+
+  test("AC-4.2: a user-provided section name is escaped in its link", () => {
+    const title = "<b>x</b> & Averyveryverylongwordaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const html = renderIssueDetails(minimal({ indicators: [indicator(title)] }));
+    expect(linkRowOf(html)).not.toContain("<b>");
+    expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
+    expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
+    const anchor = anchorsOf(html).find((candidate) => candidate.label === title)!;
+    expect(titleOfId(html, anchor.href, "indicator-ci")).toBe(title);
+  });
+});

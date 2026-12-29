@@ -3,7 +3,15 @@
 // section first appears, and never again, so a live patch cannot re-apply it.
 
 import type { ComponentChildren } from "preact";
-import { useRef } from "preact/hooks";
+import { createContext } from "preact";
+import { useContext, useRef } from "preact/hooks";
+
+/** The open item panel's id: sections take their in-page id from it, so two panels never share one. */
+export const SectionScope = createContext("");
+
+export function sectionDomId(scope: string, name: string): string {
+  return `${scope}-section-${name}`;
+}
 
 export function SummarySection({ name, title, meta, open = false, class: className, label, children }: {
   name: string;
@@ -17,8 +25,9 @@ export function SummarySection({ name, title, meta, open = false, class: classNa
   children: ComponentChildren;
 }) {
   const initial = useRef(open);
+  const scope = useContext(SectionScope);
   return (
-    <details class={`summary-section${className ? ` ${className}` : ""}`} data-summary-section={name} aria-label={label} open={initial.current}>
+    <details id={scope ? sectionDomId(scope, name) : undefined} class={`summary-section${className ? ` ${className}` : ""}`} data-summary-section={name} aria-label={label} open={initial.current}>
       <summary class="summary-heading">
         <span class="summary-title">{title}</span>
         {meta !== undefined && meta !== null && meta !== "" && <span class="summary-meta">{meta}</span>}

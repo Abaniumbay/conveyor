@@ -333,6 +333,31 @@ function syncStickyHeight(root: ParentNode): void {
   }
 }
 
+/** Applies a theme button's choice, remembers it and closes the theme control. */
+function chooseTheme(root: ParentNode, theme: HTMLElement): void {
+  const choice = theme.getAttribute("data-theme-choice");
+  if (choice !== "system" && choice !== "light" && choice !== "dark") return;
+  if (choice === "system") delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = choice;
+  try { localStorage.setItem("conveyor-theme", choice); } catch { /* Kept for the page. */ }
+  syncThemeControls(root);
+  const control = theme.closest("[data-theme-control]");
+  if (control instanceof HTMLDetailsElement) control.open = false;
+}
+
+/** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
+function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
+  const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
+  if (!(section instanceof HTMLDetailsElement)) return;
+  section.open = true;
+  const heading = section.querySelector("summary");
+  const panel = section.closest("[data-detail-panel]");
+  const row = link.closest("[data-summary-links]");
+  if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
+  heading.focus({ preventScroll: true });
+  panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
+}
+
 /** The connection and server status in the header, from the live state. */
 export function showConnection(root: ParentNode, state: LiveState): void {
   const status = root.querySelector("[data-server-status]");
@@ -976,14 +1001,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
     if (theme) {
-      const choice = theme.getAttribute("data-theme-choice");
-      if (choice !== "system" && choice !== "light" && choice !== "dark") return;
-      if (choice === "system") delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = choice;
-      try { localStorage.setItem("conveyor-theme", choice); } catch { /* Kept for the page. */ }
-      syncThemeControls(root);
-      const control = theme.closest("[data-theme-control]");
-      if (control instanceof HTMLDetailsElement) control.open = false;
+      chooseTheme(root, theme);
       return;
     }
     const fullResult = target.closest("[data-full-result-open]")?.getAttribute("data-full-result-open");
@@ -994,6 +1012,12 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const dialog = target.closest("dialog");
     if (dialog instanceof HTMLDialogElement) {
+      const jump = target.closest("[data-summary-link]");
+      if (jump instanceof HTMLAnchorElement) {
+        event.preventDefault();
+        jumpToSection(dialog, jump);
+        return;
+      }
       const tab = target.closest("[data-detail-tab]");
       if (tab) {
         view.tab = detailTab(tab.getAttribute("data-detail-tab"));
