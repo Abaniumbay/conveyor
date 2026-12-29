@@ -75,16 +75,14 @@ const reportTotals = {
 function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
-  const drains: string[] = [];
-  const reclassified: unknown[][] = [], dismissed: unknown[][] = [];
+  const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
   const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
     id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
     ...(findingState === "open" ? { priority: "P1" } : {}),
     ...(findingState === "advisory" ? { priority: "P3", advisory: true as const } : {}),
     ...(findingState === "dismissed" ? { dismissal: { actor: "human:amir", reason: "Known risk" } } : {}),
   }));
-  const passwordHash = hashPassword(password, { salt: "0123456789abcdef" });
-  const account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
+  const passwordHash = hashPassword(password, { salt: "0123456789abcdef" }), account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
   const workers = (): Pick<DashboardViewModel, "workers"> => ({ workers: [{
     id: state.workerId, name: "a-worker-with-a-rather-long-name", presence: "connected", since: "2026-10-20T10:00:00Z", architecture: "arm64", slots: 2, drained: state.workerDrained,
     leases: state.workerJobRuns ? 1 : 0,
