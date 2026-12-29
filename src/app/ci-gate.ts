@@ -157,7 +157,7 @@ const LOG_UNAVAILABLE_PREFIX = "(log unavailable:";
 
 function ciFailureDiagnostics(log: string | null): string[] {
   if (!log || log.trimStart().startsWith(LOG_UNAVAILABLE_PREFIX)) return [];
-  const lines = log.split("\n").map(normalizeCiDiagnostic).filter(Boolean);
+  const lines = withoutEchoedScripts(log.split("\n").map(normalizeCiDiagnostic).filter(Boolean));
   const tests = lines
     .map((line) => {
       const match = line.match(TEST_FAILURE_LINE);
@@ -167,6 +167,18 @@ function ciFailureDiagnostics(log: string | null): string[] {
   const errors = lines.filter((line) => ERROR_LINE.test(line) && !TEST_FAILURE_LINE.test(line));
   if (tests.length > 0) return [...new Set(tests)].slice(0, 15);
   return [...new Set(errors)].slice(0, 3);
+}
+
+/** Drops each `##[group]Run …` block through its `##[endgroup]`: GitHub echoes the step's script there, it is not output. */
+function withoutEchoedScripts(lines: string[]): string[] {
+  const kept: string[] = [];
+  let echoing = false;
+  for (const line of lines) {
+    if (echoing) echoing = line !== "##[endgroup]";
+    else if (line.startsWith("##[group]Run ")) echoing = true;
+    else kept.push(line);
+  }
+  return kept;
 }
 
 function normalizeCiCheckName(value: string): string {

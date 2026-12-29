@@ -471,6 +471,27 @@ describe("ci.passed", () => {
     expect((repeated.details as { evidence: string[] }).evidence).toHaveLength(2);
   });
 
+  test("does not stop as a repeat when only the printed error differs behind an identical echoed script", async () => {
+    const w = await world();
+    const logFor = (printed: string) => ["##[group]Run echo \"ERROR: round $ID\"", "echo \"ERROR: round $ID\"", "##[endgroup]", printed].join("\n");
+    const context = (headSha: string, printed: string) => gateCtx(ci({ headSha, runs: [crun("Tests", "failed", { log: logFor(printed) })] }), {
+      run: {
+        stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3,
+        taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null,
+      },
+    });
+    const attempt = (id: string, headSha: string, printed: string) => run("ci.passed", {
+      context: context(headSha, printed), issueId: "i1", journal: w.store.executions(), deps: w.deps,
+      instance: { id: "ciPassed", stage: "implementation", idempotencyKey: id, resumed: false },
+    });
+
+    expect((await attempt("first", "head1", "ERROR: round 1")) as Fail).toMatchObject({ status: "fail" });
+    const second = await attempt("second", "head2", "ERROR: round 2") as Fail;
+    expect(second.status).toBe("fail");
+    expect(second.route).not.toEqual({ stop: "needs-intervention" });
+    expect(second.message).not.toContain("same required CI failure repeated");
+  });
+
   test("routes changed, missing, and pass-interrupted diagnostics back to implementation", async () => {
     const w = await world();
     const context = (snapshot: CiContext) => gateCtx(snapshot, {
