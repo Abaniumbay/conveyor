@@ -269,7 +269,21 @@ body.tracing .board .parent-chip:not([data-trace-role]){opacity:.25}
 .phone-row-meta{overflow:hidden;color:var(--steel);font-size:var(--text-sm);text-overflow:ellipsis;white-space:nowrap}
 .phone-row-meta strong{color:var(--ink)}
 .phone-row-side{font-size:var(--text-sm);font-weight:700;white-space:nowrap}
-.phone-list-empty{margin:.5rem 0;color:var(--steel)}}
+.phone-list-empty{margin:.5rem 0;color:var(--steel)}
+.phone-group-head{display:none}
+.phone-row--done .phone-row-icon{color:var(--steel)}
+.phone-station-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;margin:.6rem 0 0;font-size:var(--text-sm)}
+.phone-station-head[hidden]{display:none}
+.phone-station-clear{min-height:44px;padding:0 .9rem;border:2px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink);font:inherit;font-weight:700;cursor:pointer}
+[data-phone-station-open] .phone-group-head{display:block;margin:.9rem 0 .45rem;color:var(--steel);font-size:var(--text-sm);font-weight:700}
+[data-phone-station-open] .state-count[data-phone-chosen]{border-bottom-color:transparent;background:none}
+[data-phone-station-open] .needs-you:not([data-phone-station-cards]){display:none}
+[data-phone-station-open] .needs-you[data-phone-station-cards]{display:block}
+[data-phone-station-open] .needs-you-card[data-faded]{opacity:1}
+[data-phone-station-open] .needs-you-card::before,[data-phone-station-open] .needs-you-pager{display:none}
+[data-phone-station-open] .needs-you-entry[hidden]{display:grid}
+[data-phone-station-open] .needs-you-entry+.needs-you-entry{margin-top:.75rem}}
+.track-station-button:hover .track-name,.track-station-button:hover .track-count{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}
 @media(max-width:760px){.board-filters{margin:.5rem 0}.board-filters form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}.board-filter-search{grid-column:1}.board-filters[data-enhanced] .board-filter-choices{display:none}.board-filter-choices{flex-direction:column;align-items:stretch}.board-filter-choices fieldset{flex-basis:auto}.board-filters[data-enhanced] .board-filter-submit{display:none}.board-filter-clear{grid-column:2;grid-row:2;margin-left:0}.board-filter-summary{grid-column:1;grid-row:2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 /* Keep long repository names inside the phone filter drawer. */
 .repository-filter{max-width:100%}.repository-filter label{min-width:0;overflow-wrap:anywhere;white-space:normal}.board [data-filter-card][hidden]{display:none!important}@media(max-width:760px){.board-filter-choices .repository-filter{width:100%}.board-filter-choices .repository-filter label{flex:1 1 auto}}
