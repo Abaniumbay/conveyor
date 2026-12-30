@@ -186,7 +186,7 @@ describe("dashboardSnapshotSchema", () => {
 });
 
 describe("the machine and the wait for a worker in live patches", () => {
-  const run = { id: "run", issueId: "github:owner/repo#41", repository: "repo", repositoryColor: 1, issueNumber: 41, issueTitle: "Item 41", stageId: "build", kind: "producer", startedAt: "2026-12-20T00:00:00Z", agent: "Kaveh" };
+  const run = { id: "run", issueId: "github:owner/repo#41", repository: "repo", repositoryColor: 1, issueNumber: 41, issueTitle: "Item 41", stageId: "build", kind: "producer", startedAt: "2026-12-20T00:00:00Z" };
   const id = "github:owner/repo#41";
   // With workers configured a card and an entry that run nowhere carry `machine: null`.
   const build = (overrides: Partial<IssueCardViewModel>, machine: string | null = null) =>

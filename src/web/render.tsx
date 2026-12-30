@@ -8,15 +8,10 @@ import { SectionScope, SummarySection, plural, sectionDomId } from "./disclosure
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
-import { AppHeader, HarnessUsage } from "./header";
-import { BoardBar, stateParam } from "./board-bar";
-import { boardSearchText } from "./app/derive";
+import type { StopExplanationView } from "../core/stop-explanation";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
-import { ApprovalBody, ChildrenCard, FollowUpDoneForm, QuestionAnswerForm, StateCard, waitingFollowUp, type StateCardLive } from "./state-card";
-import { EmptyItemTabs } from "./item-tabs";
-import { LocalClock, RelativeTime } from "./times";
 import type {
   DashboardView,
   DashboardViewModel,
@@ -79,6 +74,10 @@ function LocalTime({ value }: { value: string }) {
   return <time dateTime={value} data-local-time>…</time>;
 }
 
+function LocalClock({ value }: { value: string }) {
+  return <time dateTime={value} data-local-clock>…</time>;
+}
+
 function Markdown({ text }: { text: string }) {
   return <div class="markdown" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(text) }} />;
 }
@@ -103,7 +102,7 @@ function hasRelationships(issue: IssueCardViewModel): boolean {
 function Relationships({ issue }: { issue: IssueCardViewModel }) {
   if (!hasRelationships(issue)) return null;
   return (
-    <SummarySection name="relationships" class="relationships" title="Linked items" meta={plural((issue.parent ? 1 : 0) + issue.dependencies.length + issue.children.length, "related item")}>
+    <SummarySection name="relationships" class="relationships" title="Relationships" meta={plural((issue.parent ? 1 : 0) + issue.dependencies.length + issue.children.length, "related item")}>
       {issue.parent && <p><strong>Parent:</strong> <RelationLink relation={issue.parent} /></p>}
       {issue.dependencies.length > 0 && (
         <div>
@@ -212,19 +211,17 @@ function FamilySquares({ parent }: { parent: IssueCardViewModel }) {
   );
 }
 
-export type { DetailTab } from "./item-tabs";
+export type DetailTab = "summary" | "conversation" | "journey" | "activity";
 
+/** The browser application's live details: the selected tab and the content of the loaded tabs. */
 export interface LiveDetails {
-  /** The item's tabs with their contents, drawn into the page with the dialog's id. */
-  tabs: (id: string) => ComponentChildren;
-  /** The item's own track, drawn under its header. */
-  track?: ComponentChildren;
-  /** The agent's open question for the item and its run, which the state card shows. */
-  state?: StateCardLive;
-  /** The page is drawn for a phone: one column of rows, with the item's actions in Details. */
-  phone?: boolean;
+  tab: DetailTab;
+  conversation: ComponentChildren;
+  journey: ComponentChildren;
+  activity: ComponentChildren;
 }
 
+/** The application provides each open item's tabs; without it (a test rendering a page) they are empty and Summary is shown. */
 export const LiveDetailsContext = createContext<((issue: IssueCardViewModel) => LiveDetails) | null>(null);
 
 function itemFacts(issue: IssueCardViewModel): { label: string; value: string }[] {
@@ -246,15 +243,167 @@ function constraintGroupsOf(issue: IssueCardViewModel): { label: string; items: 
 
 function DetailsDialog({ issue, id, selected = false, canManage = false }: { issue: IssueCardViewModel; id: string; selected?: boolean; canManage?: boolean }) {
   const live = useContext(LiveDetailsContext)?.(issue) ?? null;
+  const shown: DetailTab = live?.tab ?? "summary";
+  const tabProps = (tab: DetailTab) => ({ "aria-selected": shown === tab ? "true" as const : "false" as const, tabIndex: shown === tab ? 0 : -1 });
+  const hiddenUnless = (tab: DetailTab) => shown !== tab;
+  const url = safeUrl(issue.url);
+  const stageBadge = issue.stageBadge;
+  const facts = itemFacts(issue);
+  const approvedCriteria = issue.acceptanceCriteria.filter((criterion) => criterion.approved).length;
+  const constraintGroups = constraintGroupsOf(issue);
+  const constraintCount = constraintGroups.reduce((sum, group) => sum + group.items.length, 0);
+  const rollup = issue.children.length > 0;
+  const shownCriteria = rollup ? [] : issue.acceptanceCriteria;
+  const shownIds = new Set(shownCriteria.map((criterion) => criterion.id));
+  const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
+  const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
+  const summaryId = `${id}-summary`;
+  const stopped = Boolean(issue.blocked || issue.stopExplanation);
+  const hasFields = Boolean(issue.issueType) || issue.issueFields.length > 0;
+  const hasGates = Boolean(issue.manualGates && issue.manualGates.length > 0);
+  // One entry per section the panel renders below, in the same order and under the same conditions.
+  const jumpLinks: { name: string; label: string }[] = [
+    ...(stopped ? [{ name: "blocking-reason", label: "Blocking reason" }] : []),
+    ...(facts.length > 0 ? [{ name: "item-facts", label: "Item facts" }] : []),
+    ...(hasRelationships(issue) ? [{ name: "relationships", label: "Relationships" }] : []),
+    ...issue.indicators.map((indicator) => ({ name: `indicator-${indicator.id}`, label: indicator.label })),
+    ...(hasGates ? [{ name: "manual-gates", label: "Manual gate approvals" }] : []),
+    ...(issue.todos ? [{ name: "todos", label: "Todos" }] : []),
+    ...(rollup ? [] : [{ name: "acceptance-criteria", label: "Acceptance criteria" }]),
+    ...(constraintCount > 0 ? [{ name: "constraints", label: "Constraints" }] : []),
+    ...(strayCases.length > 0 ? [{ name: "test-plan", label: "Test plan" }] : []),
+    ...(hasFields ? [{ name: "issue-fields", label: "Issue type and fields" }] : []),
+    ...(issue.labels.length > 0 ? [{ name: "source-labels", label: "Source labels" }] : []),
+  ];
+  const conversationId = `${id}-conversation`;
+  const journeyId = `${id}-journey`;
+  const activityId = `${id}-activity`;
   return (
-    <dialog class="issue-details item-page" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
-      <ItemHeader issue={issue} id={id} canManage={canManage && !live?.phone} />
-      {issue.approvalWarnings && issue.approvalWarnings.length > 0 && <ul class="issue-label-warnings" aria-label="Label warnings" data-approval-warnings>{issue.approvalWarnings.map((warning) => <li key={warning} class="issue-label-warning" role="alert">Warning: {warning}</li>)}</ul>}
-      {live?.track}<StateCard issue={issue} id={id} canManage={canManage} {...(live?.state ? { live: live.state } : {})} /><ChildrenCard issue={issue} id={id} />
-      <div class="item-body">
-        <ItemTabs id={id} live={live} />
-        <ItemFacts issue={issue} id={id} canManage={canManage} phone={live?.phone === true} />
-      </div>
+    <dialog class="issue-details issue-inspector" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
+      <header class="details-header">
+        <div>
+          <p class={`details-kicker repo-color-${issue.repositoryColor}`}>
+            <RepositoryBadge repository={issue.repository} />
+            <span class="issue-number">#{issue.number}</span>
+            {stageBadge && <span class="repository-badge details-stage-badge" data-details-stage-badge>
+              {stageBadge.icon && <span aria-hidden="true"><span class="details-stage-icon">{stageBadge.icon}</span>{" "}</span>}
+              <span class="sr-only">Stage: </span>{stageBadge.name}
+            </span>}
+            {url && <a class="details-source-link" href={url} target="_blank" rel="noopener noreferrer">Open issue source ↗</a>}
+          </p>
+          <h2 id={`${id}-title`}>{issue.title}</h2>
+        </div>
+        <div class="details-header-actions">
+          <form method="dialog"><button class="dialog-close" aria-label="Close issue details">×</button></form>
+        </div>
+      </header>
+      <nav class="details-tabs" aria-label="Issue detail sections" role="tablist">
+        <button type="button" role="tab" id={`${summaryId}-tab`} aria-controls={summaryId} {...tabProps("summary")} data-detail-tab="summary">Summary</button>
+        <button type="button" role="tab" id={`${conversationId}-tab`} aria-controls={conversationId} {...tabProps("conversation")} data-detail-tab="conversation">Conversation</button>
+        <button type="button" role="tab" id={`${journeyId}-tab`} aria-controls={journeyId} {...tabProps("journey")} data-detail-tab="journey">Journey</button>
+        <button type="button" role="tab" id={`${activityId}-tab`} aria-controls={activityId} {...tabProps("activity")} data-detail-tab="activity">Technical logs</button>
+      </nav>
+      <section id={summaryId} role="tabpanel" aria-labelledby={`${summaryId}-tab`} data-detail-panel="summary" hidden={hiddenUnless("summary")}>
+        <SectionScope.Provider value={id}><ApprovalBanner issue={issue} id={id} canManage={canManage} />
+        {jumpLinks.length > 0 && <nav class="summary-links" aria-label="Jump to a section" data-summary-links>
+          <ul>{jumpLinks.map((link) => <li key={link.name}><a href={`#${sectionDomId(id, link.name)}`} data-summary-link={link.name}>{link.label}</a></li>)}</ul>
+        </nav>}
+        <div class="details-status">
+          <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
+          <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
+          {issue.promoted && <span class="issue-promoted-mark" data-promoted>· Promoted</span>}
+          {issue.children.length > 0 && <span>· Roll-up</span>}
+          {issue.closable && <span>· Closable</span>}
+          {issue.noSplit && <span>· No split</span>}
+        </div>
+        {issue.approvalWarnings && issue.approvalWarnings.length > 0 && <ul class="issue-label-warnings" aria-label="Label warnings" data-approval-warnings>{issue.approvalWarnings.map((warning) => <li key={warning} class="issue-label-warning" role="alert">Warning: {warning}</li>)}</ul>}
+        {canManage && issue.retryable && <form class="retry-form" data-retry-form data-retry-url={`/api/issues/${encodeURIComponent(issue.id)}/retry`}>
+          {issue.retryTargetStage && <p>Retry will return this item to {issue.retryTargetStage}.</p>}
+          <label for={`${id}-retry-note`}>Optional note for the next attempt</label>
+          <textarea id={`${id}-retry-note`} name="note" rows={2} maxLength={4000} placeholder="Add feedback for the next attempt…" />
+          <button type="submit" class="action-button action-button--secondary" data-retry-submit>Retry</button>
+          <span role="status" aria-live="polite" data-retry-status />
+        </form>}
+        {canManage && issue.pausable && <form class="retry-form" data-pause-form data-pause-url={`/api/issues/${encodeURIComponent(issue.id)}/pause`}>
+          <button type="submit" class="action-button action-button--secondary" data-pause-submit>Pause</button>
+          <span role="status" aria-live="polite" data-pause-status />
+        </form>}
+        {canManage && issue.promotable && !issue.promoted && <form class="retry-form" data-promote-form data-promote-url={`/api/issues/${encodeURIComponent(issue.id)}/promote`}>
+          <button type="submit" class="action-button action-button--secondary" data-promote-submit>Promote</button>
+          <span role="status" aria-live="polite" data-promote-status />
+        </form>}
+        {canManage && issue.promoted && <form class="retry-form" data-unpromote-form data-unpromote-url={`/api/issues/${encodeURIComponent(issue.id)}/unpromote`}>
+          <button type="submit" class="action-button action-button--secondary" data-unpromote-submit>Undo promotion</button>
+          <span role="status" aria-live="polite" data-unpromote-status />
+        </form>}
+        {canManage && issue.resumable && <form class="retry-form" data-resume-form data-resume-url={`/api/issues/${encodeURIComponent(issue.id)}/resume`}>
+          <button type="submit" class="action-button action-button--secondary" data-resume-submit>Resume</button>
+          <span role="status" aria-live="polite" data-resume-status />
+        </form>}
+        {canManage && issue.resumableRollup && <form class="retry-form" data-resume-rollup-form data-resume-rollup-url={`/api/issues/${encodeURIComponent(issue.id)}/resume-waiting`}>
+          <button type="submit" class="action-button action-button--secondary" data-resume-rollup-submit>Resume waiting for children</button>
+          <span role="status" aria-live="polite" data-resume-rollup-status />
+        </form>}
+        {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
+        {stopped && <BlockingReasonSection issue={issue} id={id} canManage={canManage} />}
+        {facts.length > 0 && <ItemFactsSection facts={facts} />}
+        <Relationships issue={issue} />
+        <IndicatorDetails issue={issue} />
+        {hasGates && issue.manualGates && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
+        <TodoChecklist issue={issue} />
+        {!rollup && <CriteriaSection issue={issue} casesFor={casesFor} approvedCriteria={approvedCriteria} />}
+        {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
+        {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
+        {hasFields && (
+          <SummarySection name="issue-fields" class="source-labels issue-metadata" title="Issue type and fields" meta={plural((issue.issueType ? 1 : 0) + issue.issueFields.length, "field")}>
+            <div>
+              {issue.issueType && <span class="source-label" data-issue-type>Type: {issue.issueType}</span>}
+              {issue.issueFields.map((field) => <span class="source-label" key={field.name}>{field.name}: {field.value}</span>)}
+            </div>
+          </SummarySection>
+        )}
+        {issue.labels.length > 0 && (
+          <SummarySection name="source-labels" class="source-labels" title="Source labels" meta={plural(issue.labels.length, "label")}>
+            <div>{issue.labels.map((label) => <span class="source-label" key={label}>{label}</span>)}</div>
+          </SummarySection>
+        )}
+        </SectionScope.Provider>
+      </section>
+      <section
+        id={conversationId}
+        role="tabpanel"
+        aria-labelledby={`${conversationId}-tab`}
+        data-detail-panel="conversation"
+        hidden={hiddenUnless("conversation")}
+      >
+        {live?.conversation}
+        <form class="conversation-compose" data-conversation-form>
+          <label for={`${conversationId}-message`}>Message to the current or next agent</label>
+          <textarea id={`${conversationId}-message`} name="message" rows={3} maxLength={4000} required placeholder="Add context or steer the work…" />
+          <div class="conversation-compose-actions">
+            <span>Shared with the next run.</span>
+            <button type="submit" class="action-button action-button--secondary">Send</button>
+          </div>
+        </form>
+      </section>
+      <section
+        id={journeyId}
+        role="tabpanel"
+        aria-labelledby={`${journeyId}-tab`}
+        data-detail-panel="journey"
+        hidden={hiddenUnless("journey")}
+      >
+        {live?.journey}
+      </section>
+      <section
+        id={activityId}
+        role="tabpanel"
+        aria-labelledby={`${activityId}-tab`}
+        data-detail-panel="activity"
+        hidden={hiddenUnless("activity")}
+      >
+        {live?.activity}
+      </section>
       {(issue.blocked || issue.stopExplanation) && issue.reason && (
         <dialog class="full-result" id={`${id}-full-result`} aria-labelledby={`${id}-full-result-title`}>
           <header>
@@ -268,123 +417,8 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   );
 }
 
-/** Back, the item's repository, number and title, its state and marks, and a superuser's actions. */
-function ItemHeader({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
-  const url = safeUrl(issue.url);
-  const stageBadge = issue.stageBadge;
-  return (
-    <header class="details-header">
-      <button type="button" class="item-back" data-item-back aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" /></svg></button>
-      <div>
-        <p class={`details-kicker repo-color-${issue.repositoryColor}`}>
-          <RepositoryBadge repository={issue.repository} />
-          <span class="issue-number">#{issue.number}</span>
-          {stageBadge && <span class="repository-badge details-stage-badge" data-details-stage-badge>
-            {stageBadge.icon && <span aria-hidden="true"><span class="details-stage-icon">{stageBadge.icon}</span>{" "}</span>}
-            <span class="sr-only">Stage: </span>{stageBadge.name}
-          </span>}
-          {url && <a class="details-source-link" href={url} target="_blank" rel="noopener noreferrer">Open issue source ↗</a>}
-        </p>
-        <h2 id={`${id}-title`}>{issue.title}</h2>
-        <p class="details-status">
-          <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
-          <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong>
-          {issue.promoted && <span class="issue-promoted-mark" data-promoted>· Promoted</span>}
-          {issue.repositoryPaused && <span>· Repository paused</span>}
-          {issue.children.length > 0 && <span>· Roll-up</span>}
-          {issue.closable && <span>· Closable</span>}
-          {issue.noSplit && <span>· No split</span>}
-        </p>
-      </div>
-      {canManage && <ItemActions issue={issue} />}
-    </header>
-  );
-}
-
-/** Whether the source says anything about the item beyond its title: a type, fields or labels. */
-function hasSourceDetails(issue: IssueCardViewModel): boolean {
-  return Boolean(issue.issueType) || issue.issueFields.length > 0 || issue.labels.length > 0;
-}
-
-/** A superuser's actions on the item, each only when its field allows it. */
-function ItemActions({ issue }: { issue: IssueCardViewModel }) {
-  const route = `/api/issues/${encodeURIComponent(issue.id)}`;
-  return (
-    <div class="details-header-actions">
-      {issue.pausable && <form class="retry-form" data-pause-form data-pause-url={`${route}/pause`}>
-        <button type="submit" class="action-button action-button--secondary" data-pause-submit>Pause</button>
-        <span role="status" aria-live="polite" data-pause-status />
-      </form>}
-      {issue.promotable && !issue.promoted && <form class="retry-form" data-promote-form data-promote-url={`${route}/promote`}>
-        <button type="submit" class="action-button action-button--secondary" data-promote-submit>Promote</button>
-        <span role="status" aria-live="polite" data-promote-status />
-      </form>}
-      {issue.promoted && <form class="retry-form" data-unpromote-form data-unpromote-url={`${route}/unpromote`}>
-        <button type="submit" class="action-button action-button--secondary" data-unpromote-submit>Undo promotion</button>
-        <span role="status" aria-live="polite" data-unpromote-status />
-      </form>}
-      {issue.resumableRollup && <form class="retry-form" data-resume-rollup-form data-resume-rollup-url={`${route}/resume-waiting`}>
-        <button type="submit" class="action-button action-button--secondary" data-resume-rollup-submit>Resume waiting for children</button>
-        <span role="status" aria-live="polite" data-resume-rollup-status />
-      </form>}
-    </div>
-  );
-}
-
-/** The item's Story, Findings and Logs, one tab at a time; empty until the application fills them. */
-function ItemTabs({ id, live }: { id: string; live: LiveDetails | null }) {
-  return <div class="item-tabs">{live ? live.tabs(id) : <EmptyItemTabs id={id} />}</div>;
-}
-
-/** The facts beside the tabs, as rows that open: criteria, todos, checks, approvals, linked items, constraints and details. */
-function ItemFacts({ issue, id, canManage, phone }: { issue: IssueCardViewModel; id: string; canManage: boolean; phone: boolean }) {
-  const rollup = issue.children.length > 0;
-  const shownIds = new Set((rollup ? [] : issue.acceptanceCriteria).map((criterion) => criterion.id));
-  const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
-  const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
-  const constraintGroups = constraintGroupsOf(issue);
-  const constraintCount = constraintGroups.reduce((sum, group) => sum + group.items.length, 0);
-  return (
-    <aside class="item-facts" aria-label="Facts" data-item-facts>
-      <SectionScope.Provider value={id}>
-        {!rollup && <CriteriaSection issue={issue} casesFor={casesFor} approvedCriteria={issue.acceptanceCriteria.filter((criterion) => criterion.approved).length} />}
-        <TodoChecklist issue={issue} />
-        <IndicatorDetails issue={issue} />
-        {issue.manualGates && issue.manualGates.length > 0 && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
-        <Relationships issue={issue} />
-        {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
-        {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
-        <DetailsSection issue={issue} id={id} canManage={canManage} actions={canManage && phone} />
-      </SectionScope.Provider>
-    </aside>
-  );
-}
-
-/** What else is known about the item: its step, usage and times, its type and fields, its source labels, and a retry. */
-function DetailsSection({ issue, id, canManage, actions }: { issue: IssueCardViewModel; id: string; canManage: boolean; actions: boolean }) {
-  const facts = itemFacts(issue);
-  const retry = canManage && issue.retryable;
-  if (facts.length === 0 && !hasSourceDetails(issue) && !retry && !actions) return null;
-  return (
-    <SummarySection name="details" class="details-facts-section" title="Details">
-      {actions && <ItemActions issue={issue} />}
-      {facts.length > 0 && <dl class="details-facts">
-        {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
-      </dl>}
-      {(issue.issueType || issue.issueFields.length > 0) && <div class="source-labels issue-metadata" data-issue-fields>
-        {issue.issueType && <span class="source-label" data-issue-type>Type: {issue.issueType}</span>}
-        {issue.issueFields.map((field) => <span class="source-label" key={field.name}>{field.name}: {field.value}</span>)}
-      </div>}
-      {issue.labels.length > 0 && <div class="source-labels" aria-label="Source labels" data-source-labels>{issue.labels.map((label) => <span class="source-label" key={label}>{label}</span>)}</div>}
-      {retry && <form class="retry-form" data-retry-form data-retry-url={`/api/issues/${encodeURIComponent(issue.id)}/retry`}>
-        {issue.retryTargetStage && <p>Retry will return this item to {issue.retryTargetStage}.</p>}
-        <label for={`${id}-retry-note`}>Optional note for the next attempt</label>
-        <textarea id={`${id}-retry-note`} name="note" rows={2} maxLength={4000} placeholder="Add feedback for the next attempt…" />
-        <button type="submit" class="action-button action-button--secondary" data-retry-submit>Retry</button>
-        <span role="status" aria-live="polite" data-retry-status />
-      </form>}
-    </SummarySection>
-  );
+function RelativeTime({ value }: { value: string }) {
+  return <time dateTime={value} data-relative-time title={value} aria-label={value} tabIndex={0}>recently</time>;
 }
 
 function WaitingLine({ issue, className }: { issue: IssueCardViewModel; className?: string }) {
@@ -419,9 +453,8 @@ function TodoProgress({ issue }: { issue: IssueCardViewModel }) {
 
 function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewModel; gates: NonNullable<IssueCardViewModel["manualGates"]>; canManage: boolean }) {
   const waiting = gates.filter((gate) => gate.waiting).length;
-  const required = gates.filter((gate) => gate.kind !== "board" || gate.required).length;
   return (
-    <SummarySection name="manual-gates" class="criteria" title="Approvals" meta={`${required === 0 ? "None" : `${required} required`}${waiting > 0 ? `, ${waiting} waiting` : ""}`} open={waiting > 0}>
+    <SummarySection name="manual-gates" class="criteria" title="Manual gate approvals" meta={`${waiting} waiting`} open={waiting > 0}>
       <ul class="criteria-list">{gates.map((gate) => (
         <li key={`${gate.stageId}:${gate.kind}:${gate.gateId ?? "board"}`}>
           <strong>{gate.kind === "board" ? gate.stageId : gate.kind === "entry" ? `${gate.stageId} · Entry approval` : gate.kind === "follow-up" ? `${gate.stageId} · Follow-ups` : `${gate.stageId} · ${gate.gateId}`}</strong>{" "}
@@ -457,6 +490,65 @@ function ApprovalBadge({ issue }: { issue: IssueCardViewModel }) {
   return issue.approval ? <> · <span class="approval-badge">Approval needed</span></> : null;
 }
 
+function ApprovalBanner({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  if (!issue.approval) return null;
+  return (
+    <section class="approval-banner" aria-labelledby={`${id}-approval-title`} data-approval-banner>
+      <h3 id={`${id}-approval-title`}>Approval needed</h3>
+      <ApprovalBody issue={issue} approval={issue.approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
+    </section>
+  );
+}
+
+/** Why a person must approve, the matched files, the change request, and the Approve button (or who may press it). */
+function ApprovalBody({ issue, approval, canManage, csrfToken }: { issue: IssueCardViewModel; approval: NonNullable<IssueCardViewModel["approval"]>; canManage: boolean; csrfToken: string }) {
+  return (
+    <Fragment>
+      <span class="approval-reason" data-approval-reason>{approval.reason}</span>
+      {approval.paths.length > 0 && <ul class="approval-paths" aria-label="Protected files changed">{approval.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>}
+      {approval.changeUrl && <span class="approval-change"><a href={approval.changeUrl} target="_blank" rel="noopener noreferrer">Open the change request ↗</a></span>}
+      {canManage
+        ? <div class="manual-gate-actions approval-actions">
+          <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+            <input type="hidden" name="csrf" value={csrfToken} />
+            <input type="hidden" name="issueId" value={issue.id} />
+            <input type="hidden" name="stageId" value={approval.stageId} />
+            {approval.gateId !== null && <input type="hidden" name="gateId" value={approval.gateId} />}
+            {approval.headSha !== undefined && <input type="hidden" name="headSha" value={approval.headSha} />}
+            <button type="submit" class="approval-approve action-button action-button--primary">Approve</button>
+          </form>
+          <p class="manual-gate-status" role="status" data-manual-gate-status />
+        </div>
+        : <span class="approval-notice">A superuser must approve this item.</span>}
+    </Fragment>
+  );
+}
+
+function BlockingReasonSection({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  return (
+    <SummarySection name="blocking-reason" class="blocked-summary" title="Blocking reason" meta={blockingHeadline(issue)} open>
+      {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
+      {issue.reason
+        ? <Fragment>
+          {!issue.stopExplanation && <p class="blocked-summary-text">{issue.stopHeadline ?? reasonSummary(issue.reason)}</p>}
+          <button type="button" class="action-button action-button--secondary" data-full-result-open={`${id}-full-result`} aria-haspopup="dialog">View full result</button>
+        </Fragment>
+        : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
+      {issue.stoppedRollup && <p>Children can keep running while this parent waits.</p>}
+    </SummarySection>
+  );
+}
+
+function ItemFactsSection({ facts }: { facts: { label: string; value: string }[] }) {
+  return (
+    <SummarySection name="item-facts" class="details-facts-section" title="Item facts" meta={facts.map((fact) => fact.label).join(", ")} open>
+      <dl class="details-facts">
+        {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
+      </dl>
+    </SummarySection>
+  );
+}
+
 /** A criterion needs attention when it lacks reviewer approval, or (unless manual) a linked test. A planned case is not a linked test. */
 function needsAttention(criterion: IssueCriterionViewModel): boolean {
   return !criterion.approved || (!criterion.manual && criterion.tests.length === 0);
@@ -469,7 +561,7 @@ function CriteriaSection({ issue, casesFor, approvedCriteria }: { issue: IssueCa
   const attention = criteria.filter(needsAttention).length;
   const shown = filtered ? criteria.filter(needsAttention) : criteria;
   return (
-    <SummarySection name="acceptance-criteria" class="criteria" title="Criteria" meta={`${approvedCriteria} of ${criteria.length} approved`} open>
+    <SummarySection name="acceptance-criteria" class="criteria" title="Acceptance criteria" meta={`${approvedCriteria} of ${criteria.length} approved`}>
       <p class="criterion-guidance">Marker key: the first check is an implementer-linked test; the second is reviewer approval.</p>
       {criteria.length > 0 && <div class="criteria-filter">
         <button type="button" class="action-button action-button--secondary criteria-filter-button" aria-pressed={filtered ? "true" : "false"} onClick={() => setFiltered(!filtered)}>Needs attention ({attention})</button>
@@ -553,12 +645,16 @@ function TestCases({ cases }: { cases: readonly { id: string; kind: string; prov
   );
 }
 
+function blockingHeadline(issue: IssueCardViewModel): string {
+  return issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : "No reason recorded");
+}
+
 function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
   const todos = issue.todos;
   if (!todos) return null;
   const marks = { done: "Done", in_progress: "In progress", pending: "Pending", skipped: "Skipped" } as const;
   return (
-    <SummarySection name="todos" class="todos" title="Todos" open={issue.working} meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""}`}>
+    <SummarySection name="todos" class="todos" title="Todos" meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""}`}>
       <ol class="todo-list">
         {todos.items.map((item) => (
           <li class={`todo todo--${item.status}`} key={item.id}>
@@ -595,6 +691,16 @@ function stateWords(issue: IssueCardViewModel): string {
  * `stageLabel`: the card's station, shown on phones where a family row lists its cards in one column.
  * `thread`: the card is outside its family's row, so it links to its parent.
  */
+function boardSearchText(issue: IssueCardViewModel, actors: readonly StageActorViewModel[] = []): string {
+  return [issue.title, issue.number, `#${issue.number}`, issue.repository, ...issue.labels,
+    issue.issueType ?? "", ...issue.issueFields.flatMap((field) => [field.name, field.value]),
+    ...(issue.searchActors ?? actors).map((actor) => actor.name)].join(" ").toLocaleLowerCase();
+}
+
+function boardFilterState(issue: IssueCardViewModel): "needs-you" | "running" | "waiting" {
+  return issue.needsAttention ? "needs-you" : issue.working ? "running" : "waiting";
+}
+
 function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, thread = false }: { issue: IssueCardViewModel; actors?: StageColumnViewModel["actors"]; canManage?: boolean; stageLabel?: string | null; thread?: boolean }) {
   const dialogId = `issue-${issue.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${issue.number}`;
   const rollup = issue.children.length > 0;
@@ -609,6 +715,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       ? issue.reason ?? issue.activity
       : null;
   const search = boardSearchText(issue, actors);
+  const filterState = boardFilterState(issue);
   return (
     <article
       class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""}${issue.promoted ? " issue--promoted" : ""} repo-color-${issue.repositoryColor}`}
@@ -620,7 +727,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       data-filter-card
       data-board-search={search}
       data-board-repository={issue.repository}
-      data-board-state={stateParam(issue.boardState)}
+      data-board-state={filterState}
     >
       <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{issue.promoted && <span class="repository-pause-badge issue-promoted-badge">Promoted</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
       {thread && <FamilyThread issue={issue} />}
@@ -769,7 +876,7 @@ function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel
   return (
     <section class={`board-row family-row repo-color-${parent.repositoryColor}`} data-family-row={parent.id} data-number={parent.number} data-state-word={stateWords(parent)} data-waits={idList(parent.dependencies)} data-parts={idList(parent.children)} aria-label={`#${parent.number} ${parent.title}`}>
       <div class="row-band">
-      <div class="family-head" data-dialog-open={dialogId} data-filter-card data-board-search={boardSearchText(parent, parentActors)} data-board-repository={parent.repository} data-board-state={stateParam(parent.boardState)} data-board-station={parentStation?.id ?? "backlog"}>
+      <div class="family-head" data-dialog-open={dialogId} data-filter-card data-board-search={boardSearchText(parent, parentActors)} data-board-repository={parent.repository} data-board-state={boardFilterState(parent)} data-board-station={parentStation?.id ?? "backlog"}>
         <FoldButton target={rowId} label={`the #${parent.number} family`} />
         <RepositoryBadge repository={parent.repository} />
         <span class="family-number">#{parent.number}</span>
@@ -791,7 +898,7 @@ function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel
               {station.kind === "done" && done.length > 0 && (
                 <ol class="issue-list">{done.map((child) => (
                   <li key={child.id}>
-                    <a class={`issue issue--compact issue--success repo-color-${parent.repositoryColor}`} href={issueHref(child.repository, child.number)} data-filter-card data-board-search={`${child.title} ${child.number} #${child.number} ${child.repository}`.toLocaleLowerCase()} data-board-repository={child.repository} data-board-state="done">
+                    <a class={`issue issue--compact issue--success repo-color-${parent.repositoryColor}`} href={issueHref(child.repository, child.number)} data-filter-card data-board-search={`${child.title} ${child.number} #${child.number} ${child.repository}`.toLocaleLowerCase()} data-board-repository={child.repository} data-board-state="waiting">
                       <span class="issue-kicker"><span class="issue-number">#{child.number}</span>{station && <span class="issue-stage">{station.name}</span>}</span>
                       <span class="issue-title">{child.title}</span>
                       <span class="issue-status"><span class="andon andon--run" aria-hidden="true" /><strong>Done</strong></span>
@@ -835,6 +942,70 @@ function BacklogCell({ issues, model, canManage, thread }: { issues: readonly Is
 
 /** Compact browser-first filters. The form remains a useful GET fallback when JavaScript is absent. */
 /** What a folded filters header says: how many filters are active and the search text. */
+function filtersSummary(filters: DashboardViewModel["boardFilters"]): string {
+  const q = filters?.q.trim() ?? "";
+  const active = (filters?.repositories.length ?? 0) + (filters?.state ? 1 : 0) + (q ? 1 : 0);
+  return `${active > 0 ? ` · ${active} active` : ""}${q ? ` · “${q}”` : ""}`;
+}
+
+function BoardFilters({ model }: { model: DashboardViewModel }) {
+  const active = [
+    ...model.backlog,
+    ...model.stages.flatMap((stage) => stage.issues),
+  ];
+  const byRepository = new Map<string, { count: number; needsYou: number }>();
+  for (const issue of active) {
+    const entry = byRepository.get(issue.repository) ?? { count: 0, needsYou: 0 };
+    entry.count++;
+    if (issue.needsAttention) entry.needsYou++;
+    byRepository.set(issue.repository, entry);
+  }
+  const selected = new Set(model.boardFilters?.repositories ?? []);
+  const q = model.boardFilters?.q ?? "";
+  const state = model.boardFilters?.state ?? null;
+  const repositories = model.repositories.filter((repository) => byRepository.has(repository.id) || repository.health === "degraded");
+  return (
+    <section class="board-filters" data-board-filters aria-labelledby="board-filters-heading">
+      <h2 id="board-filters-heading" class="board-filters-heading">
+        <button type="button" class="line-toggle" data-fold-toggle="filters" aria-expanded="true" aria-controls="board-filters-body">
+          <span>Search and filters<span data-filters-summary>{filtersSummary(model.boardFilters)}</span></span>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+        </button>
+      </h2>
+      <div class="fold-body" id="board-filters-body"><div class="fold-inner">
+      <form method="get" action="/board" data-filter-form>
+        <label class="board-filter-search">Search board
+          <input type="search" name="q" value={q} placeholder="Search items" data-filter-search />
+        </label>
+        <button type="button" class="board-filter-more action-button action-button--secondary" data-filter-more aria-expanded="false">Filters <span data-filter-count>0</span></button>
+        <div class="board-filter-choices" data-filter-choices>
+          <fieldset><legend>Repositories</legend>
+            {repositories.map((repository) => {
+              const counts = byRepository.get(repository.id) ?? { count: 0, needsYou: 0 };
+              const pressed = selected.has(repository.id);
+              return <span class="repository-filter" key={repository.id}>
+                <label>
+                  <input type="checkbox" name="repo" value={repository.id} data-filter-repository={repository.id} checked={pressed} />
+                  <i class={`repository-dot repo-color-${repository.color}`} aria-hidden="true" />{repository.id} {repository.pause && <span class="repository-pause-badge">Paused</span>}<b>{counts.count}</b>{counts.needsYou > 0 && <em>{counts.needsYou} needs you</em>}{repository.health === "degraded" && <strong aria-label="Degraded">!</strong>}
+                </label>
+              </span>;
+            })}
+            <a href="/repositories" class="repository-filter-all">Show all</a>
+          </fieldset>
+          <fieldset><legend>State</legend>
+            {[['needs-you', 'Needs you'], ['running', 'Running'], ['waiting', 'Waiting / Queued']].map(([value, label]) =>
+              <label data-filter-state={value} key={value}><input type="radio" name="state" value={value} checked={state === value} />{label}</label>)}
+          </fieldset>
+        </div>
+        <button type="submit" class="board-filter-submit action-button action-button--secondary">Apply filters</button>
+        <button type="button" class="board-filter-clear action-button action-button--secondary" data-filter-clear hidden>Clear filters</button>
+        <p class="board-filter-summary" data-filter-summary aria-live="polite">Showing {active.length} of {active.length} active board items</p>
+      </form>
+      </div></div>
+    </section>
+  );
+}
+
 /**
  * The delivery board: the stations across the top, one foldable row per open parent with its children
  * in their stations, then a row for everything else. A finished family shows only its parent, in Done.
@@ -1225,7 +1396,13 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
               <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
               {gate.notes?.map((note) => <p key={note}>{note}</p>)}
             </div>
-            {canManage ? <FollowUpDoneForm issueId={issue.id} gate={gate} csrfToken={model.csrfToken} /> : <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>}
+            {canManage ? <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+              <input type="hidden" name="csrf" value={model.csrfToken} />
+              <input type="hidden" name="issueId" value={issue.id} />
+              <input type="hidden" name="stageId" value={gate.stageId} />
+              {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
+              <button type="submit" class="manual-gate-approve action-button action-button--secondary">Done</button>
+            </form> : <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>}
           </li>
         ))}
         {model.questions.map((question) => (
@@ -1235,12 +1412,73 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
               <h3><RepositoryBadge repository={question.repository} /> · #{question.issueNumber} {question.prompt}</h3>
               <p>{question.reason}</p>
             </div>
-            {canManage && <QuestionAnswerForm question={question} csrfToken={model.csrfToken} />}
+            {canManage && question.answerError ? <p role="alert">{question.answerError}</p> : canManage && <form method="post" action={`/questions/${encodeURIComponent(question.id)}/answer`} data-answer-form>
+              <input type="hidden" name="csrf" value={model.csrfToken} />
+              <div class="question-answer-fields">
+                {question.options.length > 0 && <fieldset class="question-options">
+                  <legend>Choose an answer</legend>
+                  {question.options.map((option, optionIndex) => (
+                    <label class="option" key={option.id}>
+                      <input type="radio" name="answer" value={option.id} data-answer-choice required={!question.allowFreeText && optionIndex === 0} />
+                      <span class="option-copy"><span>{option.label}</span>{option.description !== undefined && <span class="option-description">{option.description}</span>}</span>
+                    </label>
+                  ))}
+                </fieldset>}
+                {question.allowFreeText && <label class="free-text">Or write your own answer<input name="freeText" data-answer-free-text /></label>}
+              </div>
+              <button class="answer-button action-button action-button--secondary" type="submit">Answer</button>
+              <p class="answer-status" role="status" data-answer-status />
+            </form>}
           </li>
         ))}
       </ol>}
       </div></div>
     </section>
+  );
+}
+
+const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known", reported: "Account, not checked" } as const;
+
+/** What a stopped item's owner reads and can choose: the five parts, then one form per option and a box for their own words. All text is rendered as text. */
+function StopExplanation({ issue, explanation, canManage }: { issue: IssueCardViewModel; explanation: StopExplanationView; canManage: boolean }) {
+  const route = encodeURIComponent(issue.id);
+  return (
+    <div class="stop-explanation" data-stop-explanation data-stop-source={explanation.source}>
+      <dl class="stop-explanation-parts">
+        <dt>What happened</dt><dd data-stop-part="what-happened">{explanation.whatHappened}</dd>
+        <dt>Why <span class="stop-certainty">({certaintyLabel[explanation.certainty]})</span></dt><dd data-stop-part="why">{explanation.why}</dd>
+        <dt>What it holds up</dt><dd data-stop-part="holds-up">
+          {explanation.holdsUp.waiting.length > 0 && <ul>{explanation.holdsUp.waiting.map((title) => <li key={title}>{title}</li>)}</ul>}
+          <span>{explanation.holdsUp.summary}</span>
+        </dd>
+        <dt>Who has to act</dt><dd data-stop-part="who-acts">{explanation.whoActs}</dd>
+      </dl>
+      <h4>Options</h4>
+      <ol class="stop-options">
+        {explanation.options.map((option) => (
+          <li key={option.id} class={option.recommended ? "stop-option stop-option--recommended" : "stop-option"} data-stop-option={option.id}>
+            <strong>{option.label}</strong>
+            {option.recommended && <span class="stop-recommended" data-stop-recommended> Recommended: {option.recommendedReason}</span>}
+            <p>{option.action}</p>
+            <p>Cost or risk: {option.cost}</p>
+            {canManage && <form class="retry-form" data-choose-form data-choose-url={`/api/issues/${route}/choose`}>
+              <input type="hidden" name="optionId" value={option.id} />
+              <button type="submit" class="action-button action-button--secondary">{option.label}</button>
+            </form>}
+          </li>
+        ))}
+      </ol>
+      {canManage && <Fragment>
+        <label for={`${issue.id}-stop-note`}>Optional note for the agent</label>
+        <textarea id={`${issue.id}-stop-note`} name="note" rows={2} maxLength={4000} placeholder="Add a note with your choice…" />
+        <form class="retry-form" data-stop-answer-form data-stop-answer-url={`/api/issues/${route}/answer`}>
+          <label for={`${issue.id}-stop-answer`}>Or answer in your own words</label>
+          <textarea id={`${issue.id}-stop-answer`} name="text" rows={2} maxLength={4000} />
+          <button type="submit" class="action-button action-button--secondary">Send answer</button>
+        </form>
+        <span role="status" aria-live="polite" data-stop-status />
+      </Fragment>}
+    </div>
   );
 }
 
@@ -1261,12 +1499,34 @@ function needsYouItems(model: DashboardViewModel) {
   const approvals = model.needsYou.flatMap((issue) => issue.approval && !questionIssueIds.has(issue.id) ? [{ issue, approval: issue.approval }] : []);
   const approvalIssueIds = new Set(approvals.map(({ issue }) => issue.id));
   const followUps = model.needsYou.flatMap((issue) => {
-    const gate = waitingFollowUp(issue);
+    const gate = issue.manualGates?.find((candidate) => candidate.kind === "follow-up" && candidate.waiting);
     return gate ? [{ issue, gate }] : [];
   });
   const followUpIssueIds = new Set(followUps.map(({ issue }) => issue.id));
   const stopped = model.needsYou.filter((issue) => !questionIssueIds.has(issue.id) && !followUpIssueIds.has(issue.id) && !approvalIssueIds.has(issue.id));
   return { approvals, stopped, followUps, total: model.questions.length + approvals.length + followUps.length + stopped.length };
+}
+
+function Navigation({ model }: { model: DashboardViewModel }) {
+  const tabs: Array<{ view: DashboardView; label: string; count: number | null }> = [
+    { view: "board", label: "Board", count: model.counts.board },
+    { view: "graph", label: "Graph", count: null },
+    { view: "recent", label: "Recent", count: null },
+    { view: "team", label: "Team", count: null },
+    { view: "reports", label: "Reports", count: null },
+    { view: "repositories", label: "Repositories", count: null },
+    { view: "agent", label: "Operator", count: null },
+  ];
+  if (model.counts.attention > 0 || model.view === "attention") tabs.splice(1, 0, { view: "attention", label: "Label problems", count: model.counts.attention });
+  return (
+    <nav class="tabs" aria-label="Dashboard views">
+      {tabs.map((tab) => (
+        <a href={viewHref(tab.view)} class={model.view === tab.view ? "tab tab--active" : "tab"} aria-current={model.view === tab.view ? "page" : undefined} key={tab.view}>
+          {tab.label}{tab.count !== null && <span class="tab-count">{tab.count}</span>}
+        </a>
+      ))}
+    </nav>
+  );
 }
 
 const recentTypeLabels: Record<RecentActivityType, string> = {
@@ -1628,20 +1888,17 @@ function Line({ model }: { model: DashboardViewModel }) {
   );
 }
 
-/** What System in the Setup menu shows: the server, the runners and their work, the workers and the total usage. */
-function SystemPanel({ model }: { model: DashboardViewModel }) {
+function RunnerStatus({ model }: { model: DashboardViewModel }) {
   const { runnerCount, runnerCapacity, runs } = model.activeWork;
-  return <>
-    <p data-server-metrics>Waiting for server status…</p>
-    <p class="updated"><span>Dashboard updated</span> <LocalTime value={model.updatedAt} /></p>
-    <section class="runner-status" aria-label="Active work">
-      <h2><strong>{runnerCount} of {runnerCapacity}</strong> runners</h2>
-      <ActiveWorkList runs={runs} />
-    </section>
-    <Workers model={model} />
-    <div class="setup-phone-only"><HarnessUsage model={model} /></div>
-    <p class="total-usage" title={model.totalUsage}>{model.totalUsage}</p>
-  </>;
+  return (
+    <details class="runner-status">
+      <summary><strong>{runnerCount} of {runnerCapacity}</strong> runners</summary>
+      <div class="header-popover">
+        <h2>Active work</h2>
+        <ActiveWorkList runs={runs} />
+      </div>
+    </details>
+  );
 }
 
 function ActiveWorkList({ runs }: { runs: DashboardViewModel["activeWork"]["runs"] }) {
@@ -1734,6 +1991,82 @@ function Workers({ model }: { model: DashboardViewModel }) {
   );
 }
 
+function HarnessUsage({ model }: { model: DashboardViewModel }) {
+  if (model.harnessUsage.length === 0) return null;
+  const names = { fiveHour: "5-hour", weekly: "weekly" } as const;
+  return (
+    <div class="harness-usage" aria-label="Harness usage remaining">
+      {model.harnessUsage.map((harness) => (
+        <section class="harness-quota" key={harness.id} aria-label={`${harness.name} usage`}>
+          <strong>{harness.name}</strong>
+          {Object.entries(names).map(([key, label]) => {
+            const window = harness.windows[key as keyof typeof names];
+            if (!window) return null;
+            const remaining = Math.floor(window.remaining);
+            const stale = Date.parse(window.resetsAt) <= Date.now();
+            return (
+              <span
+                class={`quota-window${!stale && remaining < 10 ? " quota-window--low" : ""}${stale ? " quota-window--stale" : ""}`}
+                data-quota-window
+                data-reset-at={window.resetsAt}
+                data-reported-at={window.reportedAt}
+                data-remaining={remaining}
+                data-window-name={label}
+                tabIndex={0}
+                aria-label={`${harness.name} ${label} usage`}
+                key={key}
+              >
+                <span class="quota-value">{stale ? "Stale" : `${remaining}% left`}</span>
+                {!stale && remaining < 10 && <span class="quota-low-label">Low capacity</span>}
+                <span class="quota-countdown" data-countdown>{stale ? "stale" : "resets in —"}</span>
+                <span class="quota-window-details"><span data-reset-detail></span><br /><span data-reported-detail></span></span>
+              </span>
+            );
+          })}
+          {Object.keys(harness.windows).length === 0 && <span class="quota-unavailable">Usage unavailable</span>}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function ThemeControl() {
+  return (
+    <details class="theme-control" data-theme-control>
+      <summary><span class="sr-only">Colour theme: </span><strong data-theme-label>System</strong></summary>
+      <div class="header-popover theme-popover">
+        <h2>Theme</h2>
+        <ThemeOptions />
+      </div>
+    </details>
+  );
+}
+
+function ThemeOptions() {
+  return <div class="theme-options">
+    {(["system", "light", "dark"] as const).map((theme) => (
+      <button type="button" data-theme-choice={theme} aria-pressed={theme === "system" ? "true" : "false"} key={theme}>
+        {theme[0]!.toUpperCase()}{theme.slice(1)}
+      </button>
+    ))}
+  </div>;
+}
+
+function MobileSystemControls({ model }: { model: DashboardViewModel }) {
+  const { runnerCount, runnerCapacity, runs } = model.activeWork;
+  return <div class="mobile-system-controls" data-theme-control>
+    <p><strong>{runnerCount} of {runnerCapacity}</strong> runners</p>
+    {runs.length > 0 && <section class="mobile-active-work"><h3>Active work</h3><ActiveWorkList runs={runs} /></section>}
+    <HarnessUsage model={model} />
+    <p class="mobile-total-usage" title={model.totalUsage}>{model.totalUsage}</p>
+    <a class="header-link" href="/settings/notifications">Notifications</a>
+    <section class="mobile-theme-options" aria-label="Theme">
+      <h3>Theme</h3>
+      <ThemeOptions />
+    </section>
+  </div>;
+}
+
 /** The view's name for the document title, which it returns to when an item's details are closed. */
 export function viewTitle(model: DashboardViewModel): string {
   if (model.view === "repository") return model.repositoryId ?? "Repository";
@@ -1796,12 +2129,41 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
     <a class="skip-link" href="#content">Skip to content</a>
     <main class="dashboard">
       <div class="dashboard-sticky">
-        <AppHeader model={model} needsYou={needsYouItems(model).total} superuser={canManage} system={<SystemPanel model={model} />} filters={<StickyFilterSummary model={model} />} />
+        <header class="dashboard-header">
+          <h1 class="wordmark"><a href="/board">Conveyor</a></h1>
+          <details class="server-status" data-server-status>
+            <summary aria-label="Connection state: Connecting"><span class="server-dot" aria-hidden="true" /><strong class="connection-state" data-connection-state>Connecting</strong><a data-session-sign-in hidden>Sign in again</a><span class="server-storage-warning" data-storage-warning hidden><span aria-hidden="true">!</span><span class="sr-only">Storage pressure warning</span></span></summary>
+          <div class="header-popover server-popover">
+            <h2>System</h2>
+            <p data-server-metrics>Waiting for server status…</p>
+            <p class="updated"><span>Dashboard updated</span> <LocalTime value={model.updatedAt} /></p>
+            <Workers model={model} />
+            <MobileSystemControls model={model} />
+          </div>
+          </details>
+          <a href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true" /><span><strong>{needsYouItems(model).total}</strong> {needsYouItems(model).total === 1 ? "needs" : "need"} you</span></a>
+          <StickyFilterSummary model={model} />
+          <span class="header-desktop-control"><RunnerStatus model={model} /></span>
+          <span class="header-desktop-control"><HarnessUsage model={model} /></span>
+          <span class="total-usage header-desktop-control" title={model.totalUsage}>{model.totalUsage}</span>
+          <span class="header-desktop-control"><ThemeControl /></span>
+          <a class={`header-link header-desktop-control${model.view === "notifications" ? " header-link--active" : ""}`} href="/settings/notifications" aria-current={model.view === "notifications" ? "page" : undefined}>Notifications</a>
+          <details class="account-menu">
+          <summary aria-label={`Account menu for ${model.account?.username ?? "user"}`}><span class="account-avatar">{model.account?.avatar ?? "🐼"}</span><span class="account-username">{model.account?.username}</span></summary>
+          <div class="header-popover account-popover">
+            <a href="/profile" class={model.view === "profile" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "profile" ? "page" : undefined}>Profile</a>
+            {canManageDashboard(model) && <a href="/accounts" class={model.view === "accounts" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "accounts" ? "page" : undefined}>Accounts</a>}
+            <a href="/about" class={model.view === "about" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "about" ? "page" : undefined}>About Conveyor</a>
+            <form class="logout-form" method="post" action="/logout"><input type="hidden" name="csrf" value={model.csrfToken} /><input type="hidden" name="pushEndpoint" value="" /><button class="logout action-button action-button--secondary" type="submit">Sign out</button></form>
+          </div>
+          </details>
+        </header>
         <DrainingNotice draining={model.draining} />
+        <Navigation model={model} />
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /><Line model={model} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><NeedsYou model={model} /><Line model={model} /><BoardFilters model={model} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog

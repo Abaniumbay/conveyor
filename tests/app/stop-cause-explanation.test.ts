@@ -294,18 +294,16 @@ describe("a stop an agent explains", () => {
     const views = dashboardViews(w.service);
     const html = renderDashboard({ ...views.dashboard("csrf"), selectedIssue: views.issueDetails("csrf", "issue")! });
     const page = html.slice(html.indexOf("data-selected-issue"));
-    const form = page.match(/<form[^>]*data-choose-form[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
-    expect(form).toContain("data-choose-url=");
-    const choices = form.split("data-stop-option=").slice(1).map((block) => block.slice(0, block.indexOf("</label>")));
-    const detail = (id: string) => form.match(new RegExp(`<p[^>]*data-stop-option-detail="${id}"[^>]*>[\\s\\S]*?</p>`))?.[0] ?? "";
     for (const [index, option] of view.options.entries()) {
-      const block = choices.find((candidate) => candidate.startsWith(`"${option.id}"`)) ?? "";
+      const block = page.split("data-stop-option=").slice(1).find((candidate) => candidate.startsWith(`"${option.id}"`)) ?? "";
       expect(block).toContain(`<strong>${option.label}</strong>`);
-      expect(block).toContain(`<input type="radio" name="optionId" value="${option.id}"`);
+      expect(block).toContain(agentOptions[index]!.description);
+      const form = block.match(/<form[^>]*data-choose-form[^>]*>[\s\S]*?<\/form>/)?.[0] ?? "";
+      expect(form).toContain("data-choose-url=");
+      expect(form).toContain(`<input type="hidden" name="optionId" value="${option.id}"`);
       expect(block.includes("data-stop-recommended")).toBe(option.recommended);
-      expect(detail(option.id)).toContain(agentOptions[index]!.description);
     }
-    expect(detail(view.options.find((option) => option.recommended)!.id)).toContain("Least risky.");
+    expect(page.split("data-stop-option=")[view.options.findIndex((option) => option.recommended) + 1]).toContain("Least risky.");
     const technical = page.indexOf("Technical reason");
     const outside = technical < 0 ? page : page.slice(0, technical);
     for (const option of agentOptions) expect(outside).toContain(option.label);

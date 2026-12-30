@@ -4,12 +4,11 @@
 import { render } from "preact";
 
 import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
-import type { StateCardLive } from "../state-card";
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, childrenPerStation, itemState, itemTabOf, runningWorkerJobs, storyFilterOf, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
-import { ItemTabsLive, ItemTrack } from "./details";
+import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
+import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
 import { LiveStore } from "./store";
 
 const root = document.getElementById("app");
@@ -27,48 +26,11 @@ const store = new LiveStore({
 function liveDetails(issue: IssueCardViewModel): LiveDetails {
   const item = store.state?.model.items[issue.id];
   return {
-    tabs: (id) => (
-      <ItemTabsLive
-        key={issue.id}
-        id={id}
-        issueId={issue.id}
-        tab={view.tab}
-        filter={view.storyFilter}
-        revisions={{
-          conversation: item?.conversation ?? null,
-          journey: [issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []],
-          activity: [issue.activity, issue.working, issue.stateChangedAt],
-        }}
-        csrfToken={store.state?.csrfToken ?? ""}
-        canReclassify={store.state?.account.role === "superuser"}
-        phone={phoneLayout.matches}
-      />
-    ),
-    track: itemTrack(issue, item),
-    state: itemStateLive(issue),
-    phone: phoneLayout.matches,
+    tab: view.tab,
+    conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} />,
+    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
+    activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} />,
   };
-}
-
-/** At phone width the item page is one column of rows; the page is drawn again when the width crosses it. */
-const phoneLayout = matchMedia("(max-width: 760px)");
-phoneLayout.addEventListener("change", () => schedule());
-
-/** The agent's open question for the item and the item's run, from the live model. */
-function itemStateLive(issue: IssueCardViewModel): StateCardLive {
-  const model = store.state?.model;
-  const question = model ? Object.values(model.questions).find((candidate) => candidate.issueId === issue.id) : undefined;
-  const run = model?.system.activeWork.runs.find((candidate) => candidate.issueId === issue.id);
-  return { ...(question ? { question } : {}), ...(run ? { run } : {}) };
-}
-
-/** The open item's track along its own pipeline; none for an item the live model does not hold. */
-function itemTrack(issue: IssueCardViewModel, item: DashboardItem | undefined) {
-  const model = store.state?.model;
-  const stages = model?.repositories[issue.repository]?.stages;
-  if (!item || !model || !stages) return null;
-  const stations = trackStations(item, stages);
-  return <ItemTrack issueId={issue.id} stations={stations} children={childrenPerStation(issue.children, stations.length)} tone={itemState(item, Object.values(model.questions))} revision={[issue.stage, issue.state, issue.stateChangedAt]} />;
 }
 
 let frame: number | null = null;
@@ -322,7 +284,6 @@ function ensureDone(): void {
 window.addEventListener("conveyor:view-data-stale", () => { viewData.stale = true; });
 // An item address can name the tab to open (`/issues/<repository>/<n>/journey`).
 view.tab = itemTabOf(location.pathname);
-view.storyFilter = storyFilterOf(location.pathname);
 store.subscribe(schedule);
 window.addEventListener("conveyor:done-limit", ensureDone);
 window.addEventListener("popstate", schedule);

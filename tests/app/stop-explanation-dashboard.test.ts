@@ -78,11 +78,9 @@ async function world(options: { root?: string; seed?: boolean } = {}) {
 }
 
 /** The part of the page about one option. */
-/** An option's choice in the state card, with the paragraph of what it does that shows while it is chosen. */
 const optionBlock = (html: string, label: string) => {
-  const choice = html.split("data-stop-option=").slice(1).map((block) => block.slice(0, block.indexOf("</label>"))).find((block) => block.includes(`<strong>${label}</strong>`)) ?? "";
-  const id = choice.match(/^"([^"]+)"/)?.[1] ?? "";
-  return choice + (html.match(new RegExp(`<p[^>]*data-stop-option-detail="${id}"[^>]*>[\\s\\S]*?</p>`))?.[0] ?? "");
+  const blocks = html.split("data-stop-option=").slice(1);
+  return blocks.find((block) => block.includes(`<strong>${label}</strong>`)) ?? "";
 };
 
 describe("a stop's explanation on the dashboard", () => {
@@ -313,10 +311,10 @@ describe("a stop's explanation on the dashboard", () => {
 });
 
 describe("stop explanation documentation", () => {
-  test("SPEC.md and docs/dashboard.md describe the explanation, its fallback and Full result", async () => {
+  test("SPEC.md and docs/dashboard.md describe the explanation, its fallback and View full result", async () => {
     for (const file of ["SPEC.md", "docs/dashboard.md"]) {
       const text = await Bun.file(path.join(import.meta.dir, "..", "..", file)).text();
-      expect(text).toContain("**Full result**");
+      expect(text).toContain("View full result");
       expect(text).toContain("explanation");
       expect(text).toContain("fallback");
       expect(text).toContain("Operator");

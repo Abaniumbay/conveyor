@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, ItemState, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -16,149 +16,6 @@ export const VIEW_DATA: Partial<Record<AppView, string>> = {
 
 /** What a view loaded for itself, merged into the view model. */
 export type ViewData = Partial<Pick<DashboardViewModel, "team" | "report" | "steering" | "accounts" | "notifications" | "build" | "workerPage">>;
-
-export type { ItemState } from "../types";
-
-/**
- * An unfinished item's state, by the first rule that matches: it needs the owner (or has an open question),
- * it is worked on, it is paused, it waits for another item, or it waits for anything else. A stopped item
- * needs the owner; Blocked means only that a dependency is not satisfied, never the card's `blocked` flag.
- */
-export function itemState(
-  item: Pick<DashboardItem, "id" | "needsYou" | "working" | "paused" | "repositoryPaused" | "dependencies">,
-  questions: Iterable<Pick<QuestionViewModel, "issueId">>,
-): ItemState {
-  if (item.needsYou || [...questions].some((question) => question.issueId === item.id)) return "needs-you";
-  if (item.working) return "working";
-  if (item.paused || item.repositoryPaused) return "waiting";
-  if (item.dependencies.some((dependency) => !dependency.satisfied)) return "blocked";
-  return "waiting";
-}
-
-/** The words the board's search finds an item by: its title, number, repository, labels, type, fields and the agents of its stage. */
-export function boardSearchText(issue: Pick<IssueCardViewModel, "title" | "number" | "repository" | "labels" | "issueType" | "issueFields" | "searchActors">, actors: readonly { name: string }[] = []): string {
-  return [issue.title, issue.number, `#${issue.number}`, issue.repository, ...issue.labels,
-    issue.issueType ?? "", ...issue.issueFields.flatMap((field) => [field.name, field.value]),
-    ...(issue.searchActors ?? actors).map((actor) => actor.name)].join(" ").toLocaleLowerCase();
-}
-
-/** Whether an item is drawn on the track: an open parent only when it needs the owner, an item with label problems likewise. */
-function onTrack(item: DashboardItem, state: ItemState): boolean {
-  if (item.placement === "done") return false;
-  if (item.placement === "attention" || item.children.length > 0) return state === "needs-you";
-  return true;
-}
-
-/**
- * How many unfinished items on the track are in each state, among those that pass the repository filter and
- * the search; the state filter itself fades items and changes no count.
- */
-export function boardStateCounts(
-  items: readonly DashboardItem[],
-  questions: readonly Pick<QuestionViewModel, "issueId">[],
-  selection: Pick<BoardSelection, "repositoryIds" | "q">,
-): Record<ItemState, number> {
-  const counts: Record<ItemState, number> = { "needs-you": 0, working: 0, blocked: 0, waiting: 0 };
-  const repositories = new Set(selection.repositoryIds);
-  const words = selection.q.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-  for (const item of items) {
-    const state = itemState(item, questions);
-    if (!onTrack(item, state) || (repositories.size > 0 && !repositories.has(item.repository))) continue;
-    const text = boardSearchText(item);
-    if (words.every((word) => text.includes(word))) counts[state] += 1;
-  }
-  return counts;
-}
-
-/** The board's filters as the address gives them, and the state counts they leave. */
-function boardFilterFields(items: readonly DashboardItem[], questions: readonly QuestionViewModel[], selection: BoardSelection): Pick<DashboardViewModel, "boardFilters" | "boardStates"> {
-  return {
-    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state },
-    boardStates: boardStateCounts(items, questions, selection),
-  };
-}
-
-type Transition = Pick<IssueJourneyTransitionViewModel, "toStage" | "fromStage" | "kind" | "status" | "createdAt" | "completedAt">;
-
-/** The item's completed transitions, oldest first. */
-function completedInOrder(transitions: readonly Transition[]): Transition[] {
-  return transitions
-    .filter((transition) => transition.status === "completed")
-    .map((transition, index) => ({ transition, index, at: Date.parse(transition.completedAt ?? transition.createdAt) }))
-    .sort((left, right) => left.at - right.at || left.index - right.index)
-    .map(({ transition }) => transition);
-}
-
-/**
- * How long the item stayed at each stage, in milliseconds, from its Journey: each completed transition into a stage
- * starts a stay that the next transition into another stage ends, and the stays are summed per stage. The stage the
- * item is at counts up to `now`. A stage it never entered has no entry.
- */
-export function stationTimes(transitions: readonly Transition[], now: number): Map<string, number> {
-  const times = new Map<string, number>();
-  let current: { stage: string; since: number } | null = null;
-  const leave = (at: number) => {
-    if (current) times.set(current.stage, (times.get(current.stage) ?? 0) + Math.max(0, at - current.since));
-  };
-  for (const transition of completedInOrder(transitions)) {
-    if (current && transition.toStage === current.stage) continue;
-    const at = Date.parse(transition.completedAt ?? transition.createdAt);
-    leave(at);
-    current = transition.toStage ? { stage: transition.toStage, since: at } : null;
-  }
-  leave(now);
-  return times;
-}
-
-/** The returns the Journey records, one entry per pair of stages with how many times the item was sent from one to the other. */
-export function returnArcs(transitions: readonly Transition[]): { from: string; to: string; count: number }[] {
-  const arcs = new Map<string, { from: string; to: string; count: number }>();
-  for (const transition of completedInOrder(transitions)) {
-    if (transition.kind !== "correction" || !transition.fromStage || !transition.toStage) continue;
-    const key = JSON.stringify([transition.fromStage, transition.toStage]);
-    const arc = arcs.get(key) ?? { from: transition.fromStage, to: transition.toStage, count: 0 };
-    arc.count += 1;
-    arcs.set(key, arc);
-  }
-  return [...arcs.values()];
-}
-
-/** A station of an item's own track: Backlog, each stage of its pipeline, then Done. */
-export interface TrackStation {
-  kind: "backlog" | "stage" | "done";
-  /** The stage's id for a stage; null for Backlog and Done. */
-  stageId: string | null;
-  name: string;
-  status: "passed" | "current" | "ahead";
-}
-
-/** The stations of the item's pipeline, marked passed, current or ahead by where the item is placed. */
-export function trackStations(item: Pick<DashboardItem, "placement" | "column">, stages: readonly { id: string; name: string }[]): TrackStation[] {
-  const stations: Omit<TrackStation, "status">[] = [
-    { kind: "backlog", stageId: null, name: "Backlog" },
-    ...stages.map((stage) => ({ kind: "stage" as const, stageId: stage.id, name: stage.name })),
-    { kind: "done", stageId: null, name: "Done" },
-  ];
-  const current = stations.findIndex((station) =>
-    item.placement === "stage" ? station.kind === "stage" && station.stageId === item.column : station.kind === item.placement);
-  return stations.map((station, index) => ({
-    ...station,
-    status: current < 0 || index > current ? "ahead" : index === current ? "current" : "passed",
-  }));
-}
-
-/**
- * How many of a parent's children stand at each station of its track. A child's station counts along the parent's own
- * line, so a child whose line has another length is left out rather than placed at the wrong station.
- */
-export function childrenPerStation(children: readonly { station?: { index: number; count: number } }[], stations: number): number[] {
-  const counts = Array.from({ length: stations }, () => 0);
-  for (const child of children) {
-    if (child.station?.count !== stations) continue;
-    counts[child.station.index] = (counts[child.station.index] ?? 0) + 1;
-  }
-  return counts;
-}
 
 /** What the address bar selects. */
 export interface BoardSelection {
@@ -199,63 +56,10 @@ export function isItemPath(pathname: string): boolean {
   return ITEM_PATH.test(pathname);
 }
 
-/** The tab an item address opens on: `/logs` is Logs, anything else the Story (`/conversation` and `/journey` filter it). */
-export function itemTabOf(pathname: string): "story" | "findings" | "activity" {
+/** The details tab an item address opens on: older links name it after the item (`/issues/<repository>/<n>/journey`). */
+export function itemTabOf(pathname: string): "summary" | "conversation" | "journey" | "activity" {
   const tab = ITEM_PATH.exec(pathname)?.[3];
-  return tab === "logs" ? "activity" : "story";
-}
-
-export type StoryFilter = "all" | "messages" | "moves";
-
-/** The Story filter an item address opens with: `/conversation` shows the messages, `/journey` the moves. */
-export function storyFilterOf(pathname: string): StoryFilter {
-  const tab = ITEM_PATH.exec(pathname)?.[3];
-  return tab === "conversation" ? "messages" : tab === "journey" ? "moves" : "all";
-}
-
-/** One row of an item's Story: a conversation message, a stage move, or a native review ignored by the trust safeguards. */
-export type StoryRow =
-  | { kind: "message"; key: string; at: string; message: IssueConversationMessageViewModel }
-  | { kind: "move"; key: string; at: string; transition: IssueJourneyTransitionViewModel }
-  | { kind: "ignored-review"; key: string; at: string; review: SkippedReviewViewModel };
-
-/** The conversation and the journey as one list, newest first, narrowed by the filter (ignored reviews count as moves). */
-export function storyRows(
-  messages: readonly IssueConversationMessageViewModel[],
-  transitions: readonly IssueJourneyTransitionViewModel[],
-  reviews: readonly SkippedReviewViewModel[],
-  filter: StoryFilter,
-): StoryRow[] {
-  const rows: StoryRow[] = [];
-  if (filter !== "moves") for (const message of messages) rows.push({ kind: "message", key: `message:${message.id}`, at: message.createdAt, message });
-  if (filter !== "messages") {
-    for (const transition of transitions) rows.push({ kind: "move", key: `move:${transition.id}`, at: transition.createdAt, transition });
-    for (const review of reviews) rows.push({ kind: "ignored-review", key: `review:${review.url}:${review.skippedAt}`, at: review.skippedAt, review });
-  }
-  return rows.map((row, index) => ({ row, index, time: Date.parse(row.at) }))
-    .sort((left, right) => (Number.isNaN(right.time) ? 0 : right.time) - (Number.isNaN(left.time) ? 0 : left.time) || right.index - left.index)
-    .map((entry) => entry.row);
-}
-
-/** The first line of a Markdown message with its marks taken out, for a closed Story row. */
-export function plainFirstLine(markdown: string): string {
-  const line = markdown.split("\n").map((candidate) => candidate.trim()).find((candidate) => candidate.length > 0 && !/^(```|~~~|---+|\*\*\*+)$/.test(candidate)) ?? "";
-  return line
-    .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "")
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/(\*\*|__|\*|_|~~|`)(?=\S)([^]*?\S)\1/g, "$2")
-    .replace(/`/g, "")
-    .trim();
-}
-
-const PRIORITY_ORDER: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
-
-/** Findings as the Findings tab lists them: open ones first, then by priority (none last), keeping the stored order otherwise. */
-export function orderedFindings(findings: readonly FindingViewModel[]): FindingViewModel[] {
-  const rank = (finding: FindingViewModel) => [finding.state === "open" ? 0 : 1, PRIORITY_ORDER[finding.priority ?? ""] ?? 4] as const;
-  return findings.map((finding, index) => ({ finding, index, rank: rank(finding) }))
-    .sort((left, right) => left.rank[0] - right.rank[0] || left.rank[1] - right.rank[1] || left.index - right.index)
-    .map((entry) => entry.finding);
+  return tab === "logs" ? "activity" : tab === "conversation" || tab === "journey" ? tab : "summary";
 }
 
 type ViewRoute = { view: AppView; repositoryId: string | null; agentId: string | null; runId: string | null; workerName: string | null };
@@ -378,9 +182,9 @@ export function selectedItem(selection: BoardSelection, items: readonly Dashboar
   return issue ? items.find((item) => item.repository === issue.repository && item.number === issue.number) ?? null : null;
 }
 
-function card(item: DashboardItem, csrfToken: string, questions: readonly Pick<QuestionViewModel, "issueId">[] = []): IssueCardViewModel {
+function card(item: DashboardItem, csrfToken: string): IssueCardViewModel {
   const { placement: _placement, column: _column, order: _order, needsYou: _needsYou, conversation: _conversation, ...rest } = item;
-  return { ...rest, csrfToken, ...(item.placement === "done" ? {} : { boardState: itemState(item, questions) }) };
+  return { ...rest, csrfToken };
 }
 
 /** The load status of the shown view, when that view loads data of its own. */
@@ -411,8 +215,7 @@ export function boardViewModel(input: {
 }): DashboardViewModel {
   const { model, account, csrfToken, selection } = input;
   const items = Object.values(model.items);
-  const questions = Object.values(model.questions);
-  const cards = (list: DashboardItem[]) => list.sort(byOrder).map((item) => card(item, csrfToken, questions));
+  const cards = (list: DashboardItem[]) => list.sort(byOrder).map((item) => card(item, csrfToken));
   const stages = Object.values(model.stages).sort((left, right) => left.order - right.order);
   const columns: StageColumnViewModel[] = stages.map((stage) => {
     const issues = cards(items.filter((item) => item.placement === "stage" && item.column === stage.id));
@@ -454,7 +257,7 @@ export function boardViewModel(input: {
     revision: "",
     view: selection.view,
     repositoryId: selection.repositoryId,
-    ...boardFilterFields(items, questions, selection),
+    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state },
     graphFilters: {
       repositories: [...selection.repositoryIds],
       stage: selection.graphStage,
@@ -483,7 +286,7 @@ export function boardViewModel(input: {
     repositories: Object.values(model.repositories),
     restrictedRepositories: Object.values(model.restrictedRepositories),
     steering: { ...model.system.steering, selected: null },
-    selectedIssue: selected ? card(selected, csrfToken, questions) : outside,
+    selectedIssue: selected ? card(selected, csrfToken) : outside,
     csrfToken,
     account,
     ...(input.viewData ?? {}),

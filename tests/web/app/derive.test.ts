@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardStateCounts, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -68,20 +68,6 @@ describe("boardViewModel", () => {
 
   test("lists the items that need their owner", () => {
     expect(board([item(1), item(2, { needsYou: true })]).needsYou.map((issue) => issue.number)).toEqual([2]);
-  });
-
-  test("gives each unfinished card its board state and a finished one none", () => {
-    const view = board([item(1, { needsYou: true }), item(2, { placement: "stage", column: "review", working: true }), item(3, { placement: "done" })]);
-    expect(view.backlog[0]?.boardState).toBe("needs-you");
-    expect(view.stages[1]?.issues[0]?.boardState).toBe("working");
-    expect(view.done.issues[0]).not.toHaveProperty("boardState");
-  });
-
-  test("counts the states for the address's repositories and search", () => {
-    const items = [item(1, { needsYou: true }), item(2, { working: true, title: "Fix sign-in" }), item(3, { repository: "other", title: "Fix the report" })];
-    expect(board(items).boardStates).toEqual({ "needs-you": 1, working: 1, blocked: 0, waiting: 1 });
-    expect(board(items, "https://conveyor.example.com/?q=fix").boardStates).toEqual({ "needs-you": 0, working: 1, blocked: 0, waiting: 1 });
-    expect(board(items, "https://conveyor.example.com/?repo=other").boardStates).toEqual({ "needs-you": 0, working: 0, blocked: 0, waiting: 1 });
   });
 
   test("carries the session's token on every card and no live-model fields", () => {
@@ -170,10 +156,10 @@ describe("views", () => {
     expect(isItemPath("/graph")).toBe(false);
   });
 
-  test("opens an item on the tab and Story filter an older address names", () => {
-    expect([itemTabOf("/issues/repo/7"), storyFilterOf("/issues/repo/7")]).toEqual(["story", "all"]);
-    expect([itemTabOf("/issues/repo/7/conversation"), storyFilterOf("/issues/repo/7/conversation")]).toEqual(["story", "messages"]);
-    expect([itemTabOf("/issues/repo/7/journey"), storyFilterOf("/issues/repo/7/journey")]).toEqual(["story", "moves"]);
+  test("opens an item on the tab an older address names", () => {
+    expect(itemTabOf("/issues/repo/7")).toBe("summary");
+    expect(itemTabOf("/issues/repo/7/conversation")).toBe("conversation");
+    expect(itemTabOf("/issues/repo/7/journey")).toBe("journey");
     expect(itemTabOf("/issues/repo/7/logs")).toBe("activity");
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/issues/repo/7/logs")).issue).toEqual({ repository: "repo", number: 7 });
   });
@@ -316,188 +302,4 @@ test("a worker's problems reach the board view and are gone when the worker has 
   const withWorkers = (...workers: (typeof worker & { problems?: (typeof problem)[] })[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return boardViewModel({ model: base, account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")) }); };
   expect(withWorkers({ ...worker, problems: [problem] }).workers![0]!.problems).toEqual([problem]);
   expect(withWorkers({ ...worker, problems: [] }).workers![0]!.problems).toEqual([]);
-});
-
-describe("the state of an unfinished item", () => {
-  const open = { id: "github:owner/other#1", repository: "other", number: 1, title: "Prerequisite", url: null, satisfied: false };
-  const question = (issueId: string) => ({ issueId });
-
-  test("an item that needs its owner is Needs you", () => {
-    expect(itemState(item(1, { needsYou: true }), [])).toBe("needs-you");
-  });
-
-  test("an item with an open question is Needs you", () => {
-    expect(itemState(item(2), [question(item(2).id)])).toBe("needs-you");
-    expect(itemState(item(2), [question(item(3).id)])).toBe("waiting");
-  });
-
-  test("an item that is stopped and also has an open dependency is Needs you", () => {
-    expect(itemState(item(4, { needsYou: true, blocked: true, dependencies: [open] }), [])).toBe("needs-you");
-  });
-
-  test("an item that is worked on is Working, even with an open dependency", () => {
-    expect(itemState(item(5, { working: true, dependencies: [open] }), [])).toBe("working");
-  });
-
-  test("a paused item, or one in a paused repository, is Waiting, even with an open dependency", () => {
-    expect(itemState(item(6, { paused: true, dependencies: [open] }), [])).toBe("waiting");
-    expect(itemState(item(7, { repositoryPaused: true, dependencies: [open] }), [])).toBe("waiting");
-  });
-
-  test("an item with an open dependency that is not stopped, worked on or paused is Blocked", () => {
-    expect(itemState(item(8, { dependencies: [{ ...open, satisfied: true }, open] }), [])).toBe("blocked");
-  });
-
-  test("the card's stopped flag alone does not make an item Blocked", () => {
-    expect(itemState(item(9, { blocked: true }), [])).toBe("waiting");
-  });
-
-  test("a queued item and a backlog item are Waiting", () => {
-    expect(itemState(item(10, { placement: "stage", column: "review" }), [])).toBe("waiting");
-    expect(itemState(item(11, { dependencies: [{ ...open, satisfied: true }] }), [])).toBe("waiting");
-  });
-});
-
-describe("the time at each station and the returns, from the Journey", () => {
-  const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
-  const move = (from: string | null, to: string | null, minute: number, kind = "advance", status = "completed") =>
-    ({ fromStage: from, toStage: to, kind, status, createdAt: at(minute), completedAt: at(minute) });
-  const minutes = (times: Map<string, number>) => Object.fromEntries([...times].map(([stage, ms]) => [stage, ms / 60_000]));
-
-  test("each stay lasts until the next move into another stage, and the stays of a stage are summed", () => {
-    const journey = [
-      move(null, "plan", 0), move("plan", "build", 10), move("build", "review", 40),
-      move("review", "build", 45, "correction"), move("build", "review", 65),
-    ];
-    expect(minutes(stationTimes(journey, Date.parse(at(70))))).toEqual({ plan: 10, build: 50, review: 10 });
-  });
-
-  test("a move into the stage the item is already at does not restart its stay", () => {
-    const journey = [move(null, "build", 0), move("build", "build", 5, "stopped"), move("build", "review", 20)];
-    expect(minutes(stationTimes(journey, Date.parse(at(30))))).toEqual({ build: 20, review: 10 });
-  });
-
-  test("a planned move counts for nothing, and without moves there are no times", () => {
-    expect(minutes(stationTimes([move(null, "build", 0), move("build", "review", 5, "advance", "planned")], Date.parse(at(9))))).toEqual({ build: 9 });
-    expect(stationTimes([], Date.parse(at(9))).size).toBe(0);
-  });
-
-  test("the moves are taken in time order whatever order they arrive in", () => {
-    const journey = [move("plan", "build", 10), move(null, "plan", 0)];
-    expect(minutes(stationTimes(journey, Date.parse(at(15))))).toEqual({ plan: 10, build: 5 });
-  });
-
-  test("each pair of stages has one return with the real number of corrections between them", () => {
-    const journey = [
-      move("review", "build", 1, "correction"), move("build", "review", 2), move("review", "build", 3, "correction"),
-      move("review", "build", 4, "correction"), move("quality", "plan", 5, "correction"), move("review", "build", 6, "correction", "planned"),
-    ];
-    expect(returnArcs(journey)).toEqual([{ from: "review", to: "build", count: 3 }, { from: "quality", to: "plan", count: 1 }]);
-  });
-});
-
-describe("the stations of an item's track", () => {
-  const stages = [{ id: "plan", name: "Planning" }, { id: "build", name: "Build" }, { id: "review", name: "Review" }];
-  const statuses = (placement: "backlog" | "stage" | "attention" | "done", column: string | null = null) =>
-    trackStations({ placement, column }, stages).map((station) => `${station.name}:${station.status}`);
-
-  test("Backlog, the pipeline's stages in order, then Done", () => {
-    expect(trackStations({ placement: "backlog", column: null }, stages).map((station) => [station.kind, station.stageId, station.name])).toEqual([
-      ["backlog", null, "Backlog"], ["stage", "plan", "Planning"], ["stage", "build", "Build"], ["stage", "review", "Review"], ["done", null, "Done"],
-    ]);
-  });
-
-  test("an item at a stage has passed the stations before it", () => {
-    expect(statuses("stage", "build")).toEqual(["Backlog:passed", "Planning:passed", "Build:current", "Review:ahead", "Done:ahead"]);
-  });
-
-  test("an item in the Backlog is at the first station and a finished one at Done", () => {
-    expect(statuses("backlog")).toEqual(["Backlog:current", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
-    expect(statuses("done")).toEqual(["Backlog:passed", "Planning:passed", "Build:passed", "Review:passed", "Done:current"]);
-  });
-
-  test("an item outside the track (label problems, or a stage its pipeline no longer has) is at no station", () => {
-    expect(statuses("attention")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
-    expect(statuses("stage", "gone")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
-  });
-});
-
-describe("the item page's Story and Findings", () => {
-  const message = (id: number, createdAt: string, text = `Message ${id}`) => ({ id, stageId: null, actorType: "agent", actorId: "a", actorName: "Agent", actorTitle: null, message: text, createdAt });
-  const move = (id: string, createdAt: string) => ({ id, fromStage: "review", toStage: "implementation", kind: "correction", status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor", createdAt, completedAt: createdAt });
-  const review = (skippedAt: string) => ({ author: "someone", url: "https://example.com/review/1", skippedAt, active: true });
-  const messages = [message(1, "2026-12-01T10:00:00Z"), message(2, "2026-12-01T12:00:00Z")];
-  const moves = [move("m1", "2026-12-01T11:00:00Z")];
-  const reviews = [review("2026-12-01T13:00:00Z")];
-
-  test("Story joins messages, moves and ignored reviews, newest first", () => {
-    expect(storyRows(messages, moves, reviews, "all").map((row) => row.key)).toEqual(["review:https://example.com/review/1:2026-12-01T13:00:00Z", "message:2", "move:m1", "message:1"]);
-  });
-
-  test("the Messages filter keeps only messages, and Moves only moves and ignored reviews", () => {
-    expect(storyRows(messages, moves, reviews, "messages").map((row) => row.kind)).toEqual(["message", "message"]);
-    expect(storyRows(messages, moves, reviews, "moves").map((row) => row.kind)).toEqual(["ignored-review", "move"]);
-  });
-
-  test("a closed message row shows its first line without Markdown marks", () => {
-    expect(plainFirstLine("\n## **Quality** failed: see [the log](https://example.com/log)\nmore")).toBe("Quality failed: see the log");
-    expect(plainFirstLine("- `bun test` passed")).toBe("bun test passed");
-    expect(plainFirstLine("```\ncode\n```")).toBe("code");
-    expect(plainFirstLine("")).toBe("");
-  });
-
-  test("findings list open ones first, then by priority, without a priority last", () => {
-    const finding = (id: string, state: string, priority?: string) => ({ id, type: "general", state, author: "r", location: null, url: "https://example.com", summary: id, ...(priority ? { priority } : {}) });
-    const ordered = orderedFindings([finding("resolved-p1", "resolved", "P1"), finding("open-none", "open"), finding("open-p3", "open", "P3"), finding("open-p1", "open", "P1"), finding("dismissed-p2", "dismissed", "P2")]);
-    expect(ordered.map((entry) => entry.id)).toEqual(["open-p1", "open-p3", "open-none", "resolved-p1", "dismissed-p2"]);
-  });
-});
-
-describe("childrenPerStation", () => {
-  test("counts a parent's children at each station of its track", () => {
-    const at = (index: number) => ({ station: { index, count: 4 } });
-    expect(childrenPerStation([at(1), at(1), at(3)], 4)).toEqual([0, 2, 0, 1]);
-  });
-
-  test("leaves out a child without a station, and one whose line has another length", () => {
-    expect(childrenPerStation([{}, { station: { index: 1, count: 5 } }], 4)).toEqual([0, 0, 0, 0]);
-  });
-});
-
-describe("boardStateCounts", () => {
-  const all = { repositoryIds: [], q: "" };
-  const open = { id: "github:owner/repo#90", repository: "repo", number: 90, title: "Other", url: null, satisfied: false };
-
-  test("counts each state by the first rule that matches", () => {
-    const items = [item(1, { needsYou: true }), item(2, { working: true }), item(3, { dependencies: [open] }), item(4, { paused: true, dependencies: [open] }), item(5)];
-    expect(boardStateCounts(items, [], all)).toEqual({ "needs-you": 1, working: 1, blocked: 1, waiting: 2 });
-  });
-
-  test("counts an item with an open question as needing you", () => {
-    expect(boardStateCounts([item(1)], [{ issueId: item(1).id }], all)["needs-you"]).toBe(1);
-  });
-
-  test("leaves out finished items", () => {
-    expect(boardStateCounts([item(1, { placement: "done" })], [], all)).toEqual({ "needs-you": 0, working: 0, blocked: 0, waiting: 0 });
-  });
-
-  test("counts an open parent only when it needs you", () => {
-    const child = { ...open, id: "github:owner/repo#20", number: 20, title: "Part" };
-    expect(boardStateCounts([item(1, { children: [child], working: true })], [], all).working).toBe(0);
-    expect(boardStateCounts([item(1, { children: [child], needsYou: true })], [], all)["needs-you"]).toBe(1);
-  });
-
-  test("counts an item with label problems only when it needs you", () => {
-    expect(boardStateCounts([item(1, { placement: "attention" })], [], all).waiting).toBe(0);
-    expect(boardStateCounts([item(1, { placement: "attention", needsYou: true })], [], all)["needs-you"]).toBe(1);
-  });
-
-  test("counts only the chosen repositories", () => {
-    expect(boardStateCounts([item(1), item(2, { repository: "other" })], [], { repositoryIds: ["other"], q: "" }).waiting).toBe(1);
-  });
-
-  test("counts only the items whose search text holds every word", () => {
-    const items = [item(1, { title: "Fix sign-in" }), item(2, { title: "Fix the report", labels: ["urgent"] })];
-    expect(boardStateCounts(items, [], { repositoryIds: [], q: "fix URGENT" }).waiting).toBe(1);
-  });
 });

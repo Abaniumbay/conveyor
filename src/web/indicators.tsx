@@ -46,8 +46,8 @@ function IndicatorSection({ indicator }: { indicator: IndicatorViewModel }) {
   const reference = indicator.reference;
   const referenceUrl = safeHref(reference?.url ?? null);
   return (
-    <SummarySection name={`indicator-${indicator.id}`} class={`indicator indicator--${indicator.state}`} title={indicator.label} open={indicator.state === "running"}
-      meta={<span class={`indicator-state indicator-state--${indicator.state}`}>{indicator.symbol} {indicator.stateWord}{indicator.progress ? ` · ${indicator.progress}` : ""}</span>}>
+    <SummarySection name={`indicator-${indicator.id}`} class={`indicator indicator--${indicator.state}`} title={indicator.label}
+      meta={<span class={`indicator-state indicator-state--${indicator.state}`}>{indicator.symbol} {indicator.stateWord}</span>}>
       {url && <p class="indicator-link"><a href={url} target="_blank" rel="noopener noreferrer">Open {indicator.label} ↗</a></p>}
       <p class="indicator-detail">
         {indicator.detail}
@@ -74,5 +74,5 @@ function IndicatorSection({ indicator }: { indicator: IndicatorViewModel }) {
 
 export function IndicatorDetails({ issue }: { issue: IssueCardViewModel }) {
   if (issue.indicators.length === 0) return null;
-  return <Fragment>{issue.indicators.map((indicator) => <IndicatorSection indicator={indicator} key={indicator.id} />)}</Fragment>;
+  return <div class="indicators">{issue.indicators.map((indicator) => <IndicatorSection indicator={indicator} key={indicator.id} />)}</div>;
 }

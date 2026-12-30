@@ -301,31 +301,6 @@ async function openFold(page: Awaited<ReturnType<Browser["newPage"]>>, name: "ne
   await page.waitForFunction((section) => document.querySelector(`[data-fold-toggle="${section}"]`)?.getAttribute("aria-expanded") === "true", name);
 }
 
-/** Opens the board's repository menu and ticks one repository. */
-async function chooseRepository(page: Awaited<ReturnType<Browser["newPage"]>>, name: string) {
-  await page.locator("[data-repository-menu] > summary").click();
-  await page.locator(".repository-menu-entry").filter({ hasText: name }).click();
-}
-
-/** Whether the element, or the row that holds it, is faded by the state filter and out of the tab order. */
-function isFaded(page: Awaited<ReturnType<Browser["newPage"]>>, selector: string) {
-  return page.locator(selector).evaluate((element) => {
-    const holder = element.closest<HTMLElement>("[data-faded]");
-    return holder !== null && holder.inert && getComputedStyle(holder).opacity === "0.22";
-  });
-}
-
-/** The phone's repository menu and Find each take the width of the filters, one under the other. */
-async function expectStackedPhoneFilters(phone: Awaited<ReturnType<Browser["newPage"]>>) {
-  const fields = await phone.evaluate(() => {
-    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
-    return { menu: box("[data-repository-menu]"), find: box(".board-find"), width: box("[data-filter-form]").width };
-  });
-  expect(Math.abs(fields.menu.width - fields.find.width)).toBeLessThan(5);
-  expect(fields.find.width).toBeGreaterThan(fields.width - 10);
-  expect(fields.find.top).toBeGreaterThanOrEqual(fields.menu.bottom);
-}
-
 async function signIn(page: Awaited<ReturnType<Browser["newPage"]>>, port: number | undefined) {
   await page.goto(`http://127.0.0.1:${port}/login`);
   await page.locator('input[name="username"]').fill("operator");
@@ -403,7 +378,7 @@ describe("dashboard live refresh position", () => {
     return stops;
   };
 
-  test("draws a paused card with a darker-striped overlay in the theme's grey and a Paused badge in both themes at 360 px", async () => {
+  test("draws a paused card with grey darker-striped overlay and a Paused badge in both themes at 360 px", async () => {
     const paused = { ...issue("paused-1", 62, "A paused item with a deliberately long title that must stay inside the phone viewport"), paused: true, resumable: true };
     const server = startDashboard({ dashboard: () => dashboard("striped", [paused]), revision: () => "striped" });
     try {
@@ -430,12 +405,9 @@ describe("dashboard live refresh position", () => {
         expect(all[2]).toEqual(all[3]);
         const stops = [all[0]!, all[2]!];
         const [stripe, gap] = stops as [Stop, Stop];
-        // The overlay is the theme's neutral grey, --steel, never a state colour.
-        const steel = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--steel").trim());
-        const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(steel.slice(at, at + 2), 16));
         for (const stop of stops) {
           expect(stop.a).toBeGreaterThan(0);
-          for (const [channel, expected] of [[stop.r, r], [stop.g, g], [stop.b, b]] as const) expect(Math.abs(channel - expected!)).toBeLessThanOrEqual(1);
+          expect(Math.max(stop.r, stop.g, stop.b) - Math.min(stop.r, stop.g, stop.b)).toBeLessThanOrEqual(24);
         }
         // Stripes are the denser (darker) band over the grey card in both themes.
         expect(stripe.a).toBeGreaterThan(gap.a);
@@ -457,7 +429,6 @@ describe("dashboard live refresh position", () => {
     const paused = {
       ...issue("paused-refinement", 58, "Paused refinement item"),
       state: "paused" as const,
-      paused: true,
       resumable: true,
     };
     const server = startDashboard({ dashboard: () => dashboard("inspector-resume", [paused]), revision: () => "inspector-resume" });
@@ -910,9 +881,8 @@ describe("dashboard live refresh position", () => {
       await page.locator('article.issue[data-issue-id="above-0"] .card-open').click();
       await page.waitForFunction(() => document.querySelector("dialog[open]"));
       expect(await page.locator("dialog[open]").count()).toBe(1);
-      // On a phone the item's tabs are rows: the first row's heading has the focus.
-      expect(await page.locator('dialog[open] [data-summary-section="story"] > summary').evaluate((element) => document.activeElement === element)).toBe(true);
-      await page.locator('dialog[open] [data-summary-section="story"] > summary').click();
+      expect(await page.locator("dialog[open] [role=tab][aria-selected=true]").evaluate((element) => document.activeElement === element)).toBe(true);
+      await page.locator('dialog[open] [data-detail-tab="conversation"]').click();
       const draft = page.locator('dialog[open] textarea[name="message"]');
       await draft.fill("Keep this draft while the board changes");
       await armReplacement(page);
@@ -922,39 +892,58 @@ describe("dashboard live refresh position", () => {
         [issue("before-inserted", 200), ...offscreenIssues],
       );
       revision = "revision-4";
-      // The board redraws around the open dialog, which keeps its open row and the draft.
+      // The board redraws around the open dialog, which keeps its tab and the draft.
       await waitForArmedReplacement(page);
       expect(await page.locator("dialog[open]").count()).toBe(1);
-      expect(await page.locator('dialog[open] [data-summary-section="story"]').evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+      expect(await page.locator('dialog[open] [data-detail-tab="conversation"]').getAttribute("aria-selected")).toBe("true");
       expect(await draft.inputValue()).toBe("Keep this draft while the board changes");
     } finally {
       server.stop(true);
     }
   }, 30_000);
 
-  test("keeps a phone reader's Setup menu and System panel open across a live refresh", async () => {
+  test("keeps a phone reader's tab strip position across a live refresh", async () => {
     let revision = "revision-1";
-    const current = (nextRevision: string) => dashboard(nextRevision, [issue("card-1", 1, `Card ${nextRevision}`)]);
-    let currentDashboard = current(revision);
+    const withOverflowingTabs = (nextRevision: string) => {
+      const base = dashboard(nextRevision, [issue("card-1", 1, `Card ${nextRevision}`)]);
+      return {
+        ...base,
+        attention: stage("attention", "Attention", [issue("attention-1", 2)]),
+        counts: { ...base.counts, attention: 1 },
+      };
+    };
+    let currentDashboard = withOverflowingTabs(revision);
     const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
 
     try {
       browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
+      const page = await browser.newPage({
+        viewport: { width: 390, height: 844 },
+        isMobile: true,
+      });
       await signIn(page, server.port);
-      await page.locator(".setup-menu > summary").click();
-      await page.locator("[data-server-status] > summary").click();
-      await page.locator(".setup-system-panel").waitFor();
+      await page.evaluate(() => new Promise(requestAnimationFrame));
+
+      const tabPosition = await page.evaluate(() => {
+        const tabs = document.querySelector<HTMLElement>(".tabs");
+        if (!tabs) return null;
+        tabs.scrollLeft = tabs.scrollWidth;
+        return { scrollLeft: tabs.scrollLeft, maximum: tabs.scrollWidth - tabs.clientWidth };
+      });
+      expect(tabPosition?.maximum).toBeGreaterThan(0);
+      expect(tabPosition?.scrollLeft).toBeGreaterThan(0);
 
       await armReplacement(page);
       revision = "revision-2";
-      currentDashboard = current(revision);
+      currentDashboard = withOverflowingTabs(revision);
       await waitForArmedReplacement(page);
-      await page.locator(".issue-title", { hasText: "Card revision-2" }).waitFor({ state: "attached" });
+      await page.locator(".issue-title", { hasText: "Card revision-2" }).waitFor();
+      await page.evaluate(() => new Promise(requestAnimationFrame));
 
-      expect(await page.locator(".setup-menu").evaluate((menu) => (menu as HTMLDetailsElement).open)).toBe(true);
-      expect(await page.locator("[data-server-status]").evaluate((panel) => (panel as HTMLDetailsElement).open)).toBe(true);
-      expect(await page.locator(".setup-system-panel").isVisible()).toBe(true);
+      const refreshedScrollLeft = await page.evaluate(
+        () => document.querySelector<HTMLElement>(".tabs")?.scrollLeft,
+      );
+      expect(refreshedScrollLeft).toBe(tabPosition?.scrollLeft);
     } finally {
       server.stop(true);
     }
@@ -988,51 +977,6 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("returns from an item page to the same place on the board", async () => {
-    const revision = "revision-1";
-    const items = Array.from({ length: 24 }, (_, index) => issue(`item-${index}`, 100 + index, `Item ${index}`));
-    const server = startDashboard({ dashboard: () => dashboard(revision, items), revision: () => revision });
-    try {
-      browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
-      await signIn(page, server.port);
-      const card = page.locator('article.issue[data-issue-id="item-18"] .card-open');
-      await card.scrollIntoViewIfNeeded();
-      const before = await page.evaluate(() => window.scrollY);
-      expect(before).toBeGreaterThan(0);
-
-      await card.click();
-      await page.waitForURL("**/issues/sample/118");
-      await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
-      await page.getByRole("button", { name: "Back", exact: true }).click();
-      await page.waitForURL("**/board");
-      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-item-open"));
-
-      expect(await page.evaluate(() => window.scrollY)).toBe(before);
-      expect(await card.evaluate((element) => document.activeElement === element)).toBe(true);
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
-
-  test("Escape returns from an item page also when nothing has the focus", async () => {
-    const server = startDashboard({ dashboard: () => dashboard("revision-1", [issue("card-1", 3, "Card")]), revision: () => "revision-1" });
-    try {
-      browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, server.port);
-      await page.locator('article.issue[data-issue-id="card-1"] .card-open').click();
-      await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
-      // A focused button that becomes disabled, such as a switch while it is saved, leaves the focus on the body.
-      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
-      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
-      await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
-      await page.waitForFunction(() => !document.querySelector("dialog.item-page[open]"));
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
-
   test("refreshes the open stage badge and keeps item details usable at phone width in both themes", async () => {
     let revision = "stage-badge-1";
     let target: IssueCardViewModel = {
@@ -1048,13 +992,13 @@ describe("dashboard live refresh position", () => {
       await page.locator('article.issue[data-issue-id="target"] .card-open').click();
       await page.waitForURL("**/issues/sample/20");
       await page.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Build"));
-      await page.locator('[data-summary-section="story"] > summary').click();
+      await page.getByRole("tab", { name: "Conversation" }).click();
 
       target = { ...target, stageBadge: { name: "Review", icon: "🔍" } };
       revision = "stage-badge-2";
       await page.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Review"));
 
-      expect(await page.locator('[data-summary-section="story"]').evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+      expect(await page.getByRole("tab", { name: "Conversation" }).getAttribute("aria-selected")).toBe("true");
       expect(await page.evaluate(() => {
         const dialog = document.querySelector<HTMLElement>("dialog.issue-details[open]");
         return document.documentElement.scrollWidth <= window.innerWidth && (dialog === null || dialog.scrollWidth <= dialog.clientWidth);
@@ -1229,8 +1173,8 @@ describe("dashboard live refresh position", () => {
       expect(await evidence.getByLabel("Approved").count()).toBe(1);
       expect(await evidence.getByLabel("Manual").count()).toBe(1);
       expect(await evidence.locator("a.criterion-test-location").getAttribute("href")).toContain("/blob/verified-head/tests/web/refresh-position.test.ts#L579");
-      // AC-35.2: the link is reachable once the person opens the row; the section starts open.
-      expect(await evidence.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
+      // AC-35.2: the link is reachable once the person opens the section and the row.
+      await evidence.locator(":scope > summary").tap();
       await evidence.locator('[data-criterion-id="AC-1"] summary').tap();
       expect(await evidence.locator("a.criterion-test-location").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -1266,8 +1210,7 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await openTarget(page, server.port);
-      expect(await openNow(page, "acceptance-criteria")).toBe(true);
-      for (const key of ["todos", "relationships"]) await sectionIn(page, key).locator(":scope > summary").click();
+      for (const key of ["todos", "acceptance-criteria", "relationships"]) await sectionIn(page, key).locator(":scope > summary").click();
 
       const patched = base();
       patched.todos = todosOf(todo("a", "First todo"), todo("b", "Added later"));
@@ -1288,7 +1231,7 @@ describe("dashboard live refresh position", () => {
       labelled.labels = ["new-label"];
       revision = "r4";
       currentDashboard = dashboard(revision, [labelled]);
-      await page.locator("dialog.issue-details[open] [data-source-labels]", { hasText: "new-label" }).waitFor({ state: "attached" });
+      await sectionIn(page, "source-labels").waitFor();
       for (const key of ["todos", "acceptance-criteria", "relationships"]) expect(await openNow(page, key)).toBe(true);
     } finally {
       server.stop(true);
@@ -1310,21 +1253,23 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await openTarget(page, server.port);
-      expect(await openNow(page, "acceptance-criteria")).toBe(true);
-      await sectionIn(page, "acceptance-criteria").locator(":scope > summary").click();
+      expect(await openNow(page, "blocking-reason")).toBe(true);
+      expect(await openNow(page, "item-facts")).toBe(true);
+      await sectionIn(page, "blocking-reason").locator(":scope > summary").click();
+      await sectionIn(page, "item-facts").locator(":scope > summary").click();
 
       revision = "r2";
       currentDashboard = dashboard(revision, [base("Step two", "Second reason")]);
-      await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="details"] dd')?.textContent === "Step two");
-      expect(await openNow(page, "acceptance-criteria")).toBe(false);
-      // The stop card has nothing to collapse: it follows the patch.
-      expect(await page.locator("dialog.issue-details[open] [data-state-card] h3").innerText()).toBe("Second reason");
+      await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] .summary-meta')?.textContent?.includes("Current step") && document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] dd')?.textContent === "Step two");
+      expect(await openNow(page, "blocking-reason")).toBe(false);
+      expect(await openNow(page, "item-facts")).toBe(false);
+      expect(await page.locator("dialog.issue-details[open]").getByRole("button", { name: "View full result" }).isVisible()).toBe(false);
     } finally {
       server.stop(true);
     }
   }, 30_000);
 
-  test("AC-29.1: the criteria heading a reader collapsed follows approval progress and stays collapsed", async () => {
+  test("AC-29.1: the collapsed criteria heading follows approval progress and stays collapsed", async () => {
     let revision = "r1";
     const withApproved = (approved: number) => {
       const target = issue("target", 20, "Target item");
@@ -1339,8 +1284,6 @@ describe("dashboard live refresh position", () => {
       await openTarget(page, server.port);
       const heading = sectionIn(page, "acceptance-criteria").locator(":scope > summary");
       expect(await heading.innerText()).toContain("0 of 2 approved");
-      await heading.click();
-      expect(await openNow(page, "acceptance-criteria")).toBe(false);
       for (const [count, text] of [[1, "1 of 2 approved"], [2, "2 of 2 approved"]] as const) {
         revision = `r${count + 1}`;
         currentDashboard = dashboard(revision, [withApproved(count)]);
@@ -1356,7 +1299,6 @@ describe("dashboard live refresh position", () => {
     const target = issue("target", 20, "Target item");
     target.todos = todosOf(todo("a", "Tap todo"));
     target.acceptanceCriteria = [criterion("AC-1", "Tap criterion")];
-    target.activity = "Tap step";
     const server = startDashboard({ dashboard: () => dashboard("r1", [target]), revision: () => "r1" });
     try {
       browser = await chromium.launch({ headless: true });
@@ -1364,7 +1306,7 @@ describe("dashboard live refresh position", () => {
       await signIn(page, server.port);
       await page.locator('article.issue[data-issue-id="target"] .card-open').tap();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
-      for (const [key, text] of [["todos", "Tap todo"], ["details", "Tap step"]] as const) {
+      for (const [key, text] of [["todos", "Tap todo"], ["acceptance-criteria", "Tap criterion"]] as const) {
         const heading = sectionIn(page, key).locator(":scope > summary");
         expect((await heading.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
         expect(await page.getByText(text).isVisible()).toBe(false);
@@ -1512,6 +1454,13 @@ describe("dashboard live refresh position", () => {
       { ...issue("done-alpha", 247, "Find the completed alpha item"), repository: "alpha", state: "closed", tone: "success" as const },
       { ...issue("done-beta", 248, "Completed beta item"), repository: "beta", state: "closed", tone: "success" as const },
     ];
+    const repository = (id: string, color: number) => ({
+      id, address: `owner/${id}`, addressUrl: null, color, health: "healthy" as const, error: null, errorSummary: null,
+      lastReconciledAt: null, backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
+      setup: { pipeline: "default", baseBranch: "main", itemProvider: "github", itemSync: "webhook" as const, webhooks: "healthy" as const, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled" as const, systemLabels: [] },
+      trust: { visibility: "unknown" as const, checkedAt: null, warning: "Repository visibility has not yet been checked.", permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: ["native review findings", "post-enrollment issue title and body edits", "enrollment labels"] },
+      report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
+    });
     let revision = "filters-1";
     const doneQueries: string[] = [];
     const board = (selection: DashboardPageSelection) => {
@@ -1545,7 +1494,7 @@ describe("dashboard live refresh position", () => {
         return url.pathname === "/api/v1/done" && matches(url.searchParams);
       });
       const initialDoneResponse = doneSearch((parameters) => parameters.get("repo") === "alpha" && !parameters.has("q"));
-      await chooseRepository(page, "alpha");
+      await page.locator('.repository-filter label').filter({ hasText: "alpha" }).click();
       await page.waitForFunction(() => location.search === "?repo=alpha");
       await initialDoneResponse;
       doneQueries.length = 0;
@@ -1576,7 +1525,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 1 of 5 active board items");
       await page.locator('article.issue[data-issue-id="alpha-card"] .card-open').click();
       expect(new URL(page.url()).search).toBe("?q=%23245");
-      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.getByRole("button", { name: "Close" }).click();
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
       expect(await page.locator('[data-filter-search]').inputValue()).toBe("");
@@ -1589,7 +1538,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isHidden()).toBe(true);
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 0 of 5 active board items");
       expect(await page.locator('.needs-you').isVisible()).toBe(true);
-      expect(await page.locator('[data-needs-you-count]').textContent()).toBe("(1)");
+      expect(await page.locator('.needs-you-link').textContent()).toContain("1 needs you");
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
 
@@ -1599,24 +1548,21 @@ describe("dashboard live refresh position", () => {
       await repeatedDoneResponse;
       await page.locator('[data-filter-clear]').click();
 
-      const needsYou = page.locator('[data-state-filter="needs-you"]');
+      const needsYou = page.getByRole("radio", { name: "Needs you" });
       await needsYou.focus();
       await needsYou.press(" ");
       await page.waitForFunction(() => location.search === "?state=needs-you");
-      expect(await needsYou.getAttribute("aria-pressed")).toBe("true");
-      // The other states fade and leave the tab order; nothing moves.
-      const faded = (selector: string) => isFaded(page, selector);
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await faded('article.issue[data-issue-id="alpha-card"]')).toBe(false);
-      expect(await faded('article.issue[data-issue-id="beta-card"]')).toBe(true);
-      expect(await faded('[data-family-row="family-card"] .family-head')).toBe(true);
-      expect(await faded('[data-family-row="family-card"] .issue--compact')).toBe(true);
-      expect(await page.locator('[data-board-station-count="done"]').first().textContent()).toBe("2 of 2");
-      expect(await page.locator('[data-filter-summary]').textContent()).toContain("Needs you");
+      expect(await page.locator('article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await page.locator('[data-family-row="family-card"] .family-head').isHidden()).toBe(true);
+      expect(await page.locator('[data-family-row="family-card"] .issue--compact').isHidden()).toBe(true);
+      expect(await page.locator('[data-board-station-count="done"]').first().textContent()).toBe("0 of 2");
       await armReplacement(page);
       revision = "filters-2";
       await waitForArmedReplacement(page, { id: "later-card", present: true });
-      expect(await Promise.all(["alpha-card", "beta-card", "later-card"].map((id) => faded(`article.issue[data-issue-id="${id}"]`)))).toEqual([false, true, true]);
+      expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
+      expect(await page.locator('article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await page.locator('article.issue[data-issue-id="later-card"]').isHidden()).toBe(true);
 
       await page.locator('[data-filter-clear]').click();
       await page.locator('[data-filter-search]').fill("Running family");
@@ -1626,49 +1572,20 @@ describe("dashboard live refresh position", () => {
       const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(phone, server.port);
       await openFold(phone, "filters");
-      await expectStackedPhoneFilters(phone);
-      await phone.locator('[data-repository-menu] > summary').click();
-      expect(await phone.locator('.repository-menu-entry').filter({ hasText: "alpha" }).isVisible()).toBe(true);
+      const collapsed = await phone.evaluate(() => {
+        const form = document.querySelector('[data-filter-form]')!;
+        const visible = [...form.children].filter((child) => getComputedStyle(child).display !== "none");
+        return new Set(visible.map((child) => Math.round(child.getBoundingClientRect().bottom))).size;
+      });
+      expect(collapsed).toBeLessThanOrEqual(2);
+      await phone.getByRole("button", { name: "Filters (0)" }).click();
+      expect(await phone.locator('.repository-filter label').filter({ hasText: "alpha" }).isVisible()).toBe(true);
       expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     } finally {
       server.stop(true);
     }
   }, 60_000);
-
-  test("the repository menu names its choice and closes outside it and on Escape; choosing the chosen state again clears it", async () => {
-    const server = startDashboard({
-      dashboard: () => ({ ...dashboard("menu", [{ ...issue("alpha-card", 1, "Alpha"), repository: "alpha" }, { ...issue("beta-card", 2, "Beta"), repository: "beta" }]), repositories: [repository("alpha", 1), repository("beta", 2)] }),
-      revision: () => "menu",
-    });
-    try {
-      browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
-      await signIn(page, server.port);
-      const menu = page.locator("[data-repository-menu]");
-      await chooseRepository(page, "alpha");
-      await page.waitForFunction(() => location.search === "?repo=alpha");
-      // Ticking a repository keeps the menu open; its label names the choice.
-      expect(await menu.getAttribute("open")).toBe("");
-      expect(await menu.locator("summary").textContent()).toBe("alpha");
-      await page.locator(".state-counts").click({ position: { x: 1, y: 1 } });
-      expect(await menu.getAttribute("open")).toBeNull();
-      await menu.locator("summary").click();
-      await page.keyboard.press("Escape");
-      expect(await menu.getAttribute("open")).toBeNull();
-
-      const waiting = page.locator('[data-state-filter="waiting"]');
-      await waiting.click();
-      await page.waitForFunction(() => location.search === "?repo=alpha&state=waiting");
-      expect(await waiting.getAttribute("aria-pressed")).toBe("true");
-      await waiting.click();
-      await page.waitForFunction(() => location.search === "?repo=alpha");
-      expect(await waiting.getAttribute("aria-pressed")).toBe("false");
-      expect(await isFaded(page, 'article.issue[data-issue-id="alpha-card"]')).toBe(false);
-    } finally {
-      server.stop(true);
-    }
-  }, 30_000);
 
   test("filters whole backlog rows and restores their reorder controls in order", async () => {
     const alpha = { ...issue("backlog-alpha", 401, "Alpha backlog item"), repository: "alpha", needsAttention: true };
@@ -1709,22 +1626,15 @@ describe("dashboard live refresh position", () => {
       expect(await betaUp.isVisible()).toBe(true);
       expect(await backlogOrder()).toEqual(["backlog-alpha", "backlog-beta"]);
 
-      await chooseRepository(page, "alpha");
+      await page.locator('.repository-filter label').filter({ hasText: "alpha" }).click();
       await expectBetaHidden();
       await page.locator('[data-filter-clear]').click();
       expect(await backlogOrder()).toEqual(["backlog-alpha", "backlog-beta"]);
 
-      // Another state fades the row, its reorder buttons included, and takes it out of the tab order.
-      const needsYou = page.locator('[data-state-filter="needs-you"]');
+      const needsYou = page.getByRole("radio", { name: "Needs you" });
       await needsYou.focus();
       await needsYou.press(" ");
-      await page.waitForFunction(() => document.querySelector('[data-backlog-id="backlog-beta"]')?.hasAttribute("data-faded") === true);
-      expect(await betaRow.isVisible()).toBe(true);
-      expect(await page.evaluate(() => {
-        const button = document.querySelector<HTMLButtonElement>('[data-backlog-id="backlog-beta"] button');
-        button?.focus();
-        return document.activeElement === button;
-      })).toBe(false);
+      await expectBetaHidden();
       await page.locator('[data-filter-clear]').click();
       expect(await betaRow.isVisible()).toBe(true);
       expect(await betaUp.isVisible()).toBe(true);
@@ -2059,8 +1969,6 @@ describe("dashboard live refresh position", () => {
   }, 30_000);
   test("approving a manual gate shows that it is sending, then the open item refreshes in place", async () => {
     let finishApproval: (() => void) | undefined;
-    let approvalArrived: () => void = () => {};
-    const approvalRequested = new Promise<void>((resolve) => { approvalArrived = resolve; });
     let revision = "gate-1";
     let approved = false;
     let boardRequired = false;
@@ -2071,7 +1979,7 @@ describe("dashboard live refresh position", () => {
     };
     const server = startDashboard({
       dashboard: build, revision: () => revision,
-      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; approvalArrived(); }),
+      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; }),
       setBoardApprovalRequirement: (required) => { boardRequired = required; revision = `gate-switch-${String(required)}`; },
     });
     try {
@@ -2084,8 +1992,6 @@ describe("dashboard live refresh position", () => {
       await page.locator("dialog.issue-details[open] .manual-gate-approve").click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve")?.textContent === "Approving…");
       expect(await page.locator("dialog.issue-details[open] .manual-gate-approve").isDisabled()).toBe(true);
-      // The button says Approving… before the request reaches the server; finish it only once it arrived.
-      await approvalRequested;
       finishApproval?.();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]")?.textContent?.includes("Approved by operator"));
       // Patched in place: the page was not reloaded and the dialog stayed open.
@@ -2324,7 +2230,7 @@ describe("dashboard live refresh position", () => {
     label: document.querySelector(`[data-fold-toggle="${section}"]`)?.textContent?.replace(/\s+/g, " ").trim(),
   }), name);
 
-  test("the Board stacks the state counts and filters, Needs you and the line above the columns, and Needs you folds itself when empty", async () => {
+  test("the Board stacks Needs you, the line and the filters above the columns, and Needs you folds itself when empty", async () => {
     let revision = "empty";
     let questions: ReturnType<typeof sampleQuestion>[] = [];
     const server = startDashboard({
@@ -2335,7 +2241,7 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      const tops = await page.evaluate(() => ["[data-board-filters]", "[data-needs-you]", ".line", ".board"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
+      const tops = await page.evaluate(() => ["[data-needs-you]", ".line", "[data-board-filters]", ".board"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
       expect(tops).toEqual([...tops].sort((a, b) => a - b));
       expect(new Set(tops).size).toBe(4);
       expect(await sectionState(page, "needs-you")).toEqual({ expanded: "false", controls: true, label: "Needs you (0)" });
@@ -2366,7 +2272,7 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("on a phone the filters fold behind the search button, keep filtering while folded and keep the choice; a wide screen always shows them", async () => {
+  test("the filters fold, say what is active while folded, keep filtering, and start folded on a phone", async () => {
     let revision = "filters";
     let otherTitle = "Other";
     const server = startDashboard({
@@ -2377,11 +2283,28 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      // A wide screen shows the filters and no search button.
-      expect(await sectionState(page, "filters")).toEqual({ expanded: "true", controls: true, label: "" });
-      expect(await page.locator('[data-fold-toggle="filters"]').isVisible()).toBe(false);
-      expect(await page.locator("[data-filter-search]").isVisible()).toBe(true);
-      await page.close();
+      expect(await sectionState(page, "filters")).toEqual({ expanded: "true", controls: true, label: "Search and filters" });
+      await page.locator("[data-filter-search]").fill("Other");
+      await page.waitForFunction(() => location.search.includes("q=Other"));
+      await page.locator('[data-fold-toggle="filters"]').click();
+      expect(await sectionState(page, "filters")).toEqual({ expanded: "false", controls: true, label: "Search and filters · 1 active · “Other”" });
+      expect(await page.locator('article.issue[data-issue-id="card-1"]').isHidden()).toBe(true);
+      expect(await page.locator('article.issue[data-issue-id="card-2"]').isVisible()).toBe(true);
+      await page.reload();
+      await page.locator("main.dashboard").waitFor();
+      expect((await sectionState(page, "filters")).expanded).toBe("false");
+      // A live redraw keeps the folded choice (the server markup is always open).
+      otherTitle = "Other redrawn";
+      revision = "filters-2";
+      await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="card-2"]')?.textContent?.includes("Other redrawn"));
+      expect((await sectionState(page, "filters")).expanded).toBe("false");
+      await page.locator('[data-fold-toggle="filters"]').click();
+      expect((await sectionState(page, "filters")).expanded).toBe("true");
+      // ...and the unfolded choice.
+      otherTitle = "Other redrawn again";
+      revision = "filters-3";
+      await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="card-2"]')?.textContent?.includes("redrawn again"));
+      expect((await sectionState(page, "filters")).expanded).toBe("true");
 
       for (const colorScheme of ["light", "dark"] as const) {
         const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme, reducedMotion: "reduce" });
@@ -2394,31 +2317,6 @@ describe("dashboard live refresh position", () => {
         expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await phone.close();
       }
-
-      const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
-      await signIn(phone, server.port);
-      await openFold(phone, "filters");
-      await phone.locator("[data-filter-search]").fill("Other");
-      await phone.waitForFunction(() => location.search.includes("q=Other"));
-      await phone.locator('[data-fold-toggle="filters"]').click();
-      expect((await sectionState(phone, "filters")).expanded).toBe("false");
-      // Folded, the header says what is active and the board stays filtered.
-      expect(await phone.locator("[data-sticky-filter-summary]").textContent()).toBe("Filters: “Other”");
-      expect(await phone.locator('article.issue[data-issue-id="card-1"]').evaluate((card) => card.hasAttribute("hidden"))).toBe(true);
-      expect(await phone.locator('article.issue[data-issue-id="card-2"]').evaluate((card) => card.hasAttribute("hidden"))).toBe(false);
-      await phone.reload();
-      await phone.locator("main.dashboard").waitFor();
-      expect((await sectionState(phone, "filters")).expanded).toBe("false");
-      // A live redraw keeps the folded choice, and the unfolded one.
-      otherTitle = "Other redrawn";
-      revision = "filters-2";
-      await phone.waitForFunction(() => document.querySelector('article.issue[data-issue-id="card-2"]')?.textContent?.includes("Other redrawn"));
-      expect((await sectionState(phone, "filters")).expanded).toBe("false");
-      await phone.locator('[data-fold-toggle="filters"]').click();
-      otherTitle = "Other redrawn again";
-      revision = "filters-3";
-      await phone.waitForFunction(() => document.querySelector('article.issue[data-issue-id="card-2"]')?.textContent?.includes("redrawn again"));
-      expect((await sectionState(phone, "filters")).expanded).toBe("true");
     } finally {
       server.stop(true);
     }
@@ -2434,7 +2332,7 @@ describe("dashboard stop summary and full result", () => {
   });
   const withNeedsYou = (item: IssueCardViewModel) => ({ ...dashboard("stop-summary", [item]), needsYou: [item] });
 
-  test("Full result opens a separate view with the full reason, and closing it leaves the state card unchanged", async () => {
+  test("View full result opens a separate view with the full reason, and closing it leaves the box unchanged", async () => {
     const item = stopped("CI failed; fix the check.");
     const server = startDashboard({ dashboard: () => withNeedsYou(item), revision: () => "stop-summary" });
     try {
@@ -2443,16 +2341,16 @@ describe("dashboard stop summary and full result", () => {
       await signIn(page, server.port);
       await page.locator('article.issue[data-issue-id="stopped"] .card-open').click();
       await page.waitForURL("**/issues/sample/30");
-      const box = page.locator("dialog.issue-details[open] [data-state-card]");
+      const box = page.locator(".blocked-summary");
       await box.waitFor();
       const before = await box.innerText();
       expect(before).toContain("CI failed; fix the check.");
       expect(before).not.toContain("First failure");
 
-      await box.getByRole("button", { name: "Full result" }).click();
+      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
-      expect(await full.evaluate((element) => element.closest("[data-state-card]") === null)).toBe(true);
+      expect(await full.evaluate((element) => element.closest(".blocked-summary") === null)).toBe(true);
       expect(await full.locator(".full-result-text").textContent()).toBe(FULL);
       expect(await box.innerText()).toBe(before);
 
@@ -2478,11 +2376,11 @@ describe("dashboard stop summary and full result", () => {
       expect(await fits()).toBe(true);
       expect(await page.locator("[data-needs-you]").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
       await page.locator('article.issue[data-issue-id="stopped"] .card-open').click();
-      const box = page.locator("dialog.issue-details[open] [data-state-card]");
+      const box = page.locator(".blocked-summary");
       await box.waitFor();
       expect(await fits()).toBe(true);
       expect(await box.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      await box.getByRole("button", { name: "Full result" }).click();
+      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
       expect(await full.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -2492,11 +2390,11 @@ describe("dashboard stop summary and full result", () => {
     }
   }
 
-  test("the state card and the Needs you list cause no horizontal scrolling at 360 px in the light theme", async () => {
+  test("the box and the Needs you list cause no horizontal scrolling at 360 px in the light theme", async () => {
     await expectNoSidewaysScroll("light");
   }, 30_000);
 
-  test("the state card and the Needs you list cause no horizontal scrolling at 360 px in the dark theme", async () => {
+  test("the box and the Needs you list cause no horizontal scrolling at 360 px in the dark theme", async () => {
     await expectNoSidewaysScroll("dark");
   }, 30_000);
 });
@@ -2525,7 +2423,6 @@ describe("a worker's load at 360 px", () => {
         await signIn(page, server.port);
         const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
-        await page.locator(".setup-menu > summary").click();
         await page.locator("[data-server-status] summary").click();
         await page.locator(".worker-host").waitFor();
         expect(await page.locator(".worker-list").getByText("Reported", { exact: false }).count()).toBe(1);
@@ -2713,7 +2610,7 @@ describe("Approval needed in a real browser", () => {
     } finally { server.stop(true); }
   }, 30_000);
 
-  test("the Needs you filter keeps the approval card and fades the plain waiting card", async () => {
+  test("the Needs you filter shows the approval card and hides the plain waiting card", async () => {
     const server = world();
     try {
       browser = await chromium.launch({ headless: true });
@@ -2721,9 +2618,9 @@ describe("Approval needed in a real browser", () => {
       await signIn(page, server.port);
       await page.goto(`http://127.0.0.1:${server.port}/board?state=needs-you`);
       await page.locator("main.dashboard").waitFor();
-      await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="plain"]')?.closest("[data-faded]") != null);
-      expect(await page.locator('article.issue[data-issue-id="approval"]').evaluate((card) => card.closest("[data-faded]") === null)).toBe(true);
+      await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="plain"]')?.hasAttribute("hidden") === true || getComputedStyle(document.querySelector('article.issue[data-issue-id="plain"]')!).display === "none");
       expect(await page.locator('article.issue[data-issue-id="approval"]').isVisible()).toBe(true);
+      expect(await page.locator('article.issue[data-issue-id="plain"]').isVisible()).toBe(false);
     } finally { server.stop(true); }
   }, 30_000);
 });
