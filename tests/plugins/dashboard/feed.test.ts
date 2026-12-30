@@ -164,6 +164,9 @@ describe("changesDashboard", () => {
     expect(changesDashboard("admission.paused")).toBe(true);
     expect(changesDashboard("admission.resumed")).toBe(true);
   });
+  test("a corrected stop cause rebuilds the dashboard", () => {
+    expect(changesDashboard("stop.causeCorrected")).toBe(true);
+  });
   test("a conversation message rebuilds the dashboard", () => {
     expect(changesDashboard("message.posted")).toBe(true);
   });

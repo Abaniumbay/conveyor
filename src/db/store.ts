@@ -3334,6 +3334,14 @@ export class ConveyorStore {
     }));
   }
 
+  /** The agent a run was started for, from its execution event; null for a run without one (orchestration, or before the event). */
+  runAgentId(runId: string): string | null {
+    const row = this.#database
+      .query("SELECT json_extract(payload_json, '$.agentId') AS agent_id FROM run_events WHERE run_id = ? AND type = 'execution' ORDER BY sequence LIMIT 1")
+      .get(runId) as { agent_id: unknown } | null;
+    return typeof row?.agent_id === "string" ? row.agent_id : null;
+  }
+
   listIssueRuns(issueId: string): StoredRun[] {
     const rows = this.#database
       .query(

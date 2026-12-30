@@ -4023,3 +4023,87 @@ describe("a stopped item that also has a waiting approval gate", () => {
     store.close();
   });
 });
+
+describe("the stop cause and the agent of a run", () => {
+  async function world() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-one-track-data-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 2, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done", blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "build", run: { type: "agent", agent: "implementer" }, concurrency: 2, failurePolicies: {}, afterSuccess: [] }] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 2, systemLabels: [] } },
+      agents: { implementer: { name: "Kaveh", runner: "claude" }, fallback: { name: "Darya", runner: "codex" } },
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    const add = (id: string, number: number, state: "active" | "blocked") => {
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/repo/issues/${number}`, title: id, body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:build"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage: "build", state, warning: null });
+      store.setStageState({ issueId: id, stageId: "build", status: state === "active" ? "running" : "failed", feedbackCycle: 0, configHash: config.hash });
+    };
+    const stop = (issueId: string, cause: "CI failure") => {
+      const id = `stop-${issueId}`;
+      store.beginStageTransition({ id, issueId, fromStage: "build", toStage: "build", kind: "stopped", cause, sourceMutationId: null, detail: { reason: "red", requiredFixes: [], resultStatus: null } });
+      store.completeStageTransition(id);
+      return id;
+    };
+    const service = new ConveyorService(config, store, {} as never);
+    const cards = () => new Map(dashboardViews(service).dashboard("csrf").stages.flatMap((stage) => stage.issues).map((card) => [card.id, card]));
+    return { store, service, add, stop, cards, config };
+  }
+
+  test("a stopped card carries its current stop's recorded cause, and null without a recorded cause or without a stop", async () => {
+    const w = await world();
+    w.add("with-cause", 1, "blocked");
+    w.stop("with-cause", "CI failure");
+    // A stop that came from the source's labels has no journaled transition, so no cause was recorded.
+    w.add("without-cause", 2, "blocked");
+    w.add("running", 3, "active");
+    const cards = w.cards();
+    expect(cards.get("with-cause")!.stopCause).toBe("CI failure");
+    expect(cards.get("without-cause")!.stopCause).toBeNull();
+    expect(cards.get("running")!.stopCause).toBeNull();
+    w.store.close();
+  });
+
+  test("a corrected cause reaches an open dashboard as a patch", async () => {
+    const w = await world();
+    w.add("stopped", 1, "blocked");
+    const stopId = w.stop("stopped", "CI failure");
+    const feed = dashboardOf(w.service).feed;
+    const model = feed.snapshot().model;
+    expect(model.items.stopped!.stopCause).toBe("CI failure");
+    const subscription = feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+    // The setup's own changes are delivered first, so that only the correction can mark the model out of date.
+    await afterReactions();
+    feed.flush();
+    w.store.correctStopCause({ issueId: "stopped", stopId, cause: "Flaky test" });
+    await afterReactions();
+    // A flush rebuilds only a model that a change marked out of date.
+    feed.flush();
+    expect(model.items.stopped!.stopCause).toBe("Flaky test");
+    subscription.unsubscribe();
+    feed.close();
+    w.store.close();
+  });
+
+  test("a run names the agent it was started for, not the stage's first agent, and none without a recorded agent", async () => {
+    const w = await world();
+    w.add("fallback", 1, "active");
+    w.add("unrecorded", 2, "active");
+    w.store.createRun({ id: "run-fallback", issueId: "fallback", stageId: "build", attempt: 1, kind: "producer", status: "running", configHash: w.config.hash, startedAt: "2026-10-01T00:00:00Z" });
+    w.store.appendRunEvent("run-fallback", "execution", { idempotencyKey: "build:1", agentId: "fallback" });
+    w.store.createRun({ id: "run-unrecorded", issueId: "unrecorded", stageId: "build", attempt: 1, kind: "producer", status: "running", configHash: w.config.hash, startedAt: "2026-10-01T00:01:00Z" });
+    const views = dashboardViews(w.service);
+    const active = new Map(views.dashboard("csrf").activeWork.runs.map((run) => [run.id, run.agent]));
+    expect(active.get("run-fallback")).toBe("Darya");
+    expect(active.get("run-unrecorded")).toBeNull();
+    expect(views.issueActivity("fallback")!.runs.map((run) => run.agent)).toEqual(["Darya"]);
+    expect(views.issueActivity("unrecorded")!.runs.map((run) => run.agent)).toEqual([null]);
+    w.store.close();
+  });
+});

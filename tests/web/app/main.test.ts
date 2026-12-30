@@ -1337,7 +1337,7 @@ describe("dashboard application", () => {
     const longTitle = "AVeryLongTitleWithoutAnySpacesThatMustWrapInsteadOfCreatingASidewaysScrollbarOnPhones";
     const run = (id: string, repository: string, repositoryColor: number) => ({
       id, issueId: `github:${repository}#7`, repository, repositoryColor, issueNumber: 7, issueTitle: longTitle,
-      stageId: "implementation", kind: "producer", startedAt: "2026-10-20T12:00:00Z",
+      stageId: "implementation", kind: "producer", startedAt: "2026-10-20T12:00:00Z", agent: "Kaveh",
     });
     const app = startApp({ runs: [run("a", longRepository, 3), run("b", "other", 5)] });
     try {
@@ -1382,10 +1382,10 @@ describe("dashboard application", () => {
     }
   }, 30_000);
   const entry = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>): IssueActivityViewModel["runs"][number] => ({
-    id, stageId: "implementation", stepId: null, attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
+    id, stageId: "implementation", stepId: null, agent: "Kaveh", attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
     startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, reusedFrom: null, ...over,
   });
-  const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", attempt: 0, status: "done", outcome: "done", ...over });
+  const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", agent: null, attempt: 0, status: "done", outcome: "done", ...over });
   const LONG = "a-worker-with-a-rather-long-name";
   const activity: IssueActivityViewModel = {
     issueId: "github:sample/repo#20", nextRunBefore: null,
