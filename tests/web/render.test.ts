@@ -3129,6 +3129,18 @@ describe("the item page's state cards for a person's decision, a run and a paren
     expect(html).not.toContain("data-todo-progress");
   });
 
+  test("a waiting item's card shows one block per check of a running CI with its progress, and none once CI has finished", () => {
+    const entry = (name: string, state: string) => ({ name, state, url: null, startedAt: null, durationMs: null, live: false });
+    const ci = (state: "running" | "passing") => ({ id: "ci", label: "CI", state, symbol: "◌", stateWord: "Running", progress: "1 running", detail: "1 running · 1/4 passed", url: null, observedAt: "2026-10-01T00:00:00Z", reference: null,
+      entries: [entry("lint", "passed"), entry("test", "running"), entry("build", "queued"), entry("e2e", "failure")] });
+    const waiting = { kind: "waiting" as const, reason: "Waiting for CI", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null };
+    const html = renderCard(cardIssue({ waiting, indicators: [ci("running")] }));
+    expect(cardKind(html)).toBe("waiting");
+    expect(html).toContain("<p>CI · 1 running</p>");
+    expect([...html.matchAll(/class="todo-block todo-block--([a-z_]+)" title="([^"]+)"/g)].map((match) => `${match[1]}:${match[2]}`)).toEqual(["done:lint: passed", "in_progress:test: running", "pending:build: queued", "failed:e2e: failure"]);
+    expect(renderCard(cardIssue({ waiting, indicators: [ci("passing")] }))).not.toContain("data-state-checks");
+  });
+
   test("a parent lists its children with how many are done, after its stop card when it is stopped, and none once done", () => {
     const child = (number: number, over: Partial<IssueCardViewModel["children"][number]> = {}) => ({ id: `c${number}`, repository: "sample", number, title: `Part ${number}`, url: null, satisfied: false, ...over });
     const children = [child(51, { satisfied: true, station: { index: 4, count: 4, name: "Done" } }), child(52, { signal: "stop" as const, state: "Blocked", station: { index: 2, count: 4, name: "Review" } }), child(53, { signal: "run" as const })];
@@ -3137,7 +3149,8 @@ describe("the item page's state cards for a person's decision, a run and a paren
     expect(html.indexOf('data-state-card="stopped"')).toBeLessThan(html.indexOf('data-state-card="parent"'));
     expect(parentCard).toContain(">1 of 3 parts done</h3>");
     expect([...parentCard.matchAll(/class="child-mark child-mark--([a-z]+)" aria-label="([^"]+)"/g)].map((match) => `${match[1]}:${match[2]}`)).toEqual(["done:Done", "stop:Blocked", "run:Open"]);
-    expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="state-card-note"> · Review</span>');
+    // Each child has a small track, filled up to its own station, and the stage name.
+    expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="child-track" aria-hidden="true"><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--here"></span><span class="child-track-dot"></span></span><span class="state-card-note">Review</span>');
     expect(renderIssueDetails(cardIssue({ children, state: "done" }))).not.toContain('data-state-card="parent"');
   });
 });

@@ -105,6 +105,19 @@ export function trackStations(item: Pick<DashboardItem, "placement" | "column">,
   }));
 }
 
+/**
+ * How many of a parent's children stand at each station of its track. A child's station counts along the parent's own
+ * line, so a child whose line has another length is left out rather than placed at the wrong station.
+ */
+export function childrenPerStation(children: readonly { station?: { index: number; count: number } }[], stations: number): number[] {
+  const counts = Array.from({ length: stations }, () => 0);
+  for (const child of children) {
+    if (child.station?.count !== stations) continue;
+    counts[child.station.index] = (counts[child.station.index] ?? 0) + 1;
+  }
+  return counts;
+}
+
 /** What the address bar selects. */
 export interface BoardSelection {
   view: AppView;

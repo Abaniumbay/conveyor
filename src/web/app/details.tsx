@@ -228,6 +228,51 @@ function RunEvents({ issueId, run }: { issueId: string; run: IssueRunViewModel }
   </>;
 }
 
+/**
+ * One run or script step as a closed row: its badge (a gear for a script step), what ran, when and where, and how it
+ * ended in words. Opened, its result and its events. A run that is still running starts open, so its events show.
+ */
+function RunRow({ issueId, run }: { issueId: string; run: IssueRunViewModel }) {
+  const script = run.kind === "script";
+  const status = run.outcome === "lost" ? "lost" : run.status || "unknown";
+  const initiallyOpen = useRef(status === "running");
+  return (
+    <li class="story-row log-row" data-run-id={run.id}>
+      <details open={initiallyOpen.current}>
+        <summary>
+          <span class="story-sign log-badge" aria-hidden="true">{script || !run.agent ? "⚙" : run.agent.slice(0, 1).toUpperCase()}</span>
+          <span class="log-line">
+            <h3>{runTitle(run)}</h3>
+            <span class="log-meta">
+              <span class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</span>
+              <RunMachine run={run} />
+            </span>
+          </span>
+          <span class={`run-status run-status--${status.replace(/[^a-z0-9_-]/gi, "")}`}>{status}</span>
+        </summary>
+        <div class="story-body log-body">
+          {run.reusedFrom && <p class="activity-reused" data-run-reused>Reused the result of execution <code>{run.reusedFrom}</code></p>}
+          {run.result !== null && run.result !== undefined && <pre class="log-result">{payloadText(run.result)}</pre>}
+          {!script && <RunEvents issueId={issueId} run={run} />}
+        </div>
+      </details>
+    </li>
+  );
+}
+
+/** What ran: the stage and the step of a script step, or the stage, the kind and the attempt of an agent run. */
+function runTitle(run: IssueRunViewModel): string {
+  const stage = run.stageId || "unknown";
+  return run.kind === "script" ? `${stage} · script · ${run.stepId ?? "step"}` : `${stage} · ${run.kind || "run"} · attempt ${run.attempt || 1}`;
+}
+
+/** Where a run ran, when that was recorded, and that it was lost with its worker. */
+function RunMachine({ run }: { run: IssueRunViewModel }) {
+  if (!run.machine) return null;
+  const worker = run.machine.kind === "worker" ? run.machine.name : null;
+  return <span class="activity-machine" data-run-machine>{" · "}{worker ?? "Coordinator"}{run.outcome === "lost" && worker !== null && " · lost with the worker"}</span>;
+}
+
 type ActivityLoad = Load<IssueActivityViewModel> & {
   older: { runs: IssueRunViewModel[]; next: string | null; state: "idle" | "loading" | "failed" };
   nextBefore: string | null;
@@ -283,20 +328,9 @@ function ActivityPanel({ issueId, activity }: { issueId: string; activity: Activ
   return <>
     <p class={`activity-status${status === "loading" ? " status--loading" : ""}`} data-activity-status>{summary}</p>
     <div data-activity-runs>
-      {runs.map((run) => {
-        const script = run.kind === "script";
-        const status = run.outcome === "lost" ? "lost" : run.status || "unknown";
-        return (
-          <article class="activity-run" data-run-id={run.id} key={run.id}>
-            <header><h3>{script ? `${run.stageId || "unknown"} · script · ${run.stepId ?? "step"}` : `${run.stageId || "unknown"} · ${run.kind || "run"} · attempt ${run.attempt || 1}`}</h3><span class={`run-status run-status--${status.replace(/[^a-z0-9_-]/gi, "")}`}>{status}</span></header>
-            {run.machine && <p class="activity-machine" data-run-machine>{run.machine.kind === "worker" ? run.machine.name : "Coordinator"}{run.outcome === "lost" && run.machine.kind === "worker" && " · lost with the worker"}</p>}
-            {run.reusedFrom && <p class="activity-reused" data-run-reused>Reused the result of execution <code>{run.reusedFrom}</code></p>}
-            <p class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</p>
-            {run.result !== null && run.result !== undefined && <details><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
-            {!script && <RunEvents issueId={issueId} run={run} />}
-          </article>
-        );
-      })}
+      <ol class="story-list log-list">
+        {runs.map((run) => <RunRow key={run.id} issueId={issueId} run={run} />)}
+      </ol>
       {nextBefore && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={older.state === "loading"} onClick={() => void loadOlder()}>{older.state === "failed" ? "Retry loading older runs" : "Load older runs"}</button></div>}
     </div>
   </>;
@@ -489,7 +523,14 @@ function ReturnArc({ from, to, count }: { from: number; to: number; count: numbe
  * The item's own track: its stations with the time it spent at each, and the returns between them, from its Journey.
  * `tone` colours the station it is at.
  */
-export function ItemTrack({ issueId, stations, tone, revision }: { issueId: string; stations: readonly TrackStation[]; tone: ItemState; revision: unknown }) {
+export function ItemTrack({ issueId, stations, children = [], tone, revision }: {
+  issueId: string;
+  stations: readonly TrackStation[];
+  /** For a parent: how many of its children stand at each station. */
+  children?: readonly number[];
+  tone: ItemState;
+  revision: unknown;
+}) {
   const { data } = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, true, revision);
   const times = stationTimes(data?.transitions ?? [], Date.now());
   const index = (stageId: string) => stations.findIndex((station) => station.kind === "stage" && station.stageId === stageId);
@@ -513,13 +554,15 @@ export function ItemTrack({ issueId, stations, tone, revision }: { issueId: stri
         </div>
       ) : null}
       <ol>
-        {stations.map((station) => {
+        {stations.map((station, position) => {
           const spent = station.stageId === null ? undefined : times.get(station.stageId);
+          const parts = children[position] ?? 0;
           return (
             <li class={`item-station item-station--${station.status}`} aria-current={station.status === "current" ? "step" : undefined} data-item-station={station.stageId ?? station.kind}>
               <span class="item-station-dot" aria-hidden="true" />
               {spent === undefined ? null : <strong class="item-station-time">{formatElapsed(spent / 1000)}</strong>}
               <span class="item-station-name">{station.name}</span>
+              {parts > 0 && <span class="item-station-parts" data-station-parts>{parts === 1 ? "1 part" : `${parts} parts`}</span>}
             </li>
           );
         })}
