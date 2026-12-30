@@ -624,3 +624,216 @@ describe("cached reads", () => {
     expect(w.forgotten).toEqual(["change Owner/App 9999"]);
   });
 });
+
+describe("listener subscription", () => {
+  const P = "com.github.pull_request.";
+  const MERGE = `${P}merge_conflict.changed.v1`;
+  const [REVIEW, STATE, HEAD, SUITE] = [`${P}review.submitted.v1`, `${P}state.changed.v1`, `${P}head.changed.v1`, `${P}check_suite.status.changed.v1`];
+  const eventsOf = (line: string) => line.split("--event ")[1]!.trim().split(",");
+  const refusal = (...types: string[]) => `echo 'invalid subscription request: HTTP 422: Unsupported event types: ${types.join(", ")} (https://api.github.com/event-subscriptions)' >&2; echo 'EventSubscription.event_types unsupported' >&2; exit 1`;
+  const spawnCount = (dir: string) => `$(wc -l < "${dir}/spawns")`;
+  const GENERIC = "gh event listen stopped; waits keep polling";
+  const dueAt = (w: Awaited<ReturnType<typeof world>>, id: string, at: number) => (w.store.sqlite().query("SELECT issue_id FROM stage_cursors WHERE wake_at <= ?").all(new Date(at).toISOString()) as Array<{ issue_id: string }>).some((row) => row.issue_id === id);
+
+  test("AC-1.1 LISTEN_EVENTS keeps the four accepted types and not the merge-conflict one", () => {
+    expect([...LISTEN_EVENTS] as string[]).not.toContain(MERGE);
+    expect([...LISTEN_EVENTS] as string[]).toEqual([REVIEW, STATE, HEAD, SUITE]);
+    expect(LISTEN_EVENTS).toHaveLength(4);
+  });
+
+  test("AC-2.1 the first process is started without the merge-conflict type", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    w.listener(await w.fakeGh(HOLD));
+    await until(async () => (await w.spawns()).length === 1);
+    const spawned = await w.spawns();
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]).not.toContain("merge_conflict");
+    expect(new Set(eventsOf(spawned[0]!))).toEqual(new Set(LISTEN_EVENTS));
+  });
+
+  test("AC-3.1 a change wait keeps its poll wake_at while the listener runs", async () => {
+    const w = await world();
+    const item = w.park("app", 5, [changeTopic("Owner/App", 5)], "change", new Date(T0 + 300).toISOString());
+    w.listener(await w.fakeGh(HOLD));
+    await until(async () => (await w.spawns()).length === 1);
+    expect((await w.spawns())[0]).not.toContain("merge_conflict");
+    expect(w.wakeAt(item.id)).toBe(item.wakeAt);
+    expect(w.wakes).toEqual([]);
+    expect(dueAt(w, item.id, T0)).toBe(false);
+    expect(dueAt(w, item.id, T0 + 300)).toBe(true);
+  });
+
+  test("AC-4.1 a refusal naming one type makes the next process subscribe without it", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    w.listener(await w.fakeGh(`case "$*" in *${HEAD}*) ${refusal(HEAD)};; esac\n${HOLD}`));
+    await until(async () => (await w.spawns()).length === 2);
+    const spawned = await w.spawns();
+    expect(eventsOf(spawned[0]!)).toEqual([...LISTEN_EVENTS]);
+    expect(eventsOf(spawned[1]!)).toEqual([REVIEW, STATE, SUITE]);
+    expect(spawned).toHaveLength(2);
+  });
+
+  test("AC-5.1 AC-6.1 a refusal naming two types drops both, with one warning naming them", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const sentinel = w.sentinel();
+    await w.lines(sentinel.line);
+    w.listener(await w.fakeGh(`case "$*" in *${STATE}*|*${REVIEW}*) ${refusal(STATE, REVIEW)};; esac\n${emit(w.dir)}`));
+    await sentinel.handled();
+    const spawned = await w.spawns();
+    expect(spawned).toHaveLength(2);
+    expect(eventsOf(spawned[1]!)).toEqual([HEAD, SUITE]);
+    expect(w.warnings()).toHaveLength(1);
+    const record = JSON.stringify(w.warnings()[0]);
+    expect(record).toContain(STATE);
+    expect(record).toContain(REVIEW);
+  });
+
+  test("AC-5.2 successive refusals accumulate", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const gh = await w.fakeGh(`n=${spawnCount(w.dir)}\nif [ "$n" -eq 1 ]; then ${refusal(REVIEW)}; fi\nif [ "$n" -eq 2 ]; then ${refusal(STATE)}; fi\n${HOLD}`);
+    w.listener(gh);
+    await until(async () => (await w.spawns()).length === 3);
+    expect(eventsOf((await w.spawns())[2]!)).toEqual([HEAD, SUITE]);
+  });
+
+  test("AC-7.1 a restarted listener that keeps running logs nothing more", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const sentinel = w.sentinel();
+    await w.lines(sentinel.line);
+    w.listener(await w.fakeGh(`case "$*" in *${HEAD}*) ${refusal(HEAD)};; esac\n${emit(w.dir)}`));
+    await sentinel.handled();
+    expect(await w.spawns()).toHaveLength(2);
+    expect(w.warnings()).toHaveLength(1);
+  });
+
+  test("AC-8.1 an unrelated exit after a drop logs one generic warning without the dropped type", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const gh = await w.fakeGh(`n=${spawnCount(w.dir)}\nif [ "$n" -eq 1 ]; then ${refusal(HEAD)}; fi\nif [ "$n" -eq 2 ]; then echo boom >&2; exit 1; fi\n${HOLD}`);
+    w.listener(gh);
+    await until(async () => (await w.spawns()).length === 3);
+    expect(w.warnings()).toHaveLength(2);
+    expect(w.warnings()[1]!.message).toBe(GENERIC);
+    expect(w.warnings()[1]!.exitCode).toBe(1);
+    expect(JSON.stringify(w.warnings()[1])).not.toContain("head.changed");
+    expect(eventsOf((await w.spawns())[2]!)).not.toContain(HEAD);
+  });
+
+  test("AC-9.1 a dropped type stays dropped for another repository of the same listener", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const listener = w.listener(await w.fakeGh(`case "$*" in *${HEAD}*) ${refusal(HEAD)};; esac\n${HOLD}`));
+    await until(async () => (await w.spawns()).length === 2);
+    w.park("other", 2, [ciTopic("Owner/Other", SHA)]);
+    listener.sync();
+    await until(async () => (await w.spawns()).length === 3);
+    const spawned = await w.spawns();
+    expect(spawned[2]).toContain("Owner/Other");
+    expect(eventsOf(spawned[2]!)).toEqual([REVIEW, STATE, SUITE]);
+    expect(w.warnings()).toHaveLength(1);
+    expect(spawned).toHaveLength(3);
+  });
+
+  test("AC-10.1 a refusal naming only unknown types is an ordinary failure with the existing backoff", async () => {
+    jest.useFakeTimers();
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    const unknown = `${P}unknown.thing.v1`;
+    w.listener(await w.fakeGh(`if [ "${spawnCount(w.dir)}" -eq 1 ]; then ${refusal(unknown)}; fi\n${HOLD}`), { baseMs: 20, capMs: 80, stableMs: 10_000 });
+    await until(() => w.warnings().length === 1);
+    expect(w.warnings()[0]!.message).toBe(GENERIC);
+    expect(w.warnings()[0]!.cause).toContain(unknown);
+    expect(pendingTimers()).toBe(1);
+    jest.advanceTimersByTime(19);
+    expect(pendingTimers()).toBe(1);
+    jest.advanceTimersByTime(1);
+    expect(pendingTimers()).toBe(0);
+    await until(async () => (await w.spawns()).length === 2);
+    const spawned = await w.spawns();
+    expect(eventsOf(spawned[1]!)).toEqual([...LISTEN_EVENTS]);
+    expect(w.warnings()).toHaveLength(1);
+  });
+
+  test("AC-10.2 a mix of a subscribed and an unknown type drops only the subscribed one", async () => {
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    w.listener(await w.fakeGh(`if [ "${spawnCount(w.dir)}" -eq 1 ]; then ${refusal(HEAD, `${P}unknown.thing.v1`)}; fi\n${HOLD}`));
+    await until(async () => (await w.spawns()).length === 2);
+    expect(eventsOf((await w.spawns())[1]!)).toEqual([REVIEW, STATE, SUITE]);
+    expect(w.warnings()).toHaveLength(1);
+  });
+
+  describe("when every type is refused", () => {
+    async function refused() {
+      jest.useFakeTimers();
+      const w = await world();
+      const ci = w.park("app", 1, [ciTopic("Owner/App", SHA)], "ci", new Date(T0 + 300).toISOString());
+      const change = w.park("app", 5, [changeTopic("Owner/App", 5)], "change", new Date(T0 + 300).toISOString());
+      const listener = w.listener(await w.fakeGh(refusal(...LISTEN_EVENTS)));
+      await until(() => w.warnings().length === 1);
+      return { w, listener, ci, change };
+    }
+    const quiet = async (w: Awaited<ReturnType<typeof world>>, listener: GitHubEventListener) => {
+      for (let i = 0; i < 5; i += 1) listener.sync();
+      for (let i = 0; i < 10; i += 1) { jest.advanceTimersByTime(60_000); await Promise.resolve(); }
+      listener.sync();
+      await Promise.resolve();
+    };
+
+    test("AC-11.1 AC-12.1 no further process, no timer, and exactly one warning", async () => {
+      const { w, listener } = await refused();
+      const known = childPids();
+      await quiet(w, listener);
+      expect(await w.spawns()).toHaveLength(1);
+      expect(childPids().filter((pid) => !known.includes(pid))).toEqual([]);
+      expect(pendingTimers()).toBe(0);
+      expect(w.warnings()).toHaveLength(1);
+      expect(w.warnings()[0]!.message).toContain("no event type");
+      expect(w.warnings()[0]!.message).toContain("waits keep polling");
+      for (const type of LISTEN_EVENTS) expect(JSON.stringify(w.warnings()[0])).toContain(type);
+    });
+
+    test("AC-11.2 the last types dropped by successive refusals stop the listener too", async () => {
+      jest.useFakeTimers();
+      const w = await world();
+      w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+      const gh = await w.fakeGh(`n=${spawnCount(w.dir)}\nif [ "$n" -eq 1 ]; then ${refusal(REVIEW, STATE, HEAD)}; fi\nif [ "$n" -eq 2 ]; then ${refusal(SUITE)}; fi\n${HOLD}`);
+      const listener = w.listener(gh);
+      await until(() => w.warnings().some((record) => String(record.message).includes("no event type")));
+      await quiet(w, listener);
+      const spawned = await w.spawns();
+      expect(spawned).toHaveLength(2);
+      expect(eventsOf(spawned[1]!)).toEqual([SUITE]);
+    });
+
+    test("AC-13.1 the waits keep their poll wake_at and are due at it", async () => {
+      const { w, ci, change } = await refused();
+      for (const item of [ci, change]) {
+        expect(w.wakeAt(item.id)).toBe(item.wakeAt);
+        expect(dueAt(w, item.id, T0)).toBe(false);
+        expect(dueAt(w, item.id, T0 + 300)).toBe(true);
+      }
+      expect(w.wakes).toEqual([]);
+    });
+  });
+
+  test("AC-14.2 a 422 that names no unsupported types drops nothing", async () => {
+    jest.useFakeTimers();
+    const w = await world();
+    w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+    w.listener(await w.fakeGh(`if [ "${spawnCount(w.dir)}" -eq 1 ]; then echo 'invalid subscription request: HTTP 422: Validation failed (https://api.github.com/event-subscriptions)' >&2; exit 1; fi\n${HOLD}`), { baseMs: 20, capMs: 80, stableMs: 10_000 });
+    await until(() => w.warnings().length === 1);
+    expect(w.warnings()[0]!.message).toBe(GENERIC);
+    jest.advanceTimersByTime(19);
+    expect(pendingTimers()).toBe(1);
+    jest.advanceTimersByTime(1);
+    await until(async () => (await w.spawns()).length === 2);
+    expect(eventsOf((await w.spawns())[1]!)).toEqual([...LISTEN_EVENTS]);
+    expect(w.warnings()).toHaveLength(1);
+  });
+});
