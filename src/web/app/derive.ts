@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { DashboardAccountViewModel, DashboardViewModel, ItemState, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -17,8 +17,7 @@ export const VIEW_DATA: Partial<Record<AppView, string>> = {
 /** What a view loaded for itself, merged into the view model. */
 export type ViewData = Partial<Pick<DashboardViewModel, "team" | "report" | "steering" | "accounts" | "notifications" | "build" | "workerPage">>;
 
-/** The four states the board and the item page draw an unfinished item in. */
-export type ItemState = "needs-you" | "working" | "blocked" | "waiting";
+export type { ItemState } from "../types";
 
 /**
  * An unfinished item's state, by the first rule that matches: it needs the owner (or has an open question),
@@ -34,6 +33,49 @@ export function itemState(
   if (item.paused || item.repositoryPaused) return "waiting";
   if (item.dependencies.some((dependency) => !dependency.satisfied)) return "blocked";
   return "waiting";
+}
+
+/** The words the board's search finds an item by: its title, number, repository, labels, type, fields and the agents of its stage. */
+export function boardSearchText(issue: Pick<IssueCardViewModel, "title" | "number" | "repository" | "labels" | "issueType" | "issueFields" | "searchActors">, actors: readonly { name: string }[] = []): string {
+  return [issue.title, issue.number, `#${issue.number}`, issue.repository, ...issue.labels,
+    issue.issueType ?? "", ...issue.issueFields.flatMap((field) => [field.name, field.value]),
+    ...(issue.searchActors ?? actors).map((actor) => actor.name)].join(" ").toLocaleLowerCase();
+}
+
+/** Whether an item is drawn on the track: an open parent only when it needs the owner, an item with label problems likewise. */
+function onTrack(item: DashboardItem, state: ItemState): boolean {
+  if (item.placement === "done") return false;
+  if (item.placement === "attention" || item.children.length > 0) return state === "needs-you";
+  return true;
+}
+
+/**
+ * How many unfinished items on the track are in each state, among those that pass the repository filter and
+ * the search; the state filter itself fades items and changes no count.
+ */
+export function boardStateCounts(
+  items: readonly DashboardItem[],
+  questions: readonly Pick<QuestionViewModel, "issueId">[],
+  selection: Pick<BoardSelection, "repositoryIds" | "q">,
+): Record<ItemState, number> {
+  const counts: Record<ItemState, number> = { "needs-you": 0, working: 0, blocked: 0, waiting: 0 };
+  const repositories = new Set(selection.repositoryIds);
+  const words = selection.q.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  for (const item of items) {
+    const state = itemState(item, questions);
+    if (!onTrack(item, state) || (repositories.size > 0 && !repositories.has(item.repository))) continue;
+    const text = boardSearchText(item);
+    if (words.every((word) => text.includes(word))) counts[state] += 1;
+  }
+  return counts;
+}
+
+/** The board's filters as the address gives them, and the state counts they leave. */
+function boardFilterFields(items: readonly DashboardItem[], questions: readonly QuestionViewModel[], selection: BoardSelection): Pick<DashboardViewModel, "boardFilters" | "boardStates"> {
+  return {
+    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state },
+    boardStates: boardStateCounts(items, questions, selection),
+  };
 }
 
 type Transition = Pick<IssueJourneyTransitionViewModel, "toStage" | "fromStage" | "kind" | "status" | "createdAt" | "completedAt">;
@@ -336,9 +378,9 @@ export function selectedItem(selection: BoardSelection, items: readonly Dashboar
   return issue ? items.find((item) => item.repository === issue.repository && item.number === issue.number) ?? null : null;
 }
 
-function card(item: DashboardItem, csrfToken: string): IssueCardViewModel {
+function card(item: DashboardItem, csrfToken: string, questions: readonly Pick<QuestionViewModel, "issueId">[] = []): IssueCardViewModel {
   const { placement: _placement, column: _column, order: _order, needsYou: _needsYou, conversation: _conversation, ...rest } = item;
-  return { ...rest, csrfToken };
+  return { ...rest, csrfToken, ...(item.placement === "done" ? {} : { boardState: itemState(item, questions) }) };
 }
 
 /** The load status of the shown view, when that view loads data of its own. */
@@ -369,7 +411,8 @@ export function boardViewModel(input: {
 }): DashboardViewModel {
   const { model, account, csrfToken, selection } = input;
   const items = Object.values(model.items);
-  const cards = (list: DashboardItem[]) => list.sort(byOrder).map((item) => card(item, csrfToken));
+  const questions = Object.values(model.questions);
+  const cards = (list: DashboardItem[]) => list.sort(byOrder).map((item) => card(item, csrfToken, questions));
   const stages = Object.values(model.stages).sort((left, right) => left.order - right.order);
   const columns: StageColumnViewModel[] = stages.map((stage) => {
     const issues = cards(items.filter((item) => item.placement === "stage" && item.column === stage.id));
@@ -411,7 +454,7 @@ export function boardViewModel(input: {
     revision: "",
     view: selection.view,
     repositoryId: selection.repositoryId,
-    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state },
+    ...boardFilterFields(items, questions, selection),
     graphFilters: {
       repositories: [...selection.repositoryIds],
       stage: selection.graphStage,
@@ -440,7 +483,7 @@ export function boardViewModel(input: {
     repositories: Object.values(model.repositories),
     restrictedRepositories: Object.values(model.restrictedRepositories),
     steering: { ...model.system.steering, selected: null },
-    selectedIssue: selected ? card(selected, csrfToken) : outside,
+    selectedIssue: selected ? card(selected, csrfToken, questions) : outside,
     csrfToken,
     account,
     ...(input.viewData ?? {}),

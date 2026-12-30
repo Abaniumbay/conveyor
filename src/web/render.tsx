@@ -9,6 +9,8 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
+import { BoardBar, stateParam } from "./board-bar";
+import { boardSearchText } from "./app/derive";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
@@ -593,16 +595,6 @@ function stateWords(issue: IssueCardViewModel): string {
  * `stageLabel`: the card's station, shown on phones where a family row lists its cards in one column.
  * `thread`: the card is outside its family's row, so it links to its parent.
  */
-function boardSearchText(issue: IssueCardViewModel, actors: readonly StageActorViewModel[] = []): string {
-  return [issue.title, issue.number, `#${issue.number}`, issue.repository, ...issue.labels,
-    issue.issueType ?? "", ...issue.issueFields.flatMap((field) => [field.name, field.value]),
-    ...(issue.searchActors ?? actors).map((actor) => actor.name)].join(" ").toLocaleLowerCase();
-}
-
-function boardFilterState(issue: IssueCardViewModel): "needs-you" | "running" | "waiting" {
-  return issue.needsAttention ? "needs-you" : issue.working ? "running" : "waiting";
-}
-
 function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, thread = false }: { issue: IssueCardViewModel; actors?: StageColumnViewModel["actors"]; canManage?: boolean; stageLabel?: string | null; thread?: boolean }) {
   const dialogId = `issue-${issue.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${issue.number}`;
   const rollup = issue.children.length > 0;
@@ -617,7 +609,6 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       ? issue.reason ?? issue.activity
       : null;
   const search = boardSearchText(issue, actors);
-  const filterState = boardFilterState(issue);
   return (
     <article
       class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""}${issue.promoted ? " issue--promoted" : ""} repo-color-${issue.repositoryColor}`}
@@ -629,7 +620,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       data-filter-card
       data-board-search={search}
       data-board-repository={issue.repository}
-      data-board-state={filterState}
+      data-board-state={stateParam(issue.boardState)}
     >
       <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{issue.promoted && <span class="repository-pause-badge issue-promoted-badge">Promoted</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
       {thread && <FamilyThread issue={issue} />}
@@ -778,7 +769,7 @@ function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel
   return (
     <section class={`board-row family-row repo-color-${parent.repositoryColor}`} data-family-row={parent.id} data-number={parent.number} data-state-word={stateWords(parent)} data-waits={idList(parent.dependencies)} data-parts={idList(parent.children)} aria-label={`#${parent.number} ${parent.title}`}>
       <div class="row-band">
-      <div class="family-head" data-dialog-open={dialogId} data-filter-card data-board-search={boardSearchText(parent, parentActors)} data-board-repository={parent.repository} data-board-state={boardFilterState(parent)} data-board-station={parentStation?.id ?? "backlog"}>
+      <div class="family-head" data-dialog-open={dialogId} data-filter-card data-board-search={boardSearchText(parent, parentActors)} data-board-repository={parent.repository} data-board-state={stateParam(parent.boardState)} data-board-station={parentStation?.id ?? "backlog"}>
         <FoldButton target={rowId} label={`the #${parent.number} family`} />
         <RepositoryBadge repository={parent.repository} />
         <span class="family-number">#{parent.number}</span>
@@ -800,7 +791,7 @@ function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel
               {station.kind === "done" && done.length > 0 && (
                 <ol class="issue-list">{done.map((child) => (
                   <li key={child.id}>
-                    <a class={`issue issue--compact issue--success repo-color-${parent.repositoryColor}`} href={issueHref(child.repository, child.number)} data-filter-card data-board-search={`${child.title} ${child.number} #${child.number} ${child.repository}`.toLocaleLowerCase()} data-board-repository={child.repository} data-board-state="waiting">
+                    <a class={`issue issue--compact issue--success repo-color-${parent.repositoryColor}`} href={issueHref(child.repository, child.number)} data-filter-card data-board-search={`${child.title} ${child.number} #${child.number} ${child.repository}`.toLocaleLowerCase()} data-board-repository={child.repository} data-board-state="done">
                       <span class="issue-kicker"><span class="issue-number">#{child.number}</span>{station && <span class="issue-stage">{station.name}</span>}</span>
                       <span class="issue-title">{child.title}</span>
                       <span class="issue-status"><span class="andon andon--run" aria-hidden="true" /><strong>Done</strong></span>
@@ -844,70 +835,6 @@ function BacklogCell({ issues, model, canManage, thread }: { issues: readonly Is
 
 /** Compact browser-first filters. The form remains a useful GET fallback when JavaScript is absent. */
 /** What a folded filters header says: how many filters are active and the search text. */
-function filtersSummary(filters: DashboardViewModel["boardFilters"]): string {
-  const q = filters?.q.trim() ?? "";
-  const active = (filters?.repositories.length ?? 0) + (filters?.state ? 1 : 0) + (q ? 1 : 0);
-  return `${active > 0 ? ` · ${active} active` : ""}${q ? ` · “${q}”` : ""}`;
-}
-
-function BoardFilters({ model }: { model: DashboardViewModel }) {
-  const active = [
-    ...model.backlog,
-    ...model.stages.flatMap((stage) => stage.issues),
-  ];
-  const byRepository = new Map<string, { count: number; needsYou: number }>();
-  for (const issue of active) {
-    const entry = byRepository.get(issue.repository) ?? { count: 0, needsYou: 0 };
-    entry.count++;
-    if (issue.needsAttention) entry.needsYou++;
-    byRepository.set(issue.repository, entry);
-  }
-  const selected = new Set(model.boardFilters?.repositories ?? []);
-  const q = model.boardFilters?.q ?? "";
-  const state = model.boardFilters?.state ?? null;
-  const repositories = model.repositories.filter((repository) => byRepository.has(repository.id) || repository.health === "degraded");
-  return (
-    <section class="board-filters" data-board-filters aria-labelledby="board-filters-heading">
-      <h2 id="board-filters-heading" class="board-filters-heading">
-        <button type="button" class="line-toggle" data-fold-toggle="filters" aria-expanded="true" aria-controls="board-filters-body">
-          <span>Search and filters<span data-filters-summary>{filtersSummary(model.boardFilters)}</span></span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2>
-      <div class="fold-body" id="board-filters-body"><div class="fold-inner">
-      <form method="get" action="/board" data-filter-form>
-        <label class="board-filter-search">Search board
-          <input type="search" name="q" value={q} placeholder="Search items" data-filter-search />
-        </label>
-        <button type="button" class="board-filter-more action-button action-button--secondary" data-filter-more aria-expanded="false">Filters <span data-filter-count>0</span></button>
-        <div class="board-filter-choices" data-filter-choices>
-          <fieldset><legend>Repositories</legend>
-            {repositories.map((repository) => {
-              const counts = byRepository.get(repository.id) ?? { count: 0, needsYou: 0 };
-              const pressed = selected.has(repository.id);
-              return <span class="repository-filter" key={repository.id}>
-                <label>
-                  <input type="checkbox" name="repo" value={repository.id} data-filter-repository={repository.id} checked={pressed} />
-                  <i class={`repository-dot repo-color-${repository.color}`} aria-hidden="true" />{repository.id} {repository.pause && <span class="repository-pause-badge">Paused</span>}<b>{counts.count}</b>{counts.needsYou > 0 && <em>{counts.needsYou} needs you</em>}{repository.health === "degraded" && <strong aria-label="Degraded">!</strong>}
-                </label>
-              </span>;
-            })}
-            <a href="/repositories" class="repository-filter-all">Show all</a>
-          </fieldset>
-          <fieldset><legend>State</legend>
-            {[['needs-you', 'Needs you'], ['running', 'Running'], ['waiting', 'Waiting / Queued']].map(([value, label]) =>
-              <label data-filter-state={value} key={value}><input type="radio" name="state" value={value} checked={state === value} />{label}</label>)}
-          </fieldset>
-        </div>
-        <button type="submit" class="board-filter-submit action-button action-button--secondary">Apply filters</button>
-        <button type="button" class="board-filter-clear action-button action-button--secondary" data-filter-clear hidden>Clear filters</button>
-        <p class="board-filter-summary" data-filter-summary aria-live="polite">Showing {active.length} of {active.length} active board items</p>
-      </form>
-      </div></div>
-    </section>
-  );
-}
-
 /**
  * The delivery board: the stations across the top, one foldable row per open parent with its children
  * in their stations, then a row for everything else. A finished family shows only its parent, in Done.
@@ -1874,7 +1801,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><NeedsYou model={model} /><Line model={model} /><BoardFilters model={model} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /><Line model={model} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog
