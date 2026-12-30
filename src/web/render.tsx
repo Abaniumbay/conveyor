@@ -875,7 +875,7 @@ function LineTip({ station, counts, chosen, id }: { station: Station; counts: St
   const summary = done ? "Finished items" : (Object.keys(counts) as BoardState[]).filter((state) => counts[state] > 0).map((state) => stateCount(state, counts[state])).join(" · ");
   const listed = station.issues.slice(0, 6);
   return (
-    <div class="line-tip" role="tooltip" id={id}>
+    <div class="line-tip" id={id}>
       <p class="line-tip-head"><strong>{station.name}</strong> {station.count} {station.count === 1 ? "item" : "items"}</p>
       {summary && <p class="line-tip-summary">{summary}</p>}
       {station.actors.length > 0 && <p class="line-tip-team">{station.actors.map((actor) => actor.name).join(", ")}</p>}
@@ -884,14 +884,17 @@ function LineTip({ station, counts, chosen, id }: { station: Station; counts: St
         const context = done ? null : lineItemContext(issue, state, station.actors);
         return (
           <li key={issue.id}>
-            <span class={`andon andon--${done ? "run" : BOARD_SIGNALS[state]}`} />
-            <span class="line-tip-title"><b>#{issue.number}</b> {issue.title}</span>
-            {context && <small>{context}</small>}
+            <a href={issueHref(issue.repository, issue.number)}>
+              <span class={`andon andon--${done ? "run" : BOARD_SIGNALS[state]}`} />
+              <span class="line-tip-title"><b>#{issue.number}</b> {issue.title}</span>
+              {context && <small>{context}</small>}
+            </a>
           </li>
         );
       })}</ul>}
-      {station.count > listed.length && <p class="line-tip-more">{station.count - listed.length} more</p>}
-      <p class="line-tip-hint">{chosen ? "Click to show every station" : `Click to show only ${station.name}`}</p>
+      {station.count > listed.length && !chosen && <button type="button" class="line-tip-more" data-line-stage={station.id}>Show all {station.count} in {station.name}</button>}
+      {station.count > listed.length && chosen && <p class="line-tip-more">{station.count - listed.length} more on the board</p>}
+      <p class="line-tip-hint">{chosen ? "Click the station to show every station" : `Click the station to show only ${station.name}`}</p>
     </div>
   );
 }

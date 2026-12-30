@@ -2326,6 +2326,16 @@ describe("dashboard live refresh position", () => {
       await page.waitForFunction(() => location.search === "");
       expect(await shown()).toEqual({ card1: true, card2: true, pressed: "false", select: "" });
 
+      // The station's hover card stays open on the way into it, and its items open the item.
+      await station.hover();
+      const stationBox = (await station.boundingBox())!;
+      await page.mouse.move(stationBox.x + stationBox.width / 2, stationBox.y + stationBox.height + 16, { steps: 6 });
+      const tipLink = page.locator('[data-line-station="stage:before"] .line-tip-items a').filter({ hasText: "#4" });
+      expect(await tipLink.isVisible()).toBe(true);
+      await tipLink.click();
+      await page.locator("dialog.issue-details[open]").waitFor();
+      expect(new URL(page.url()).pathname).toBe("/issues/sample/4");
+
       for (const colorScheme of ["light", "dark"] as const) {
         const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme, reducedMotion: "reduce" });
         await signIn(phone, server.port);

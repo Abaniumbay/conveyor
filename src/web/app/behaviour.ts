@@ -1138,6 +1138,10 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
   });
 
+  root.addEventListener("pointerleave", (event) => {
+    if (event.target instanceof Element && event.target.matches(".line-station")) event.target.removeAttribute("data-tip-dismissed");
+  }, true);
+
   root.addEventListener("toggle", (event) => {
     const opened = event.target;
     if (opened instanceof HTMLDetailsElement && opened.open && opened.matches(".dashboard-header details")) closeHeaderPopovers(opened);
@@ -1190,6 +1194,8 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     const station = target.closest("[data-line-stage]");
     if (station) {
       const id = station.getAttribute("data-line-stage");
+      // The hover card steps aside once its station is chosen, so the board it filtered is in view; it returns on the next hover.
+      station.closest(".line-station")?.setAttribute("data-tip-dismissed", "");
       writeBoardFilters(root, { ...currentFilters(), stage: filtersFromUrl().stage === id ? null : id }, redraw);
     } else if (filtersFromUrl().stage !== null && !target.closest(STAGE_KEEPERS)) {
       // A click on an empty spot lets go of the chosen station; working with what it shows keeps it.

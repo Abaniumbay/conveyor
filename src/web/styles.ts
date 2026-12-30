@@ -172,26 +172,35 @@ export const boardPageCss = `
 .line-tip{position:absolute;top:100%;left:50%;z-index:30;display:grid;gap:.35rem;width:min(21rem,80vw);padding:.65rem .75rem;border:1px solid var(--line);border-radius:6px;background:var(--panel);box-shadow:var(--popover-shadow);color:var(--ink);font-size:var(--text-sm);text-align:left;opacity:0;visibility:hidden;pointer-events:none;translate:-50% .2rem}
 .line-station:first-child .line-tip,.line-station:nth-child(2) .line-tip{left:0;translate:0 .2rem}
 .line-station:last-child .line-tip,.line-station:nth-last-child(2) .line-tip{left:auto;right:0;translate:0 .2rem}
-.line-station:hover .line-tip,.line-station-button:focus-visible+.line-tip{opacity:1;visibility:visible}
+/* The card stays open while the pointer crosses into it or keyboard focus is inside it, so its links can be used. */
+.line-tip::before{content:"";position:absolute;left:0;right:0;bottom:100%;height:.7rem}
+.line-station:hover .line-tip,.line-station-button:focus-visible+.line-tip,.line-tip:focus-within{opacity:1;visibility:visible;pointer-events:auto}
 .line-tip p{margin:0}
 .line-tip-head{display:flex;justify-content:space-between;gap:.5rem;color:var(--steel)}
 .line-tip-head strong{color:var(--ink);font-size:var(--text-body)}
 .line-tip-summary{font-weight:600}
 .line-tip-team{color:var(--steel)}
 .line-tip-items{display:grid;gap:.4rem;margin:.15rem 0 0;padding:.45rem 0 0;border-top:1px solid var(--line);list-style:none}
-.line-tip-items li{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;column-gap:.45rem}
+.line-tip-items{gap:.1rem;margin-inline:-.35rem}
+.line-tip-items a{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:baseline;column-gap:.45rem;padding:.3rem .35rem;border-radius:4px;color:var(--ink);text-decoration:none}
+.line-tip-items a:hover,.line-tip-items a:focus-visible{background:var(--concrete);outline:0}
+.line-tip-items a:hover .line-tip-title{color:var(--signal)}
 .line-tip-items .andon{translate:0 -.05rem}
 .line-tip-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .line-tip-items small{grid-column:2;overflow:hidden;color:var(--steel);text-overflow:ellipsis;white-space:nowrap}
-.line-tip-more{color:var(--steel)}
+.line-tip-more{justify-self:start;margin:0;padding:0;border:0;background:none;color:var(--steel);font:inherit;font-size:var(--text-sm)}
+button.line-tip-more{color:var(--signal);cursor:pointer}
+button.line-tip-more:hover{text-decoration:underline}
 .line-tip-hint{padding-top:.35rem;border-top:1px solid var(--line);color:var(--steel);font-size:12px}
+.line-station[data-tip-dismissed] .line-tip{opacity:0;visibility:hidden;pointer-events:none}
 @keyframes line-beat{0%{box-shadow:0 0 0 1px var(--steel),0 0 0 0 var(--run-glow)}70%{box-shadow:0 0 0 1px var(--steel),0 0 0 9px transparent}100%{box-shadow:0 0 0 1px var(--steel),0 0 0 0 transparent}}
 @media(prefers-reduced-motion:no-preference){
 .line-station--belt-out .line-rail::after{animation:belt 2.4s linear infinite}
 .line-station--pulse .line-node{animation:line-beat 1.6s ease-out infinite}
 .line-tip{transition:opacity .14s ease,visibility .14s,translate .14s ease}
-.line-station:hover .line-tip,.line-station-button:focus-visible+.line-tip{transition-delay:.12s;translate:-50% .45rem}
-.line-station:is(:first-child,:nth-child(2),:last-child,:nth-last-child(2)):hover .line-tip{translate:0 .45rem}
+.line-tip{transition-delay:.12s}
+.line-station:hover .line-tip,.line-station-button:focus-visible+.line-tip,.line-tip:focus-within{transition-delay:.12s;translate:-50% .45rem}
+.line-station:is(:first-child,:nth-child(2),:last-child,:nth-last-child(2)) :is(.line-station-button:hover+.line-tip,.line-tip:hover,.line-station-button:focus-visible+.line-tip,.line-tip:focus-within){translate:0 .45rem}
 }
 @media(hover:none){.line-tip{display:none}}
 @media(min-width:761px){html:not([data-line=closed]) .line-body>ol{overflow:visible}}
