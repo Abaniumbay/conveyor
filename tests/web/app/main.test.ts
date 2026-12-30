@@ -223,10 +223,10 @@ async function openSystem(page: Page) {
   await page.locator(".setup-system-panel").waitFor();
 }
 
-/** Opens the item's Findings tab, as a reader does from the item page. */
+/** Opens the item's Findings tab (its row on a phone), as a reader does from the item page. */
 async function openFindings(page: Page, url: string) {
   await page.goto(`${url}/issues/sample/20`);
-  await page.locator("dialog[open] [data-detail-tab='findings']").click();
+  await page.locator("dialog[open] [data-detail-tab='findings'], dialog[open] [data-summary-section='findings'] > summary").click();
 }
 
 async function signIn(page: Page, url: string) {
@@ -397,6 +397,46 @@ describe("dashboard application", () => {
       expect(await card.locator("h3").innerText()).toBe("Writing the parser");
     } finally {
       working.stop();
+    }
+  }, 30_000);
+
+  test("on a phone the item page is one column of closed rows, with the message field at the bottom and the item's actions in Details", async () => {
+    const app = startApp({ issue: {
+      pausable: true, working: true,
+      acceptanceCriteria: [{ id: "AC-1", text: "First criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }], testPlan: null,
+      todos: { finished: 0, total: 1, skipped: 0, current: "Write it", items: [{ id: "t-1", text: "Write it", status: "in_progress" }] },
+    } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20`);
+      await page.locator("dialog[open] [data-summary-section='findings'] .summary-meta").waitFor();
+      const rows = await page.evaluate(() => [...document.querySelectorAll("dialog[open] .item-body > * > [data-summary-section]")]
+        .sort((first, second) => first.getBoundingClientRect().top - second.getBoundingClientRect().top)
+        .map((row) => ({ name: row.getAttribute("data-summary-section"), open: (row as HTMLDetailsElement).open })));
+      expect(rows.map((row) => row.name)).toEqual(["story", "findings", "acceptance-criteria", "todos", "details", "activity"]);
+      // The facts keep their own defaults; Story, Findings and Logs start closed unless the address names one.
+      expect(rows.filter((row) => row.open).map((row) => row.name)).toEqual(["acceptance-criteria", "todos"]);
+      expect(await page.locator("dialog[open] [role='tablist']").count()).toBe(0);
+
+      // The page slides in as it opens; measure where it comes to rest.
+      await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
+      const edges = await page.evaluate(() => ({
+        compose: document.querySelector("dialog[open] [data-conversation-form]")!.getBoundingClientRect().bottom,
+        nav: document.querySelector(".app-nav")!.getBoundingClientRect().top,
+      }));
+      expect(Math.abs(edges.compose - edges.nav)).toBeLessThanOrEqual(1);
+
+      expect(await page.locator("dialog[open] .details-header [data-pause-form]").count()).toBe(0);
+      expect(await page.locator("dialog[open] [data-summary-section='details'] [data-pause-form]").count()).toBe(1);
+
+      // Wider than a phone the page has its tabs again, and the actions go back to the header.
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.locator("dialog[open] [role='tablist']").waitFor();
+      expect(await page.locator("dialog[open] .details-header [data-pause-form]").count()).toBe(1);
+    } finally {
+      app.stop();
     }
   }, 30_000);
 
@@ -1168,7 +1208,8 @@ describe("dashboard application", () => {
       // Open findings come first, by priority; P1 is filled while open; the tab counts them all.
       expect(await page.locator("dialog[open] [data-finding-id]").evaluateAll((rows) => rows.map((element) => element.getAttribute("data-finding-id")))).toEqual(["finding-open", "finding-1", "finding-advisory", "finding-resolved", "finding-dismissed", "finding-withdrawn"]);
       expect(await row("finding-open").locator(".finding-priority--urgent").count()).toBe(1);
-      expect(await page.locator("dialog[open] [data-detail-tab='findings'] [data-tab-count]").textContent()).toBe(" 6");
+      // At phone width the Findings tab is a row, and the row carries the count.
+      expect(await page.locator("dialog[open] [data-summary-section='findings'] .summary-meta").textContent()).toBe("6");
       expect(await row("finding-1").locator("[data-finding-priority]").textContent()).toBe("P2");
       expect(await row("finding-1").locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
       expect(await row("finding-advisory").locator("[data-finding-priority]").textContent()).toBe("P3");

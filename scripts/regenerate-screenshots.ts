@@ -993,7 +993,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
           true,
         );
       if (name === "item detail")
-        await expectLastChildReachable(page, ".details-tabs", "[role=tab]", "Issue detail tabs");
+        await expectReachableElement(page.locator('[data-summary-section="activity"] > summary').first(), "The item's Logs row on a phone");
     }
   }
   await page.setViewportSize({ width: 1440, height: 960 });

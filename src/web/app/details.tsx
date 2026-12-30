@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
 import type { FindingViewModel, IssueActivityViewModel, IssueConversationMessageViewModel, IssueConversationViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel, SkippedReviewViewModel } from "../types";
+import { SectionScope, SummarySection } from "../disclosure";
 import { ConversationCompose, ItemTabList, ItemTabPanel, type DetailTab, type TabCounts } from "../item-tabs";
 import { orderedFindings, plainFirstLine, returnArcs, stationTimes, storyRows, type ItemState, type StoryFilter, type StoryRow, type TrackStation } from "./derive";
 import { formatDateTime, formatElapsed } from "./format";
@@ -302,7 +303,7 @@ function ActivityPanel({ issueId, activity }: { issueId: string; activity: Activ
 }
 
 /** The item's tabs with their counts: the Story, the findings and the logs. */
-export function ItemTabsLive({ id, issueId, tab, filter, revisions, csrfToken, canReclassify }: {
+export function ItemTabsLive({ id, issueId, tab, filter, revisions, csrfToken, canReclassify, phone = false }: {
   id: string;
   issueId: string;
   tab: DetailTab;
@@ -311,30 +312,51 @@ export function ItemTabsLive({ id, issueId, tab, filter, revisions, csrfToken, c
   revisions: { conversation: number | null; journey: unknown; activity: unknown };
   csrfToken: string;
   canReclassify: boolean;
+  /** Draw the tabs as closed rows, for the one column of a phone. */
+  phone?: boolean;
 }) {
+  const [logsOpen, setLogsOpen] = useState(tab === "activity");
   const conversation = useJson<IssueConversationViewModel>(`/api/issues/${encodeURIComponent(issueId)}/conversation`, true, revisions.conversation);
   const [reloads, setReloads] = useState(0);
   const journey = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, true, [revisions.journey, reloads]);
-  const activity = useActivity(issueId, tab === "activity", revisions.activity);
+  const activity = useActivity(issueId, phone ? logsOpen : tab === "activity", revisions.activity);
   const counts: TabCounts = {};
   if (conversation.data && journey.data) counts.story = { count: conversation.data.messages.length + journey.data.transitions.length + journey.data.skippedReviews.length };
   if (journey.data) counts.findings = { count: journey.data.findings.length };
   if (activity.data) counts.activity = { count: activityRuns(activity).length, more: activity.nextBefore !== null };
+  const story = <StoryPanel conversation={conversation} journey={journey} initialFilter={filter} />;
+  const findings = <FindingsPanel issueId={issueId} journey={journey} csrfToken={csrfToken} canReclassify={canReclassify} onDismissed={() => setReloads((count) => count + 1)} />;
+  if (phone) {
+    // The address that named a part of the item opens its row; every other row starts closed.
+    return (
+      <SectionScope.Provider value={id}>
+        <SummarySection name="story" class="item-row" title="Story" meta={countText(counts.story)} open={filter !== "all"}>{story}</SummarySection>
+        <SummarySection name="findings" class="item-row" title="Findings" meta={countText(counts.findings)} open={tab === "findings"}>{findings}</SummarySection>
+        <SummarySection name="activity" class="item-row" title="Logs" meta={countText(counts.activity)} open={tab === "activity"} onToggle={setLogsOpen}><ActivityPanel issueId={issueId} activity={activity} /></SummarySection>
+        <ConversationCompose id={id} />
+      </SectionScope.Provider>
+    );
+  }
   return (
     <>
       <ItemTabList id={id} shown={tab} counts={counts} />
       <ItemTabPanel id={id} tab="story" shown={tab}>
-        <StoryPanel conversation={conversation} journey={journey} initialFilter={filter} />
+        {story}
         <ConversationCompose id={id} />
       </ItemTabPanel>
       <ItemTabPanel id={id} tab="findings" shown={tab}>
-        <FindingsPanel issueId={issueId} journey={journey} csrfToken={csrfToken} canReclassify={canReclassify} onDismissed={() => setReloads((count) => count + 1)} />
+        {findings}
       </ItemTabPanel>
       <ItemTabPanel id={id} tab="activity" shown={tab}>
         <ActivityPanel issueId={issueId} activity={activity} />
       </ItemTabPanel>
     </>
   );
+}
+
+/** A row's count as its tab shows it, or nothing before it has loaded. */
+function countText(count: TabCounts[DetailTab]): string | undefined {
+  return count ? `${count.count}${count.more ? "+" : ""}` : undefined;
 }
 
 const STORY_FILTERS: readonly { filter: StoryFilter; label: string }[] = [{ filter: "all", label: "All" }, { filter: "messages", label: "Messages" }, { filter: "moves", label: "Moves" }];
