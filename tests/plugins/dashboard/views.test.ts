@@ -15,6 +15,7 @@ import { ConveyorStore } from "../../../src/db/store";
 import { createDashboard } from "../../../src/plugins/dashboard";
 import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
+import { boardSelectionFromUrl, boardViewModel } from "../../../src/web/app/derive";
 import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
 import { ItemTodos } from "../../../src/db/todos";
@@ -4013,13 +4014,14 @@ describe("a stopped item that also has a waiting approval gate", () => {
     expect(section).not.toContain("needs-you-item--approval");
     expect(section).not.toContain("Approval needed");
     expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
-    // As a board card the same item shows its stopped state, never the badge.
-    const cardHtml = renderDashboard({ ...model, needsYou: [], stages: [{ ...model.stages[0]!, issues: [model.needsYou[0]!] }] });
-    const start = cardHtml.indexOf('data-issue-id="item"');
-    const card = cardHtml.slice(cardHtml.lastIndexOf("<article", start), cardHtml.indexOf("</article>", start));
-    expect(card).toContain("andon--stop");
-    expect(card).not.toContain("Approval needed");
-    expect(card).toMatch(/data-state-word="(Blocked|Stopped|Error|Needs input|Needs intervention|Rejected)"/);
+    // On the board the browser draws, the item is not under the track: its station's panel lists it as needing you.
+    const live = renderDashboard(boardViewModel({
+      model: normalizeDashboard(model), account: { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" }, csrfToken: model.csrfToken,
+      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
+    }));
+    expect(live).not.toMatch(/<article[^>]*data-issue-id="item"/);
+    const panel = live.slice(live.indexOf('<section class="station-group" aria-label="Needs you"'));
+    expect(panel.slice(0, panel.indexOf("</section>"))).toContain('href="/issues/repo/1"');
     store.close();
   });
 });

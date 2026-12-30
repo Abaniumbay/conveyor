@@ -229,13 +229,19 @@ describe("a waiting protected-paths gate", () => {
     await w.service.close();
   });
 
-  test("the board card has the badge and no stop marker", async () => {
+  test("the board keeps the item in Needs you, not under the track, and its station's panel lists it as needing you", async () => {
     const w = await protectedWorld();
-    const { html } = page(w.service);
-    const start = html.indexOf('data-issue-id="issue"', html.indexOf('class="board'));
-    const card = html.slice(html.lastIndexOf("<article", start), html.indexOf("</article>", start));
-    expect(card).toContain('class="approval-badge">Approval needed</span>');
-    expect(card).not.toContain("andon--stop");
+    const { model } = page(w.service);
+    const live = boardViewModel({
+      model: normalizeDashboard(model), account: ACCOUNTS.admin, csrfToken: model.csrfToken,
+      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
+    });
+    const drawn = renderDashboard({ ...live, account: ACCOUNTS.admin });
+    expect(approvalRows(drawn)).toHaveLength(1);
+    expect(drawn).not.toMatch(/<article[^>]*data-issue-id="issue"/);
+    const panel = drawn.slice(drawn.indexOf('<section class="station-group" aria-label="Needs you"'));
+    expect(panel.slice(0, panel.indexOf("</section>"))).toContain(`href="/issues/${model.needsYou[0]!.repository}/${model.needsYou[0]!.number}"`);
+    expect(panel.slice(0, panel.indexOf("</section>"))).not.toContain("andon--stop");
     await w.service.close();
   });
 
