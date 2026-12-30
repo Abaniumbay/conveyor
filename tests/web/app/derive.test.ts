@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, returnArcs, stationTimes, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -156,10 +156,10 @@ describe("views", () => {
     expect(isItemPath("/graph")).toBe(false);
   });
 
-  test("opens an item on the tab an older address names", () => {
-    expect(itemTabOf("/issues/repo/7")).toBe("conversation");
-    expect(itemTabOf("/issues/repo/7/conversation")).toBe("conversation");
-    expect(itemTabOf("/issues/repo/7/journey")).toBe("journey");
+  test("opens an item on the tab and Story filter an older address names", () => {
+    expect([itemTabOf("/issues/repo/7"), storyFilterOf("/issues/repo/7")]).toEqual(["story", "all"]);
+    expect([itemTabOf("/issues/repo/7/conversation"), storyFilterOf("/issues/repo/7/conversation")]).toEqual(["story", "messages"]);
+    expect([itemTabOf("/issues/repo/7/journey"), storyFilterOf("/issues/repo/7/journey")]).toEqual(["story", "moves"]);
     expect(itemTabOf("/issues/repo/7/logs")).toBe("activity");
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/issues/repo/7/logs")).issue).toEqual({ repository: "repo", number: 7 });
   });
@@ -405,5 +405,36 @@ describe("the stations of an item's track", () => {
   test("an item outside the track (label problems, or a stage its pipeline no longer has) is at no station", () => {
     expect(statuses("attention")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
     expect(statuses("stage", "gone")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
+  });
+});
+
+describe("the item page's Story and Findings", () => {
+  const message = (id: number, createdAt: string, text = `Message ${id}`) => ({ id, stageId: null, actorType: "agent", actorId: "a", actorName: "Agent", actorTitle: null, message: text, createdAt });
+  const move = (id: string, createdAt: string) => ({ id, fromStage: "review", toStage: "implementation", kind: "correction", status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor", createdAt, completedAt: createdAt });
+  const review = (skippedAt: string) => ({ author: "someone", url: "https://example.com/review/1", skippedAt, active: true });
+  const messages = [message(1, "2026-12-01T10:00:00Z"), message(2, "2026-12-01T12:00:00Z")];
+  const moves = [move("m1", "2026-12-01T11:00:00Z")];
+  const reviews = [review("2026-12-01T13:00:00Z")];
+
+  test("Story joins messages, moves and ignored reviews, newest first", () => {
+    expect(storyRows(messages, moves, reviews, "all").map((row) => row.key)).toEqual(["review:https://example.com/review/1:2026-12-01T13:00:00Z", "message:2", "move:m1", "message:1"]);
+  });
+
+  test("the Messages filter keeps only messages, and Moves only moves and ignored reviews", () => {
+    expect(storyRows(messages, moves, reviews, "messages").map((row) => row.kind)).toEqual(["message", "message"]);
+    expect(storyRows(messages, moves, reviews, "moves").map((row) => row.kind)).toEqual(["ignored-review", "move"]);
+  });
+
+  test("a closed message row shows its first line without Markdown marks", () => {
+    expect(plainFirstLine("\n## **Quality** failed: see [the log](https://example.com/log)\nmore")).toBe("Quality failed: see the log");
+    expect(plainFirstLine("- `bun test` passed")).toBe("bun test passed");
+    expect(plainFirstLine("```\ncode\n```")).toBe("code");
+    expect(plainFirstLine("")).toBe("");
+  });
+
+  test("findings list open ones first, then by priority, without a priority last", () => {
+    const finding = (id: string, state: string, priority?: string) => ({ id, type: "general", state, author: "r", location: null, url: "https://example.com", summary: id, ...(priority ? { priority } : {}) });
+    const ordered = orderedFindings([finding("resolved-p1", "resolved", "P1"), finding("open-none", "open"), finding("open-p3", "open", "P3"), finding("open-p1", "open", "P1"), finding("dismissed-p2", "dismissed", "P2")]);
+    expect(ordered.map((entry) => entry.id)).toEqual(["open-p1", "open-p3", "open-none", "resolved-p1", "dismissed-p2"]);
   });
 });

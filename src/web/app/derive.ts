@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { DashboardAccountViewModel, DashboardViewModel, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -144,10 +144,63 @@ export function isItemPath(pathname: string): boolean {
   return ITEM_PATH.test(pathname);
 }
 
-/** The details tab an item address opens on: older links name it after the item (`/issues/<repository>/<n>/journey`). */
-export function itemTabOf(pathname: string): "conversation" | "journey" | "activity" {
+/** The tab an item address opens on: `/logs` is Logs, anything else the Story (`/conversation` and `/journey` filter it). */
+export function itemTabOf(pathname: string): "story" | "findings" | "activity" {
   const tab = ITEM_PATH.exec(pathname)?.[3];
-  return tab === "logs" ? "activity" : tab === "journey" ? tab : "conversation";
+  return tab === "logs" ? "activity" : "story";
+}
+
+export type StoryFilter = "all" | "messages" | "moves";
+
+/** The Story filter an item address opens with: `/conversation` shows the messages, `/journey` the moves. */
+export function storyFilterOf(pathname: string): StoryFilter {
+  const tab = ITEM_PATH.exec(pathname)?.[3];
+  return tab === "conversation" ? "messages" : tab === "journey" ? "moves" : "all";
+}
+
+/** One row of an item's Story: a conversation message, a stage move, or a native review ignored by the trust safeguards. */
+export type StoryRow =
+  | { kind: "message"; key: string; at: string; message: IssueConversationMessageViewModel }
+  | { kind: "move"; key: string; at: string; transition: IssueJourneyTransitionViewModel }
+  | { kind: "ignored-review"; key: string; at: string; review: SkippedReviewViewModel };
+
+/** The conversation and the journey as one list, newest first, narrowed by the filter (ignored reviews count as moves). */
+export function storyRows(
+  messages: readonly IssueConversationMessageViewModel[],
+  transitions: readonly IssueJourneyTransitionViewModel[],
+  reviews: readonly SkippedReviewViewModel[],
+  filter: StoryFilter,
+): StoryRow[] {
+  const rows: StoryRow[] = [];
+  if (filter !== "moves") for (const message of messages) rows.push({ kind: "message", key: `message:${message.id}`, at: message.createdAt, message });
+  if (filter !== "messages") {
+    for (const transition of transitions) rows.push({ kind: "move", key: `move:${transition.id}`, at: transition.createdAt, transition });
+    for (const review of reviews) rows.push({ kind: "ignored-review", key: `review:${review.url}:${review.skippedAt}`, at: review.skippedAt, review });
+  }
+  return rows.map((row, index) => ({ row, index, time: Date.parse(row.at) }))
+    .sort((left, right) => (Number.isNaN(right.time) ? 0 : right.time) - (Number.isNaN(left.time) ? 0 : left.time) || right.index - left.index)
+    .map((entry) => entry.row);
+}
+
+/** The first line of a Markdown message with its marks taken out, for a closed Story row. */
+export function plainFirstLine(markdown: string): string {
+  const line = markdown.split("\n").map((candidate) => candidate.trim()).find((candidate) => candidate.length > 0 && !/^(```|~~~|---+|\*\*\*+)$/.test(candidate)) ?? "";
+  return line
+    .replace(/^(#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+/, "")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/(\*\*|__|\*|_|~~|`)(?=\S)([^]*?\S)\1/g, "$2")
+    .replace(/`/g, "")
+    .trim();
+}
+
+const PRIORITY_ORDER: Record<string, number> = { P1: 1, P2: 2, P3: 3 };
+
+/** Findings as the Findings tab lists them: open ones first, then by priority (none last), keeping the stored order otherwise. */
+export function orderedFindings(findings: readonly FindingViewModel[]): FindingViewModel[] {
+  const rank = (finding: FindingViewModel) => [finding.state === "open" ? 0 : 1, PRIORITY_ORDER[finding.priority ?? ""] ?? 4] as const;
+  return findings.map((finding, index) => ({ finding, index, rank: rank(finding) }))
+    .sort((left, right) => left.rank[0] - right.rank[0] || left.rank[1] - right.rank[1] || left.index - right.index)
+    .map((entry) => entry.finding);
 }
 
 type ViewRoute = { view: AppView; repositoryId: string | null; agentId: string | null; runId: string | null; workerName: string | null };

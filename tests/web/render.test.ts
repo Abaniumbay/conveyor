@@ -1848,14 +1848,14 @@ describe("renderDashboard", () => {
     expect(html).toContain('href="/issues/foundation/40"');
     expect(html).not.toContain('href="https://github.com/sample/repo/issues/42"');
     expect(html).not.toContain(">Permalink</a>");
-    expect(html).toContain('data-detail-tab="conversation"');
-    expect(html).toContain("Conversation");
+    expect(html).toContain('data-detail-tab="story"');
+    expect(html).toContain(">Story</button>");
     expect(html).toContain("grid-auto-rows:max-content");
     expect(html).toContain(".agent-events{display:grid;grid-template-columns:minmax(0,1fr);flex:1;");
     expect(html).toContain("align-content:start;grid-auto-rows:max-content");
-    expect(html).toContain('data-detail-tab="journey"');
-    expect(html).toContain("Journey");
-    expect(html).toContain("Technical logs");
+    expect(html).toContain('data-detail-tab="findings"');
+    expect(html).toContain(">Findings</button>");
+    expect(html).toContain(">Logs</button>");
     expect(html).toContain('data-detail-tab="activity"');
     expect(html).not.toContain(">Details</button>");
     expect(html).not.toContain("details-button");
@@ -2834,7 +2834,7 @@ describe("the item page's facts column", () => {
     expect(html).not.toContain('data-detail-tab="summary"');
     expect(html).not.toContain("data-summary-links");
     for (const panel of html.split('data-detail-panel="').slice(1)) expect(panel.slice(0, panel.indexOf("</section>"))).not.toContain("data-summary-section");
-    expect(html).toMatch(/aria-selected="true" tabindex="0" data-detail-tab="conversation"/);
+    expect(html).toMatch(/aria-selected="true" tabindex="0" data-detail-tab="story"/);
   });
 
   test("AC-2.1, AC-4.1, AC-10.2: every row appears once, in the issue's order, each with one id of its own", () => {

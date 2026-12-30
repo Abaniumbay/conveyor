@@ -6,20 +6,22 @@
 import { serverStatusHasPressure, serverStatusMetrics } from "../server-status";
 import { updateQuotaWindow, quotaCountdown } from "../../usage/quota-time";
 import type { DetailTab } from "../render";
-import { dashboardPath, isItemPath, itemTabOf } from "./derive";
+import { dashboardPath, isItemPath, itemTabOf, storyFilterOf, type StoryFilter } from "./derive";
 import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
 export const view = {
-  tab: "conversation" as DetailTab,
+  tab: "story" as DetailTab,
+  /** The Story filter a newly opened item starts with; the address names it (`/conversation`, `/journey`). */
+  storyFilter: "all" as StoryFilter,
   trace: null as string | null,
   /** A drag or a save is moving backlog rows; redraws wait for it. */
   backlogBusy: false,
 };
 
 const detailTab = (value: string | null): DetailTab =>
-  value === "journey" || value === "activity" ? value : "conversation";
+  value === "findings" || value === "activity" ? value : "story";
 
 const FOLDED_ROWS_KEY = "conveyor-folded-rows";
 const foldedRows = new Set<string>();
@@ -566,7 +568,8 @@ function itemState(): { conveyorItem: true; from: string } {
 }
 
 function openItem(repository: string, number: string, redraw: () => void): void {
-  view.tab = "conversation";
+  view.tab = "story";
+  view.storyFilter = "all";
   history.pushState(itemState(), "", `/issues/${encodeURIComponent(repository)}/${encodeURIComponent(number)}${location.search}`);
   redraw();
 }
@@ -933,7 +936,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     return true;
   }
   if (form.matches("[data-conversation-form]")) {
-    const panel = form.closest("[data-detail-panel='conversation']");
+    const status = form.querySelector("[data-conversation-status]");
     const issueId = form.closest("dialog[data-issue-id]")?.getAttribute("data-issue-id");
     const url = issueId ? `/api/issues/${encodeURIComponent(issueId)}/conversation` : null;
     const button = form.querySelector("button[type='submit']");
@@ -943,12 +946,12 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     if (button instanceof HTMLButtonElement) button.disabled = true;
     field.value = "";
     field.disabled = true;
+    status?.replaceChildren();
     try {
       // The conversation reloads itself when the patch for the new message arrives.
       await post(url, new URLSearchParams({ message, csrf: csrfToken }));
     } catch (error) {
       field.value = message;
-      const status = panel?.querySelector("[data-conversation-status]");
       if (status) status.textContent = error instanceof Error ? error.message : "Message could not be sent. Please try again.";
     } finally {
       if (button instanceof HTMLButtonElement) button.disabled = false;
@@ -1133,7 +1136,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       if (destination) {
         event.preventDefault();
         const item = isItemPath(destination);
-        if (item) view.tab = itemTabOf(destination);
+        if (item) [view.tab, view.storyFilter] = [itemTabOf(destination), storyFilterOf(destination)];
         // An item opens over the current view; any other view starts at the top.
         history.pushState(item ? itemState() : {}, "", `${destination}${item ? location.search : url.search}${url.hash}`);
         closeHeaderPopovers();

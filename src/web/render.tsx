@@ -13,6 +13,7 @@ import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
 import { StateCard } from "./state-card";
+import { EmptyItemTabs } from "./item-tabs";
 import { LocalClock, RelativeTime } from "./times";
 import type {
   DashboardView,
@@ -209,19 +210,15 @@ function FamilySquares({ parent }: { parent: IssueCardViewModel }) {
   );
 }
 
-export type DetailTab = "conversation" | "journey" | "activity";
+export type { DetailTab } from "./item-tabs";
 
-/** The browser application's live details: the selected tab and the content of the loaded tabs. */
 export interface LiveDetails {
-  tab: DetailTab;
-  conversation: ComponentChildren;
-  journey: ComponentChildren;
-  activity: ComponentChildren;
+  /** The item's tabs with their contents, drawn into the page with the dialog's id. */
+  tabs: (id: string) => ComponentChildren;
   /** The item's own track, drawn under its header. */
   track?: ComponentChildren;
 }
 
-/** The application provides each open item's tabs; without it (a test rendering a page) they are empty and Summary is shown. */
 export const LiveDetailsContext = createContext<((issue: IssueCardViewModel) => LiveDetails) | null>(null);
 
 function itemFacts(issue: IssueCardViewModel): { label: string; value: string }[] {
@@ -323,35 +320,9 @@ function ItemActions({ issue }: { issue: IssueCardViewModel }) {
   );
 }
 
-/** The item's conversation, journey and technical logs, one tab at a time. */
+/** The item's Story, Findings and Logs, one tab at a time; empty until the application fills them. */
 function ItemTabs({ id, live }: { id: string; live: LiveDetails | null }) {
-  const shown: DetailTab = live?.tab ?? "conversation";
-  const tabProps = (tab: DetailTab) => ({ "aria-selected": shown === tab ? "true" as const : "false" as const, tabIndex: shown === tab ? 0 : -1 });
-  const conversationId = `${id}-conversation`;
-  const journeyId = `${id}-journey`;
-  const activityId = `${id}-activity`;
-  return (
-    <div class="item-tabs">
-      <nav class="details-tabs" aria-label="Issue detail sections" role="tablist">
-        <button type="button" role="tab" id={`${conversationId}-tab`} aria-controls={conversationId} {...tabProps("conversation")} data-detail-tab="conversation">Conversation</button>
-        <button type="button" role="tab" id={`${journeyId}-tab`} aria-controls={journeyId} {...tabProps("journey")} data-detail-tab="journey">Journey</button>
-        <button type="button" role="tab" id={`${activityId}-tab`} aria-controls={activityId} {...tabProps("activity")} data-detail-tab="activity">Technical logs</button>
-      </nav>
-      <section id={conversationId} role="tabpanel" aria-labelledby={`${conversationId}-tab`} data-detail-panel="conversation" hidden={shown !== "conversation"}>
-        {live?.conversation}
-        <form class="conversation-compose" data-conversation-form>
-          <label for={`${conversationId}-message`}>Message to the current or next agent</label>
-          <textarea id={`${conversationId}-message`} name="message" rows={3} maxLength={4000} required placeholder="Add context or steer the work…" />
-          <div class="conversation-compose-actions">
-            <span>Shared with the next run.</span>
-            <button type="submit" class="action-button action-button--secondary">Send</button>
-          </div>
-        </form>
-      </section>
-      <section id={journeyId} role="tabpanel" aria-labelledby={`${journeyId}-tab`} data-detail-panel="journey" hidden={shown !== "journey"}>{live?.journey}</section>
-      <section id={activityId} role="tabpanel" aria-labelledby={`${activityId}-tab`} data-detail-panel="activity" hidden={shown !== "activity"}>{live?.activity}</section>
-    </div>
-  );
+  return <div class="item-tabs">{live ? live.tabs(id) : <EmptyItemTabs id={id} />}</div>;
 }
 
 /** The facts beside the tabs, as rows that open: criteria, todos, checks, approvals, linked items, constraints and details. */
