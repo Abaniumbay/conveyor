@@ -1175,7 +1175,7 @@ async function main(): Promise<void> {
     ]);
     await capture(page, baseUrl, "item", "/issues/demo/1", [
       "Ship a reliable dashboard overview",
-      "Acceptance criteria", "Needs attention", "Waiting",
+      "Criteria", "Needs attention", "Waiting",
     ], { prepare: openCriteria });
     await verifyPhoneLayouts(page, baseUrl);
 

@@ -1185,8 +1185,8 @@ describe("dashboard live refresh position", () => {
       expect(await evidence.getByLabel("Approved").count()).toBe(1);
       expect(await evidence.getByLabel("Manual").count()).toBe(1);
       expect(await evidence.locator("a.criterion-test-location").getAttribute("href")).toContain("/blob/verified-head/tests/web/refresh-position.test.ts#L579");
-      // AC-35.2: the link is reachable once the person opens the section and the row.
-      await evidence.locator(":scope > summary").tap();
+      // AC-35.2: the link is reachable once the person opens the row; the section starts open.
+      expect(await evidence.evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
       await evidence.locator('[data-criterion-id="AC-1"] summary').tap();
       expect(await evidence.locator("a.criterion-test-location").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -1222,7 +1222,8 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await openTarget(page, server.port);
-      for (const key of ["todos", "acceptance-criteria", "relationships"]) await sectionIn(page, key).locator(":scope > summary").click();
+      expect(await openNow(page, "acceptance-criteria")).toBe(true);
+      for (const key of ["todos", "relationships"]) await sectionIn(page, key).locator(":scope > summary").click();
 
       const patched = base();
       patched.todos = todosOf(todo("a", "First todo"), todo("b", "Added later"));
@@ -1243,7 +1244,7 @@ describe("dashboard live refresh position", () => {
       labelled.labels = ["new-label"];
       revision = "r4";
       currentDashboard = dashboard(revision, [labelled]);
-      await sectionIn(page, "source-labels").waitFor();
+      await page.locator("dialog.issue-details[open] [data-source-labels]", { hasText: "new-label" }).waitFor({ state: "attached" });
       for (const key of ["todos", "acceptance-criteria", "relationships"]) expect(await openNow(page, key)).toBe(true);
     } finally {
       server.stop(true);
@@ -1265,13 +1266,13 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await openTarget(page, server.port);
-      expect(await openNow(page, "item-facts")).toBe(true);
-      await sectionIn(page, "item-facts").locator(":scope > summary").click();
+      expect(await openNow(page, "acceptance-criteria")).toBe(true);
+      await sectionIn(page, "acceptance-criteria").locator(":scope > summary").click();
 
       revision = "r2";
       currentDashboard = dashboard(revision, [base("Step two", "Second reason")]);
-      await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] .summary-meta')?.textContent?.includes("Current step") && document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] dd')?.textContent === "Step two");
-      expect(await openNow(page, "item-facts")).toBe(false);
+      await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="details"] dd')?.textContent === "Step two");
+      expect(await openNow(page, "acceptance-criteria")).toBe(false);
       // The stop card has nothing to collapse: it follows the patch.
       expect(await page.locator("dialog.issue-details[open] [data-state-card] h3").innerText()).toBe("Second reason");
     } finally {
@@ -1279,7 +1280,7 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("AC-29.1: the collapsed criteria heading follows approval progress and stays collapsed", async () => {
+  test("AC-29.1: the criteria heading a reader collapsed follows approval progress and stays collapsed", async () => {
     let revision = "r1";
     const withApproved = (approved: number) => {
       const target = issue("target", 20, "Target item");
@@ -1294,6 +1295,8 @@ describe("dashboard live refresh position", () => {
       await openTarget(page, server.port);
       const heading = sectionIn(page, "acceptance-criteria").locator(":scope > summary");
       expect(await heading.innerText()).toContain("0 of 2 approved");
+      await heading.click();
+      expect(await openNow(page, "acceptance-criteria")).toBe(false);
       for (const [count, text] of [[1, "1 of 2 approved"], [2, "2 of 2 approved"]] as const) {
         revision = `r${count + 1}`;
         currentDashboard = dashboard(revision, [withApproved(count)]);
@@ -1309,6 +1312,7 @@ describe("dashboard live refresh position", () => {
     const target = issue("target", 20, "Target item");
     target.todos = todosOf(todo("a", "Tap todo"));
     target.acceptanceCriteria = [criterion("AC-1", "Tap criterion")];
+    target.activity = "Tap step";
     const server = startDashboard({ dashboard: () => dashboard("r1", [target]), revision: () => "r1" });
     try {
       browser = await chromium.launch({ headless: true });
@@ -1316,7 +1320,7 @@ describe("dashboard live refresh position", () => {
       await signIn(page, server.port);
       await page.locator('article.issue[data-issue-id="target"] .card-open').tap();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
-      for (const [key, text] of [["todos", "Tap todo"], ["acceptance-criteria", "Tap criterion"]] as const) {
+      for (const [key, text] of [["todos", "Tap todo"], ["details", "Tap step"]] as const) {
         const heading = sectionIn(page, key).locator(":scope > summary");
         expect((await heading.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(24);
         expect(await page.getByText(text).isVisible()).toBe(false);

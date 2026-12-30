@@ -405,7 +405,7 @@ describe("indicators", () => {
     const html = withIndicators([]);
     expect(html).not.toContain('class="indicator-chips"');
     expect(html).not.toContain('data-indicator=');
-    expect(html).not.toContain('class="indicators"');
+    expect(html).not.toContain('data-summary-section="indicator-');
   });
 });
 
@@ -783,7 +783,7 @@ describe("renderDashboard", () => {
     const base = { ...dashboard, selectedIssue };
 
     const reader = renderDashboard({ ...base, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
-    expect(reader).toContain("Manual gate approvals");
+    expect(reader).toContain(">Approvals<");
     expect(reader).toContain("implementation");
     expect(reader).toContain("Configured manual requirement");
     expect(reader).toContain("merge · Entry approval");
@@ -2643,9 +2643,11 @@ describe("Summary sections", () => {
     expect(stateCardOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }))).toMatch(/<h3[^>]*>Review found two blocking findings<\/h3>/);
   });
 
-  test("AC-4.2: Manual gate approvals counts zero waiting approvals", () => {
-    expect(headingOf(renderIssueDetails(quiet({ manualGates: [gate("review", false, false)] })), "manual-gates")).toContain("0 waiting");
-    expect(headingOf(renderIssueDetails(quiet({ manualGates: [gate("a", true), gate("b", true), gate("c", false)] })), "manual-gates")).toContain("2 waiting");
+  test("AC-4.2: the Approvals row counts the required approvals, None without one, and the waiting ones", () => {
+    const none = headingOf(renderIssueDetails(quiet({ manualGates: [gate("review", false, false)] })), "manual-gates");
+    expect(none).toContain("None");
+    expect(none).not.toContain("waiting");
+    expect(headingOf(renderIssueDetails(quiet({ manualGates: [gate("a", true), gate("b", true), gate("c", false), gate("d", false, false)] })), "manual-gates")).toContain("3 required, 2 waiting");
   });
 
   test("AC-5 and AC-6: the Todos heading counts done todos, with skipped shown separately", () => {
@@ -2682,29 +2684,31 @@ describe("Summary sections", () => {
     expect(headingOf(html, "indicator-quality")).toContain("Waiting");
   });
 
-  test("AC-12: the issue fields heading counts the displayed chips", () => {
-    expect(headingOf(renderIssueDetails(quiet({ issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }, { name: "Area", value: "Web" }] })), "issue-fields")).toContain("3 fields");
-    expect(headingOf(renderIssueDetails(quiet({ issueType: null, issueFields: [{ name: "Effort", value: "Medium" }] })), "issue-fields")).toContain("1 field");
-    const typeOnly = headingOf(renderIssueDetails(quiet({ issueType: "Bug", issueFields: [] })), "issue-fields");
-    expect(typeOnly).toContain("1 field");
-    expect(typeOnly).not.toContain("1 fields");
+  test("AC-12: the Details row shows the issue type and every field", () => {
+    const both = sectionOf(renderIssueDetails(quiet({ issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }, { name: "Area", value: "Web" }] })), "details");
+    expect(both).toMatch(/<span class="source-label" data-issue-type(="true")?>Type: Feature<\/span>/);
+    expect(both).toContain("Effort: Medium");
+    expect(both).toContain("Area: Web");
+    const fieldOnly = sectionOf(renderIssueDetails(quiet({ issueType: null, issueFields: [{ name: "Effort", value: "Medium" }] })), "details");
+    expect(fieldOnly).toContain("Effort: Medium");
+    expect(fieldOnly).not.toContain("data-issue-type");
+    expect(sectionOf(renderIssueDetails(quiet({ issueType: "Bug", issueFields: [] })), "details")).toContain("Type: Bug");
   });
 
-  test("AC-13: the Source labels heading counts the labels", () => {
-    expect(headingOf(renderIssueDetails(quiet({ labels: ["feature", "priority: high", "web"] })), "source-labels")).toContain("3 labels");
-    const one = headingOf(renderIssueDetails(quiet({ labels: ["feature"] })), "source-labels");
-    expect(one).toContain("1 label");
-    expect(one).not.toContain("1 labels");
+  test("AC-13: the Details row shows every source label", () => {
+    const labels = sectionOf(renderIssueDetails(quiet({ labels: ["feature", "priority: high", "web"] })), "details");
+    expect(labels).toContain('aria-label="Source labels"');
+    for (const label of ["feature", "priority: high", "web"]) expect(labels).toContain(`<span class="source-label">${label}</span>`);
   });
 
-  test("AC-14.2: the Item facts heading names only the facts that are available", () => {
-    const note = headingOf(renderIssueDetails(quiet({ reason: "Note from source" })), "item-facts");
-    expect(note).toContain("Source note");
-    for (const absent of ["Usage", "Duration", "Current step"]) expect(note).not.toContain(absent);
-    const blocked = headingOf(renderIssueDetails({ ...parent, blocked: true, reason: "stopped", activity: null, duration: null, cost: "$1" }), "item-facts");
+  test("AC-14.2: the Details row lists only the facts that are available", () => {
+    const factsOf = (html: string) => [...sectionOf(html, "details").matchAll(/<dt>([^<]*)<\/dt>/g)].map((match) => match[1]);
+    expect(factsOf(renderIssueDetails(quiet({ reason: "Note from source" })))).toEqual(["Source note"]);
+    const blocked = factsOf(renderIssueDetails({ ...parent, blocked: true, reason: "stopped", activity: null, duration: null, cost: "$1" }));
     expect(blocked).toContain("Usage");
     expect(blocked).not.toContain("Source note");
-    expect(headingOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })), "item-facts")).toMatch(/Current step.*Usage.*Duration/);
+    expect(factsOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })))).toEqual(["Current step", "Usage", "Duration"]);
+    expect(sectionOf(renderIssueDetails(quiet({ issueType: null, issueFields: [], labels: [] })), "details")).toBe("");
   });
 
   test("AC-15: the stop card shows when blocked or explained, and is absent otherwise", () => {
@@ -2722,12 +2726,13 @@ describe("Summary sections", () => {
     expect(isOpen(settled, "manual-gates")).toBe(false);
   });
 
-  test("AC-18 to AC-25: list and metadata sections start collapsed", () => {
+  test("AC-18 to AC-25: Criteria starts open and the other rows start closed", () => {
     const html = renderIssueDetails(quiet({
-      todos: todos("done", "pending"), testPlan: { cases: ruleCases, constraints: { mustNotTouch: [], reuse: ["x"], redLines: [] } },
+      working: false, todos: todos("done", "pending"), testPlan: { cases: ruleCases, constraints: { mustNotTouch: [], reuse: ["x"], redLines: [] } },
       indicators: [indicator("ci", "CI", "Passing"), indicator("quality", "Quality", "Passing")], labels: ["feature"],
     }));
-    for (const key of ["acceptance-criteria", "todos", "constraints", "relationships", "indicator-ci", "indicator-quality", "issue-fields", "source-labels"]) {
+    expect(isOpen(html, "acceptance-criteria")).toBe(true);
+    for (const key of ["todos", "constraints", "relationships", "indicator-ci", "indicator-quality", "details"]) {
       expect(sectionOf(html, key)).not.toBe("");
       expect(isOpen(html, key)).toBe(false);
     }
@@ -2736,11 +2741,18 @@ describe("Summary sections", () => {
     expect(isOpen(fallback, "test-plan")).toBe(false);
   });
 
-  test("AC-26: Item facts starts open and shows its facts", () => {
+  test("AC-26: Todos starts open while the item is worked on, and a check while it runs", () => {
+    const working = renderIssueDetails(quiet({ working: true, todos: todos("done", "pending"), indicators: [indicator("ci", "CI", "Running", "running"), indicator("quality", "Quality", "Passing")] }));
+    expect(isOpen(working, "todos")).toBe(true);
+    expect(isOpen(working, "indicator-ci")).toBe(true);
+    expect(isOpen(working, "indicator-quality")).toBe(false);
+    expect(headingOf(working, "indicator-ci")).toContain("Running · 1/1");
+  });
+
+  test("AC-26.1: the Details row carries the current step", () => {
     const html = renderIssueDetails(quiet({ activity: "Running verification", duration: "3m 12s" }));
-    expect(isOpen(html, "item-facts")).toBe(true);
-    expect(sectionOf(html, "item-facts")).toContain("Current step");
-    expect(sectionOf(html, "item-facts")).toContain("Running verification");
+    expect(sectionOf(html, "details")).toContain("Current step");
+    expect(sectionOf(html, "details")).toContain("Running verification");
   });
 
   test("AC-36.1: Constraints is a section of its own, outside any Test plan", () => {
@@ -2793,18 +2805,12 @@ describe("the Needs attention filter markup", () => {
   });
 });
 
-describe("jump links in the item panel's Summary", () => {
-  const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
+describe("the item page's facts column", () => {
   const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
-  const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
-  /** The name in the heading of the top-level disclosure that carries this id on its own opening tag, else null. */
-  const titleOfId = (html: string, id: string, key: string) => {
-    const section = sectionOf(html, key);
-    if (!(section.split(">")[0] ?? "").includes(` id="${id}"`)) return null;
-    const title = section.match(/<span class="summary-title">([\s\S]*?)<\/span>/);
-    return title ? textOf(title[1]!) : null;
-  };
-  const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
+  const factsOf = (html: string) => html.slice(html.indexOf("<aside class=\"item-facts\""), html.indexOf("</aside>", html.indexOf("<aside class=\"item-facts\"")));
+  /** The rows of the facts column, in order, by their heading. */
+  const rowsOf = (html: string) => [...factsOf(html).matchAll(/<details [^>]*data-summary-section="([^"]+)"[^>]*>\s*<summary class="summary-heading"><span class="summary-title">([\s\S]*?)<\/span>/g)].map((match) => ({ key: match[1]!, title: textOf(match[2]!) }));
+  const titlesOf = (html: string) => rowsOf(html).map((row) => row.title);
   const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
   const minimal = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
     ...parent, labels: [], issueType: null, issueFields: [], todos: null, indicators: [], blocked: false, reason: null, activity: null, cost: null, duration: null,
@@ -2819,37 +2825,24 @@ describe("jump links in the item panel's Summary", () => {
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },
   });
-  const allLabels = ["Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
 
-  test("AC-1.1: one labelled row opens the Summary panel, before the status line", () => {
+  test("AC-1.1: the facts stand beside the tabs, in one column outside every tab panel, and the page has no Summary tab", () => {
     const html = renderIssueDetails(everything);
-    expect(html.split("data-summary-links").length - 1).toBe(1);
-    const summary = html.slice(html.indexOf('data-detail-panel="summary"'), html.indexOf('data-detail-panel="conversation"'));
-    expect(summary).toContain('<nav class="summary-links" aria-label="Jump to a section"');
-    expect(summary.indexOf("data-summary-links")).toBeLessThan(summary.indexOf("details-status"));
-    expect(html.slice(html.indexOf('data-detail-panel="conversation"'))).not.toContain("data-summary-links");
+    expect(html.split("data-item-facts").length - 1).toBe(1);
+    expect(html.indexOf('class="item-tabs"')).toBeLessThan(html.indexOf("data-item-facts"));
+    expect(html).not.toContain('data-detail-panel="summary"');
+    expect(html).not.toContain('data-detail-tab="summary"');
+    expect(html).not.toContain("data-summary-links");
+    for (const panel of html.split('data-detail-panel="').slice(1)) expect(panel.slice(0, panel.indexOf("</section>"))).not.toContain("data-summary-section");
+    expect(html).toMatch(/aria-selected="true" tabindex="0" data-detail-tab="conversation"/);
   });
 
-  test("AC-2.1, AC-4.1, AC-10.2: every section has one link to its single id, labelled with its heading", () => {
+  test("AC-2.1, AC-4.1, AC-10.2: every row appears once, in the issue's order, each with one id of its own", () => {
     const html = renderIssueDetails(everything);
-    const anchors = anchorsOf(html);
-    expect(anchors.map((anchor) => anchor.label)).toEqual(allLabels);
-    expect(new Set(anchors.map((anchor) => anchor.href)).size).toBe(anchors.length);
-    for (const anchor of anchors) expect(idCount(html, anchor.href)).toBe(1);
-    expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
-    // Each link resolves to the section it is named for: its target key and its heading are both written out here.
-    const expected: Record<string, string> = {
-      "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
-      todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
-    };
-    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href, anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length)), label: anchor.label }));
-    for (const target of targets) {
-      expect(target.title).toBe(target.label);
-      expect(expected[target.key]).toBe(target.label);
-    }
-    expect(targets.map((target) => target.key).sort()).toEqual(Object.keys(expected).sort());
-    expect(linkRowOf(html)).toMatch(/^<nav class="summary-links" aria-label="[^"]+"/);
-    expect(headingOf(html, "todos")).toContain("Todos");
+    expect(titlesOf(html)).toEqual(["Criteria", "Todos", "CI", "Approvals", "Linked items", "Constraints", "Test plan", "Details"]);
+    expect(rowsOf(html).map((row) => row.key)).toEqual(["acceptance-criteria", "todos", "indicator-ci", "manual-gates", "relationships", "constraints", "test-plan", "details"]);
+    for (const row of rowsOf(html)) expect(html.match(new RegExp(` id="[^"]+-section-${row.key}"`, "g"))).toHaveLength(1);
+    expect(html.split('class="summary-section').length - 1).toBe(rowsOf(html).length);
   });
 
   test("AC-2.2: two panels in one page never share an id", () => {
@@ -2862,35 +2855,28 @@ describe("jump links in the item panel's Summary", () => {
       expect(own.filter((id, index) => own.indexOf(id) !== index)).toEqual([]);
     }
     expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
-    for (const dialog of dialogs) for (const anchor of anchorsOf(dialog)) {
-      expect(dialog).toContain(`id="${anchor.href}"`);
-      expect(ids.filter((id) => id === anchor.href).length).toBe(1);
-    }
   });
 
-  test("AC-3.1: an item with few sections lists only those", () => {
-    expect(anchorsOf(renderIssueDetails(minimal())).map((anchor) => anchor.label)).toEqual(["Acceptance criteria"]);
+  test("AC-3.1: an item with few facts shows only those rows", () => {
+    expect(titlesOf(renderIssueDetails(minimal()))).toEqual(["Criteria"]);
   });
 
-  test("AC-3.2: a roll-up has no Acceptance criteria link", () => {
+  test("AC-3.2: a roll-up has no Criteria row", () => {
     const html = renderIssueDetails(minimal({ labels: ["web"], children: [one] }));
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships", "Source labels"]);
+    expect(titlesOf(html)).toEqual(["Linked items", "Details"]);
     expect(html).not.toContain('data-summary-section="acceptance-criteria"');
   });
 
-  test("AC-3.3: the smallest representable Summary (a one-child roll-up, which always has Relationships) shows a one-link row, never an empty one", () => {
-    const html = renderIssueDetails(minimal({ children: [one] }));
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships"]);
+  test("AC-3.3: the smallest facts column (a one-child roll-up, which always has Linked items) shows one row, never an empty column", () => {
+    expect(titlesOf(renderIssueDetails(minimal({ children: [one] })))).toEqual(["Linked items"]);
   });
 
-  test("AC-4.2: a user-provided section name is escaped in its link", () => {
+  test("AC-4.2: a user-provided row name is escaped in its heading", () => {
     const title = "<b>x</b> & Averyveryverylongwordaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const html = renderIssueDetails(minimal({ indicators: [indicator(title)] }));
-    expect(linkRowOf(html)).not.toContain("<b>");
-    expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
-    const anchor = anchorsOf(html).find((candidate) => candidate.label === title)!;
-    expect(titleOfId(html, anchor.href, "indicator-ci")).toBe(title);
+    expect(factsOf(html)).not.toContain("<b>x");
+    expect(headingOf(html, "indicator-ci")).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
+    expect(titlesOf(html)).toContain(title);
   });
 });
 
@@ -2993,7 +2979,7 @@ describe("Approval needed", () => {
     expect(html).not.toContain("data-approval-banner");
   });
 
-  test("the item page shows the banner before the Item facts, with the same reason, files and link, and Approve for a superuser", () => {
+  test("the item page shows the banner under the track, before the tabs and the facts, with the same reason, files and link, and Approve for a superuser", () => {
     const selected = item("a", 1, { approval: approval("protected-paths"), activity: "review", stageBadge: { name: "Review", icon: null } });
     const html = renderIssueDetails(selected, true);
     const banner = html.slice(html.indexOf("data-approval-banner"), html.indexOf("</section>", html.indexOf("data-approval-banner")));
@@ -3004,12 +2990,8 @@ describe("Approval needed", () => {
     expect(banner).toContain('<a href="https://example.com/pull/5"');
     expect(banner).toMatch(/class="approval-approve action-button action-button--primary">Approve<\/button>/);
     expect(banner).toContain('name="headSha" value="a1a1a1"');
-    const facts = html.indexOf('data-summary-section="item-facts"');
-    expect(facts).toBeGreaterThan(-1);
-    expect(html.indexOf("data-approval-banner")).toBeLessThan(facts);
-    const summary = html.indexOf('data-detail-panel="summary"');
-    expect(summary).toBeGreaterThan(-1);
-    expect(html.indexOf("data-approval-banner")).toBeGreaterThan(summary);
+    expect(html.indexOf("data-approval-banner")).toBeGreaterThan(html.indexOf('class="details-header"'));
+    expect(html.indexOf("data-approval-banner")).toBeLessThan(html.indexOf('class="item-body"'));
   });
 
   test("a non-superuser's banner has the reason and the superuser notice and no Approve", () => {
