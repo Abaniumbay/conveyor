@@ -157,7 +157,7 @@ describe("views", () => {
   });
 
   test("opens an item on the tab an older address names", () => {
-    expect(itemTabOf("/issues/repo/7")).toBe("summary");
+    expect(itemTabOf("/issues/repo/7")).toBe("conversation");
     expect(itemTabOf("/issues/repo/7/conversation")).toBe("conversation");
     expect(itemTabOf("/issues/repo/7/journey")).toBe("journey");
     expect(itemTabOf("/issues/repo/7/logs")).toBe("activity");

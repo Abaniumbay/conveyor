@@ -145,9 +145,9 @@ export function isItemPath(pathname: string): boolean {
 }
 
 /** The details tab an item address opens on: older links name it after the item (`/issues/<repository>/<n>/journey`). */
-export function itemTabOf(pathname: string): "summary" | "conversation" | "journey" | "activity" {
+export function itemTabOf(pathname: string): "conversation" | "journey" | "activity" {
   const tab = ITEM_PATH.exec(pathname)?.[3];
-  return tab === "logs" ? "activity" : tab === "conversation" || tab === "journey" ? tab : "summary";
+  return tab === "logs" ? "activity" : tab === "journey" ? tab : "conversation";
 }
 
 type ViewRoute = { view: AppView; repositoryId: string | null; agentId: string | null; runId: string | null; workerName: string | null };

@@ -12,14 +12,14 @@ import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
 export const view = {
-  tab: "summary" as DetailTab,
+  tab: "conversation" as DetailTab,
   trace: null as string | null,
   /** A drag or a save is moving backlog rows; redraws wait for it. */
   backlogBusy: false,
 };
 
 const detailTab = (value: string | null): DetailTab =>
-  value === "conversation" || value === "journey" || value === "activity" ? value : "summary";
+  value === "journey" || value === "activity" ? value : "conversation";
 
 const FOLDED_ROWS_KEY = "conveyor-folded-rows";
 const foldedRows = new Set<string>();
@@ -387,22 +387,6 @@ function themeClicked(root: ParentNode, target: Element): boolean {
   return theme !== null;
 }
 
-/** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
-function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
-  const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
-  if (!(section instanceof HTMLDetailsElement)) return;
-  section.open = true;
-  const heading = section.querySelector("summary");
-  const panel = section.closest("[data-detail-panel]");
-  const row = link.closest("[data-summary-links]");
-  if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
-  heading.focus({ preventScroll: true });
-  // On a phone the whole item page scrolls, not the panel, and the link row sticks only once it is scrolled to the top:
-  // the second step measures the row where it stuck.
-  const scroller = getComputedStyle(panel).overflowY === "visible" ? dialog : panel;
-  for (let step = 0; step < 2; step += 1) scroller.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
-}
-
 /** The connection and server status in the header, from the live state. */
 export function showConnection(root: ParentNode, state: LiveState): void {
   const status = root.querySelector("[data-server-status]");
@@ -582,7 +566,7 @@ function itemState(): { conveyorItem: true; from: string } {
 }
 
 function openItem(repository: string, number: string, redraw: () => void): void {
-  view.tab = "summary";
+  view.tab = "conversation";
   history.pushState(itemState(), "", `/issues/${encodeURIComponent(repository)}/${encodeURIComponent(number)}${location.search}`);
   redraw();
 }
@@ -1125,12 +1109,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const dialog = target.closest("dialog");
     if (dialog instanceof HTMLDialogElement) {
-      const jump = target.closest("[data-summary-link]");
-      if (jump instanceof HTMLAnchorElement) {
-        event.preventDefault();
-        jumpToSection(dialog, jump);
-        return;
-      }
       const tab = target.closest("[data-detail-tab]");
       if (tab) {
         view.tab = detailTab(tab.getAttribute("data-detail-tab"));
