@@ -933,7 +933,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
       await page.locator("main").waitFor({ state: "visible", timeout: 10_000 });
       await stabilize(page);
       if (name === "item detail")
-        await page.locator(".issue-inspector[open]").waitFor({ state: "visible" });
+        await page.locator(".item-page[open]").waitFor({ state: "visible" });
       await expectDocumentToFitPhoneViewport(page, name, width);
       await expectNonScrollerContentToFitPhoneViewport(page, name, width);
       if (name === "board") {

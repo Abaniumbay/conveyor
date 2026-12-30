@@ -334,12 +334,26 @@ function applyTrace(root: ParentNode): void {
   text.textContent = `#${focusNode.element.getAttribute("data-number") ?? ""}${state ? ` (${state})` : ""}: ${held ? `${held}. ` : "Nothing waits on it. "}${holding}`;
 }
 
+let observedSticky: { element: Element; observer: ResizeObserver } | null = null;
+
+function measureSticky(sticky: Element): void {
+  const dashboard = sticky.closest("main.dashboard");
+  if (!(dashboard instanceof HTMLElement)) return;
+  const box = sticky.getBoundingClientRect();
+  dashboard.style.setProperty("--dashboard-sticky-height", `${box.height}px`);
+  // The item page starts where the header ends on screen; the page behind it does not scroll while it is open.
+  dashboard.style.setProperty("--dashboard-sticky-bottom", `${Math.max(0, box.bottom)}px`);
+}
+
+/** Keeps `--dashboard-sticky-height` and `--dashboard-sticky-bottom` true to the header, also when it changes between redraws (a font that loads late). */
 function syncStickyHeight(root: ParentNode): void {
-  const dashboard = root.querySelector("main.dashboard");
-  const sticky = dashboard?.querySelector(".dashboard-sticky");
-  if (dashboard instanceof HTMLElement && sticky instanceof HTMLElement) {
-    dashboard.style.setProperty("--dashboard-sticky-height", `${sticky.getBoundingClientRect().height}px`);
-  }
+  const sticky = root.querySelector("main.dashboard .dashboard-sticky");
+  if (!sticky) return;
+  measureSticky(sticky);
+  if (observedSticky?.element === sticky) return;
+  observedSticky?.observer.disconnect();
+  observedSticky = { element: sticky, observer: new ResizeObserver(() => measureSticky(sticky)) };
+  observedSticky.observer.observe(sticky, { box: "border-box" });
 }
 
 /** Applies a theme button's choice, remembers it and closes the theme control. */
@@ -432,6 +446,29 @@ function restoreFocus(root: ParentNode): void {
   if (target instanceof HTMLElement || target instanceof SVGElement) target.focus({ preventScroll: true });
 }
 
+/**
+ * Shows the open item as a page over the view it was opened from: the view stays where the reader left it,
+ * inert and unscrollable, so Back returns to the same place.
+ */
+function syncItemPage(page: Element | null): void {
+  document.documentElement.toggleAttribute("data-item-open", page !== null);
+  const main = document.querySelector("main.dashboard");
+  for (const child of main?.children ?? []) {
+    if (child !== page && !child.matches(".dashboard-sticky, .page-loader")) child.toggleAttribute("inert", page !== null);
+  }
+}
+
+/** Opens an agent's profile as a modal and an item as a page, so the header and its navigation stay usable, and focuses its tab. */
+function openDialog(dialog: HTMLDialogElement, modal: boolean): void {
+  if (modal) dialog.showModal();
+  else {
+    dialog.show();
+    dialog.scrollTop = 0;
+  }
+  const tab = dialog.querySelector("[role='tab'][aria-selected='true']");
+  if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
+}
+
 /** Opens the selected item's (or agent's) dialog, closes any other, and marks the card behind it. */
 function syncDialog(root: ParentNode, agentId: string | null): void {
   const agent = agentId === null ? null : [...root.querySelectorAll("dialog[data-agent-id]")].find((dialog) => dialog.getAttribute("data-agent-id") === agentId) ?? null;
@@ -439,6 +476,7 @@ function syncDialog(root: ParentNode, agentId: string | null): void {
   // Only the dialogs the address opens are closed here; a stage's information stays open across redraws.
   for (const dialog of root.querySelectorAll("dialog.issue-details[open], dialog[data-agent-id][open]")) if (dialog !== selected && dialog instanceof HTMLDialogElement) dialog.close();
   for (const card of root.querySelectorAll(".issue.is-selected")) card.classList.remove("is-selected");
+  syncItemPage(agent ? null : selected);
   if (!(selected instanceof HTMLDialogElement)) {
     restoreFocus(root);
     return;
@@ -447,9 +485,7 @@ function syncDialog(root: ParentNode, agentId: string | null): void {
   for (const card of root.querySelectorAll(".issue[data-issue-id]")) if (card.getAttribute("data-issue-id") === issueId) card.classList.add("is-selected");
   if (!selected.open) {
     opener ??= { element: document.activeElement === document.body ? null : document.activeElement, issueId };
-    selected.showModal();
-    const tab = selected.querySelector("[role='tab'][aria-selected='true']");
-    if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
+    openDialog(selected, agent !== null);
   }
   const heading = selected.querySelector(".details-header h2");
   if (heading) document.title = `${agent ? "" : `#${selected.getAttribute("data-issue-number") ?? ""} `}${heading.textContent ?? ""} · Conveyor`;
@@ -546,6 +582,47 @@ function openItem(repository: string, number: string, redraw: () => void): void 
   view.tab = "summary";
   history.pushState(itemState(), "", `/issues/${encodeURIComponent(repository)}/${encodeURIComponent(number)}${location.search}`);
   redraw();
+}
+
+/** Escape closes an open header menu, else returns from the item page, else clears a trace. */
+function escapePressed(root: ParentNode, event: KeyboardEvent, redraw: () => void): void {
+  const open = root.querySelector(".dashboard-header details[open]");
+  if (open instanceof HTMLDetailsElement) {
+    event.preventDefault();
+    open.open = false;
+    open.querySelector("summary")?.focus();
+    return;
+  }
+  if (returnsFromItem(root, event.target)) {
+    event.preventDefault();
+    leaveItem(root, redraw);
+    return;
+  }
+  if (!root.querySelector("dialog[open]") && view.trace !== null) {
+    view.trace = null;
+    applyTrace(root);
+  }
+}
+
+/** Escape returns from the item page unless a field or a dialog over the page has the focus. */
+function returnsFromItem(root: ParentNode, target: EventTarget | null): boolean {
+  if (!root.querySelector("dialog[data-selected-issue='true'][open]") || document.querySelector(":modal")) return false;
+  return !(target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']"));
+}
+
+/** Handles the theme controls and the item page's Back; true when the click was one of them. */
+function pageControlClicked(root: ParentNode, target: Element, redraw: () => void): boolean {
+  if (themeClicked(root, target)) return true;
+  if (!target.closest("[data-item-back]")) return false;
+  leaveItem(root, redraw);
+  return true;
+}
+
+/** Closes the item page; its close event then moves the address back, as it did for the modal. */
+function leaveItem(root: ParentNode, redraw: () => void): void {
+  const page = root.querySelector("dialog[data-selected-issue='true'][open]");
+  if (page instanceof HTMLDialogElement) page.close();
+  else closeItem(redraw);
 }
 
 function closeItem(redraw: () => void): void {
@@ -1035,7 +1112,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       void cardAction(resume, resume.getAttribute("data-resume-rollup-url") ?? "", "Waiting resumed", "Resume failed · try again", csrf());
       return;
     }
-    if (themeClicked(root, target)) return;
+    if (pageControlClicked(root, target, redraw)) return;
     const fullResult = target.closest("[data-full-result-open]")?.getAttribute("data-full-result-open");
     if (fullResult) {
       const fullDialog = document.getElementById(fullResult);
@@ -1136,17 +1213,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   root.addEventListener("keydown", (event) => {
     const target = event.target;
     if (event.key === "Escape") {
-      const open = root.querySelector(".dashboard-header details[open]");
-      if (open instanceof HTMLDetailsElement) {
-        event.preventDefault();
-        open.open = false;
-        open.querySelector("summary")?.focus();
-        return;
-      }
-      if (!root.querySelector("dialog[open]") && view.trace !== null) {
-        view.trace = null;
-        applyTrace(root);
-      }
+      escapePressed(root, event, redraw);
       return;
     }
     const tab = target instanceof Element ? target.closest("[role='tab'][data-detail-tab]") : null;

@@ -280,8 +280,9 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const journeyId = `${id}-journey`;
   const activityId = `${id}-activity`;
   return (
-    <dialog class="issue-details issue-inspector" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
+    <dialog class="issue-details item-page" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
       <header class="details-header">
+        <button type="button" class="item-back" data-item-back aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" /></svg></button>
         <div>
           <p class={`details-kicker repo-color-${issue.repositoryColor}`}>
             <RepositoryBadge repository={issue.repository} />
@@ -293,9 +294,6 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
             {url && <a class="details-source-link" href={url} target="_blank" rel="noopener noreferrer">Open issue source ↗</a>}
           </p>
           <h2 id={`${id}-title`}>{issue.title}</h2>
-        </div>
-        <div class="details-header-actions">
-          <form method="dialog"><button class="dialog-close" aria-label="Close issue details">×</button></form>
         </div>
       </header>
       <nav class="details-tabs" aria-label="Issue detail sections" role="tablist">

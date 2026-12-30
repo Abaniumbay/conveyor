@@ -961,6 +961,33 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("returns from an item page to the same place on the board", async () => {
+    const revision = "revision-1";
+    const items = Array.from({ length: 24 }, (_, index) => issue(`item-${index}`, 100 + index, `Item ${index}`));
+    const server = startDashboard({ dashboard: () => dashboard(revision, items), revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await signIn(page, server.port);
+      const card = page.locator('article.issue[data-issue-id="item-18"] .card-open');
+      await card.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => window.scrollY);
+      expect(before).toBeGreaterThan(0);
+
+      await card.click();
+      await page.waitForURL("**/issues/sample/118");
+      await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.waitForURL("**/board");
+      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-item-open"));
+
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+      expect(await card.evaluate((element) => document.activeElement === element)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("refreshes the open stage badge and keeps item details usable at phone width in both themes", async () => {
     let revision = "stage-badge-1";
     let target: IssueCardViewModel = {
@@ -1509,7 +1536,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 1 of 5 active board items");
       await page.locator('article.issue[data-issue-id="alpha-card"] .card-open').click();
       expect(new URL(page.url()).search).toBe("?q=%23245");
-      await page.getByRole("button", { name: "Close" }).click();
+      await page.getByRole("button", { name: "Back", exact: true }).click();
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
       expect(await page.locator('[data-filter-search]').inputValue()).toBe("");
@@ -1953,6 +1980,8 @@ describe("dashboard live refresh position", () => {
   }, 30_000);
   test("approving a manual gate shows that it is sending, then the open item refreshes in place", async () => {
     let finishApproval: (() => void) | undefined;
+    let approvalArrived: () => void = () => {};
+    const approvalRequested = new Promise<void>((resolve) => { approvalArrived = resolve; });
     let revision = "gate-1";
     let approved = false;
     let boardRequired = false;
@@ -1963,7 +1992,7 @@ describe("dashboard live refresh position", () => {
     };
     const server = startDashboard({
       dashboard: build, revision: () => revision,
-      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; }),
+      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; approvalArrived(); }),
       setBoardApprovalRequirement: (required) => { boardRequired = required; revision = `gate-switch-${String(required)}`; },
     });
     try {
@@ -1976,6 +2005,8 @@ describe("dashboard live refresh position", () => {
       await page.locator("dialog.issue-details[open] .manual-gate-approve").click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve")?.textContent === "Approving…");
       expect(await page.locator("dialog.issue-details[open] .manual-gate-approve").isDisabled()).toBe(true);
+      // The button says Approving… before the request reaches the server; finish it only once it arrived.
+      await approvalRequested;
       finishApproval?.();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]")?.textContent?.includes("Approved by operator"));
       // Patched in place: the page was not reloaded and the dialog stayed open.
