@@ -9,17 +9,18 @@ import { z } from "zod";
 
 import type { WorkspaceContext } from "./context";
 import { defineGroup, fail, pass, type TaskArgs, type TaskDefinition } from "./contract";
-import type { TaskDeps } from "./deps";
+import type { TaskDeps, TaskStore } from "./deps";
 import type { CodeHost } from "../codehost/types";
 import type { ItemStore } from "../db/ports";
 import { ToolRequestError } from "./errors";
+import { withTodoReminder } from "./todo-reminder";
 import { linkExistingChange } from "../codehost/actions";
 import { GitPushRejectedError } from "../workspace/git";
 import { ensureWorkspace, removeWorkspace } from "../workspace/lifecycle";
 
 /** What the workspace group uses: the stored workspace, git, the worktree manager and branch cleanup on the code host. */
-export interface WorkspaceTaskDeps extends Pick<TaskDeps, "repository" | "issueId" | "git" | "workspaces" | "delivery" | "forgetChange" | "execution"> {
-  store: ItemStore;
+export interface WorkspaceTaskDeps extends Pick<TaskDeps, "repository" | "issueId" | "git" | "workspaces" | "delivery" | "forgetChange" | "execution" | "config"> {
+  store: ItemStore & Pick<TaskStore, "todos">;
   codeHost?: Pick<CodeHost, "findOpenChange" | "deleteBranch"> | null;
 }
 
@@ -185,8 +186,8 @@ const fetch = unjournaled(tool("workspace.fetch", "Fetch the repository base bra
     }
   }));
 
-const push = unjournaled(tool("workspace.push", "Push the workspace branch to origin. For a lease push with a change request, read change.get and use its headSha. Before a change request exists, fetch the base and feature branch, read refs/remotes/origin/<branch>, rebase onto origin/<baseBranch> while retaining every published change, then use that fetched feature SHA as headSha. If the lease is stale, fetch, rebase, and retry; if retained changes are missing, reconcile or reapply them before retrying (a published commit that the rebase rewrote, for example to resolve a conflict, counts as retained); if the branch does not exist, push without forceWithLease to create it.", pushInput, true,
-  async ({ deps, input }, workspace) => {
+const push = unjournaled(tool("workspace.push", "Push the workspace branch to origin. For a lease push with a change request, read change.get and use its headSha. Before a change request exists, fetch the base and feature branch, read refs/remotes/origin/<branch>, rebase onto origin/<baseBranch> while retaining every published change, then use that fetched feature SHA as headSha. If the lease is stale, fetch, rebase, and retry; if retained changes are missing, reconcile or reapply them before retrying (a published commit that the rebase rewrote, for example to resolve a conflict, counts as retained); if the branch does not exist, push without forceWithLease to create it. In an implementation run the answer also has todoReminder: the current todo, how many todos are still open, or a request to write a todo list.", pushInput, true,
+  async ({ deps, input, instance }, workspace) => {
     // An agent on a worker commits to its copy of the workspace: its commits come here first, and what origin then has goes back.
     const copy = deps.execution?.copyOf?.(workspace.path);
     await copy?.collect();
@@ -194,7 +195,7 @@ const push = unjournaled(tool("workspace.push", "Push the workspace branch to or
       await deps.git.push(workspace.path, workspace.branch, { forceWithLease: false });
       await copy?.publish();
       deps.forgetChange?.();
-      return { accepted: true };
+      return withTodoReminder(deps, instance?.stage, { accepted: true });
     }
     const expectedRemoteHead = input!.headSha!;
     const remoteHead = await deps.git.remoteBranchHead(workspace.path, workspace.branch);
@@ -224,7 +225,7 @@ const push = unjournaled(tool("workspace.push", "Push the workspace branch to or
     }
     await copy?.publish();
     deps.forgetChange?.();
-    return { accepted: true };
+    return withTodoReminder(deps, instance?.stage, { accepted: true });
   }, ["workspace"]));
 
 export const workspaceGroup = defineGroup<WorkspaceTaskDeps>("workspace", [load, ensure, pushed, cleanup, removed, get, fetch, push]);

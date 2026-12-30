@@ -543,7 +543,7 @@ describe("dashboard application", () => {
   }, 30_000);
 
   test("AC-1.1, AC-2.2: a click opens a collapsed Todos section and a second click closes it", async () => {
-    const todos = { finished: 1, skipped: 0, total: 2, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
+    const todos = { finished: 1, skipped: 0, total: 2, percent: 50, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
     const app = startApp({ issue: { todos } });
     try {
       browser = await chromium.launch();
@@ -654,7 +654,7 @@ describe("dashboard application", () => {
   const richIssue = (): Partial<IssueCardViewModel> => ({
     blocked: true, reason: "Checks failed", stopHeadline: "Checks failed", activity: "Running verification", cost: "$1", duration: "1m",
     manualGates: [{ stageId: "implementation", gateId: null, kind: "board", required: true, waiting: true, approvedBy: null, approvedAt: null }],
-    todos: { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Todo", status: "pending" }] },
+    todos: { finished: 0, skipped: 0, total: 1, percent: 0, current: null, items: [{ id: "a", text: "Todo", status: "pending" }] },
     acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")],
     testPlan: { cases: planned.cases, constraints: planned.constraints },
     parent: { id: "p", repository: "sample", number: 5, title: "Parent", url: null, satisfied: false },
@@ -697,7 +697,7 @@ describe("dashboard application", () => {
   }, 60_000);
 
   test("AC-42.1, AC-43.1: Enter and Space each open then close the focused Todos heading without scrolling", async () => {
-    const todos = { finished: 0, skipped: 0, total: 1, current: null, items: [{ id: "a", text: "Make it pass", status: "pending" as const }] };
+    const todos = { finished: 0, skipped: 0, total: 1, percent: 0, current: null, items: [{ id: "a", text: "Make it pass", status: "pending" as const }] };
     const app = startApp({ issue: { todos } });
     try {
       browser = await chromium.launch();
@@ -1508,7 +1508,7 @@ describe("Summary jump links", () => {
   const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
   const todoItems = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, text: `Todo number ${index}`, status: "pending" as const }));
   const long = (extra: Partial<IssueCardViewModel> = {}): Partial<IssueCardViewModel> => ({
-    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, skipped: 0, current: null },
+    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, percent: 0, skipped: 0, current: null },
     acceptanceCriteria: Array.from({ length: 20 }, (_, index) => criterion(`AC-${index + 1}`, `Criterion number ${index + 1}`)), ...extra,
   });
   /** Every top-level section at once, one of them with a long unbroken name. */
@@ -1854,4 +1854,89 @@ describe("Summary jump links", () => {
       app.stop();
     }
   }, 30_000);
+});
+
+describe("Implementation progress", () => {
+  const longTodo = "A very long current todo that goes on and on ".repeat(8);
+  const todos = {
+    finished: 30, total: 30, percent: 100, skipped: 0, current: longTodo,
+    items: Array.from({ length: 12 }, (_, index) => ({ id: `t${index}`, text: `${longTodo}${index}`, status: "pending" as const })),
+  };
+  const todoCard = { working: true, todos };
+  const evidenceCard = { working: true, todos: null, evidence: { linked: 12345, total: 23456, percent: 52 } };
+  const pageOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  const progressRight = (page: Page) => page.evaluate(() => Math.max(...[...document.querySelectorAll(".todo-progress")].map((element) => element.getBoundingClientRect().right)));
+
+  test("AC-44.1: at 360 px a todo card and an evidence card add no horizontal scroll", async () => {
+    browser = await chromium.launch();
+    for (const overrides of [todoCard, evidenceCard]) {
+      const app = startApp({ issue: overrides });
+      try {
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
+        await signIn(page, app.url);
+        await page.goto(app.url);
+        await page.locator(".todo-progress").first().waitFor();
+        expect(Math.max(0, await pageOverflow(page))).toBe(0);
+        expect(await progressRight(page)).toBeLessThanOrEqual(360);
+        await page.close();
+      } finally {
+        app.stop();
+      }
+    }
+  }, 30_000);
+
+  test("AC-45.1: at 360 px the Todos section with its percentage adds no horizontal scroll", async () => {
+    const app = startApp({ issue: todoCard });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20`);
+      await page.locator("dialog[open] .details-header h2").waitFor();
+      await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
+      await page.locator('dialog[open] [data-summary-section="todos"] summary').first().click();
+      const section = page.locator('dialog[open] [data-summary-section="todos"]');
+      expect(await section.innerText()).toContain("100%");
+      const fit = await page.evaluate(() => {
+        const dialog = document.querySelector("dialog[open]")!;
+        const heading = document.querySelector('dialog[open] [data-summary-section="todos"] summary')!.getBoundingClientRect();
+        return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth, dialog: dialog.scrollWidth - dialog.clientWidth, right: heading.right };
+      });
+      expect({ page: Math.max(0, fit.page), dialog: Math.max(0, fit.dialog) }).toEqual({ page: 0, dialog: 0 });
+      expect(fit.right).toBeLessThanOrEqual(360);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-46.1 and AC-47.1: progress text uses the themed foreground in the light and the dark theme", async () => {
+    browser = await chromium.launch();
+    const inks: string[] = [];
+    for (const colorScheme of ["light", "dark"] as const) {
+      for (const [overrides, selectors] of [[todoCard, [".todo-progress-count", ".todo-progress-percent"]], [evidenceCard, [".todo-progress-count", ".todo-progress-percent", ".todo-progress-label"]]] as const) {
+        const app = startApp({ issue: overrides });
+        try {
+          const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme });
+          await signIn(page, app.url);
+          await page.goto(app.url);
+          await page.locator(".todo-progress").first().waitFor();
+          const colors = await page.evaluate((names) => {
+            const probe = document.createElement("span");
+            probe.style.color = "var(--ink)";
+            document.body.append(probe);
+            const ink = getComputedStyle(probe).color;
+            probe.remove();
+            return { ink, text: names.map((name) => [name, getComputedStyle(document.querySelector(`.todo-progress ${name}`)!).color]) };
+          }, [...selectors]);
+          for (const [name, color] of colors.text) expect({ colorScheme, name, color }).toEqual({ colorScheme, name, color: colors.ink });
+          inks.push(`${colorScheme}:${colors.ink}`);
+          await page.close();
+        } finally {
+          app.stop();
+        }
+      }
+    }
+    expect(new Set(inks.filter((entry) => entry.startsWith("light")).map((entry) => entry.slice(6))).size).toBe(1);
+    expect(inks.find((entry) => entry.startsWith("dark"))!.slice(5)).not.toBe(inks.find((entry) => entry.startsWith("light"))!.slice(6));
+  }, 60_000);
 });

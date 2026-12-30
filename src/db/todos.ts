@@ -15,6 +15,8 @@ export interface TodoItem {
   text: string;
   status: TodoStatus;
   note?: string;
+  /** The item's share of the work, a positive whole number; a todo stored without one counts as 1. */
+  weight?: number | undefined;
 }
 
 export interface TodoList {
@@ -27,6 +29,8 @@ export interface TodoSummary {
   /** Terminal entries: agent-completed and Conveyor-closed work. */
   finished: number;
   total: number;
+  /** Whole percent of the work finished: 100 times the weight of finished entries over the weight of all entries, rounded down. */
+  percent: number;
   /** Entries closed by Conveyor when the owning stage passed. */
   skipped: number;
   /** The item in progress, or else the next pending one; null when every item is terminal. */
@@ -78,10 +82,14 @@ export class ItemTodos {
 export function summarizeTodos(items: readonly TodoItem[]): TodoSummary | null {
   if (items.length === 0) return null;
   const current = items.find((item) => item.status === "in_progress") ?? items.find((item) => item.status === "pending");
+  const weightOf = (item: TodoItem) => item.weight ?? 1;
+  const totalWeight = items.reduce((sum, item) => sum + weightOf(item), 0);
+  const finishedWeight = items.reduce((sum, item) => sum + (item.status === "done" || item.status === "skipped" ? weightOf(item) : 0), 0);
   const skipped = items.filter((item) => item.status === "skipped").length;
   return {
     finished: items.filter((item) => item.status === "done" || item.status === "skipped").length,
     total: items.length,
+    percent: Math.floor((100 * finishedWeight) / totalWeight),
     skipped,
     current: current?.text ?? null,
   };

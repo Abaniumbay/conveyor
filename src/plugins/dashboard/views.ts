@@ -16,6 +16,7 @@ import { runningMachines } from "../../app/running-machines";
 import { itemTransitions } from "../../app/item-history";
 import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
+import { stageIdHasRole } from "../../config/stage-roles";
 import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
 import { STOPPED_ISSUE_STATES, unknownApprovalLabels, unknownApprovalWarning } from "../../core/issue-state";
@@ -26,7 +27,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -110,6 +111,14 @@ function approvalNeeded(gate: ManualGateViewModel, stageName: string, changeUrl:
 function todosView(items: readonly TodoItem[]): IssueTodosViewModel | null {
   const summary = summarizeTodos(items);
   return summary ? { ...summary, items } : null;
+}
+
+/** The criteria with a linked test out of the current non-manual criteria, or null when there are none to count. */
+function evidenceView(criteria: ReadonlyArray<{ manual: boolean; tests: readonly unknown[] }>): IssueEvidenceViewModel | null {
+  const counted = criteria.filter((criterion) => !criterion.manual);
+  if (counted.length === 0) return null;
+  const linked = counted.filter((criterion) => criterion.tests.length > 0).length;
+  return { linked, total: counted.length, percent: Math.floor((100 * linked) / counted.length) };
 }
 
 /** Builds the dashboard's view models from what it reads; it holds no state of its own. */
@@ -436,7 +445,7 @@ export class DashboardViews {
         testPlan: testPlanView(issue.body),
         manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNames),
         csrfToken,
-        todos: todosView(todos.get(issue.id)?.items ?? []),
+        ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
         stage: issue.projectedStage,
         stageBadge: stageBadgeFor(issue, state),
         searchActors: issue.projectedStage
@@ -1235,7 +1244,7 @@ export class DashboardViews {
       testPlan: testPlanView(issue.body),
       manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken,
-      todos: todosView(todos.get(issue.id)?.items ?? []),
+      ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
       stage: issue.projectedStage,
       stageBadge,
       searchActors: issue.projectedStage ? actorsForStage(issue.projectedStage) : [],
@@ -1462,6 +1471,12 @@ export class DashboardViews {
     const stageIds = (repository ? this.#config.pipelines[repository.pipeline]?.stages ?? [] : []).map((stage) => stage.id);
     const warnings = unknownApprovalLabels(this.#config.labels, stageIds, issue.labels).map(unknownApprovalWarning);
     return warnings.length > 0 ? { approvalWarnings: warnings } : {};
+  }
+
+  /** The todo progress, or the criteria-with-tests progress an implementation item shows while it has no todo list. */
+  #progressOf(issue: StoredIssue, items: readonly TodoItem[]): { todos: IssueTodosViewModel | null; evidence: IssueEvidenceViewModel | null } {
+    const implementing = items.length === 0 && stageIdHasRole(this.#config, issue.repositoryId, issue.projectedStage ?? undefined, "implementation");
+    return { todos: todosView(items), evidence: implementing ? evidenceView(this.#sources.criterionApprovalStates(issue)) : null };
   }
 
   /** Whether an open paused item can safely be resumed by removing the paused label. */

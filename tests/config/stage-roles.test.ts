@@ -7,13 +7,13 @@ import { parse, stringify } from "yaml";
 import { loadConfig } from "../../src/config/load";
 import { hasRole, pipelineStages, stageIdHasRole, stageWithRole, type RoleStage, type StageRole } from "../../src/config/stage-roles";
 
-const ROLES: StageRole[] = ["review", "planning", "refinement"];
+const ROLES: StageRole[] = ["review", "planning", "refinement", "implementation"];
 type Raw = { id: string; actions?: Array<{ id?: string; task: string }>; "exit-gate"?: Array<{ task: string }> };
 const stageOf = (raw: Raw): RoleStage => ({ id: raw.id, actions: raw.actions, exitGate: raw["exit-gate"] });
 const rolesOf = (stage: RoleStage) => ROLES.filter((role) => hasRole(stage, role));
 
 /** The roles each stage of the shipped stage lists has: the behaviour installations had when it was chosen by stage id. */
-const EXPECTED: Record<string, StageRole[]> = { refinement: ["refinement"], planning: ["planning"], review: ["review"] };
+const EXPECTED: Record<string, StageRole[]> = { refinement: ["refinement"], planning: ["planning"], implementation: ["implementation"], review: ["review"] };
 
 describe("the roles of the packaged stages", () => {
   test("AC-30.1: the packaged stage list gives the stages with those names the roles they had, and no other stage a role", async () => {
@@ -52,9 +52,21 @@ describe("a role follows the tasks, never the id", () => {
   });
 
   test("AC-13, AC-17, AC-23, AC-24 and AC-26: a stage named for a role without its tasks has no role", () => {
-    expect(rolesOf(stages.find((stage) => stage.id === "review")!)).toEqual([]);
+    // This stage is named for a review but is configured as an implementation stage (it must push), so that is its role.
+    expect(rolesOf(stages.find((stage) => stage.id === "review")!)).toEqual(["implementation"]);
     expect(rolesOf(stages.find((stage) => stage.id === "deploy")!)).toEqual([]);
     expect(stageWithRole([{ id: "planning", actions: [{ task: "agent.run" }] }], "planning")).toBeUndefined();
+  });
+
+  test("AC-30.2: the implementation role is the stage whose exit gate requires the push, whatever its id", () => {
+    const renamed: RoleStage = { id: "build", actions: [{ task: "agent.run" }], exitGate: [{ task: "workspace.pushed" }] };
+    const named: RoleStage = { id: "implementation", actions: [{ task: "agent.run" }], exitGate: [{ task: "item.testPlanComplete" }] };
+    const config = { pipelines: { p: { stages: [renamed, named, ...stages] } }, repositories: { app: { pipeline: "p" } } };
+    expect(stageIdHasRole(config, "app", "build", "implementation")).toBe(true);
+    expect(stageIdHasRole(config, "app", "implementation", "implementation")).toBe(false);
+    expect(stageIdHasRole(config, "app", "inspect", "implementation")).toBe(false);
+    expect(stageIdHasRole(config, "app", "nowhere", "implementation")).toBe(false);
+    expect(hasRole({ id: "x", actions: [{ task: "workspace.pushed" }] }, "implementation")).toBe(false);
   });
 
   test("a findings check that only runs as an action does not make a review stage; the review decision is the exit gate's", () => {

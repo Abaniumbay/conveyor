@@ -63,7 +63,7 @@ describe("todo tools", () => {
         { id: "t2", text: "Tenant family settings endpoint", status: "in_progress", note: "admin auth first" },
         { id: "t3", text: "Lobby picker uses the family list", status: "pending" },
       ],
-      summary: { finished: 1, total: 3, skipped: 0, current: "Tenant family settings endpoint" },
+      summary: { finished: 1, total: 3, percent: 33, skipped: 0, current: "Tenant family settings endpoint" },
     });
     expect(new ItemTodos(w.store.sqlite()).get("i1")).toMatchObject({ runId: "run-1", updatedAt: "2026-10-03T10:00:00.000Z" });
   });
@@ -91,7 +91,7 @@ describe("todo tools", () => {
 
     expect(output(await w.call("todo.set", { items: [skipped, { id: "new", text: "Returned work" }] }))).toEqual({
       items: [skipped, { id: "new", text: "Returned work", status: "pending" }],
-      summary: { finished: 1, total: 2, skipped: 1, current: "Returned work" },
+      summary: { finished: 1, total: 2, percent: 50, skipped: 1, current: "Returned work" },
     });
     expect(await w.call("todo.set", { items: [{ ...skipped, note: "changed" }, { id: "new", text: "Returned work" }] })).toEqual({
       status: "fail", message: 'skipped todo id "old" is Conveyor history and must remain unchanged',
@@ -200,7 +200,84 @@ describe("todo tools", () => {
 describe("summarizeTodos", () => {
   test("counts terminal items and names the item in progress, else the next pending one", () => {
     expect(summarizeTodos([])).toBeNull();
-    expect(summarizeTodos([{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "pending" }])).toEqual({ finished: 1, total: 2, skipped: 0, current: "B" });
-    expect(summarizeTodos([{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "skipped", note: "Closed when the implementation stage passed." }])).toEqual({ finished: 2, total: 2, skipped: 1, current: null });
+    expect(summarizeTodos([{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "pending" }])).toEqual({ finished: 1, total: 2, percent: 50, skipped: 0, current: "B" });
+    expect(summarizeTodos([{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "skipped", note: "Closed when the implementation stage passed." }])).toEqual({ finished: 2, total: 2, percent: 100, skipped: 1, current: null });
+  });
+});
+
+describe("todo weights", () => {
+  const expectRejectedKeepsList = async (weight: unknown) => {
+    const w = await world();
+    await w.call("todo.set", { items: [{ id: "t1", text: "A", weight: 2 }] });
+    const before = await w.call("todo.get", {});
+    const stored = new ItemTodos(w.store.sqlite()).get("i1");
+    await expect(w.call("todo.set", { items: [{ id: "t1", text: "A", weight }] })).rejects.toThrow(/weight/);
+    expect(await w.call("todo.get", {})).toEqual(before);
+    expect(new ItemTodos(w.store.sqlite()).get("i1")).toEqual(stored);
+    expect(output(before).items[0]!.weight).toBe(2);
+  };
+
+  test("AC-1.1: a positive whole weight is stored and read back", async () => {
+    const w = await world();
+    expect((await w.call("todo.set", { items: [{ id: "t1", text: "A", weight: 3 }, { id: "t2", text: "B", weight: 1, status: "in_progress" }] })).status).toBe("pass");
+    const got = output(await w.call("todo.get", {}));
+    expect(got.items).toEqual([{ id: "t1", text: "A", status: "pending", weight: 3 }, { id: "t2", text: "B", status: "in_progress", weight: 1 }]);
+    expect(new ItemTodos(w.store.sqlite()).get("i1")!.items.map((item) => item.weight)).toEqual([3, 1]);
+  });
+
+  test("AC-2.1: an entry without a weight is accepted and counts as 1", async () => {
+    const w = await world();
+    expect((await w.call("todo.set", { items: [{ id: "t1", text: "Big", weight: 3, status: "done" }, { id: "t2", text: "No weight" }] })).status).toBe("pass");
+    const got = output(await w.call("todo.get", {}));
+    expect(got.items[1]).toEqual({ id: "t2", text: "No weight", status: "pending" });
+    expect(got.summary).toMatchObject({ percent: 75 });
+  });
+
+  test("AC-3.1: a todo stored without a weight contributes weight 1", async () => {
+    const w = await world();
+    const legacy = (id: string, status: "done" | "pending") => ({ id, text: id, status });
+    const items = [legacy("t1", "done"), legacy("t2", "pending"), legacy("t3", "pending"), legacy("t4", "pending")];
+    new ItemTodos(w.store.sqlite()).set("i1", items, null, "2026-10-02T10:00:00Z");
+    expect(output(await w.call("todo.get", {})).summary).toMatchObject({ finished: 1, total: 4, percent: 25 });
+    expect(summarizeTodos(items)).toMatchObject({ percent: 25 });
+    expect(summarizeTodos([...items.slice(0, 3), { id: "t5", text: "t5", status: "pending", weight: 3 }])).toMatchObject({ percent: 16, finished: 1, total: 4 });
+  });
+
+  test("AC-4.1: a weight of 0 is rejected and the list is kept", () => expectRejectedKeepsList(0));
+  test("AC-5.1: a negative weight is rejected and the list is kept", () => expectRejectedKeepsList(-2));
+  test("AC-6.1: a fractional weight is rejected and the list is kept", () => expectRejectedKeepsList(1.5));
+  test("AC-7.1: a string weight is rejected and the list is kept", () => expectRejectedKeepsList("2"));
+
+  test("AC-8.1: todo.update keeps the saved weight", async () => {
+    const w = await world();
+    await w.call("todo.set", { items: [{ id: "t1", text: "A", weight: 4 }, { id: "t2", text: "B", weight: 1 }] });
+    await w.call("todo.update", { id: "t1", status: "done" });
+    let got = output(await w.call("todo.get", {}));
+    expect(got.items).toEqual([{ id: "t1", text: "A", status: "done", weight: 4 }, { id: "t2", text: "B", status: "pending", weight: 1 }]);
+    expect(got.summary).toMatchObject({ percent: 80 });
+    await w.call("todo.update", { id: "t2", note: "later" });
+    got = output(await w.call("todo.get", {}));
+    expect(got.items[1]).toMatchObject({ weight: 1, note: "later" });
+  });
+
+  test("AC-9.1: the percentage is rounded down and finished/total stay unweighted counts", () => {
+    const list = (weights: number[], done: number[]) => weights.map((weight, index) => ({ id: `t${index}`, text: `T${index}`, weight, status: done.includes(index) ? "done" as const : "pending" as const }));
+    const percentOf = (weights: number[], done: number[]) => summarizeTodos(list(weights, done))!.percent;
+    expect(percentOf([1, 1, 1], [0])).toBe(33);
+    expect(percentOf([2, 1], [0])).toBe(66);
+    expect(percentOf([5, 3, 2], [0])).toBe(50);
+    expect(percentOf([3, 7], [])).toBe(0);
+    expect(percentOf([3, 7], [0, 1])).toBe(100);
+    expect(summarizeTodos(list([5, 3, 2], [0]))).toMatchObject({ finished: 1, total: 3 });
+  });
+
+  test("AC-10.1: the weight of a Conveyor-skipped todo counts as finished", async () => {
+    const w = await world();
+    const todos = new ItemTodos(w.store.sqlite());
+    todos.set("i1", [{ id: "t1", text: "A", status: "pending", weight: 3 }, { id: "t2", text: "B", status: "done", weight: 1 }, { id: "t3", text: "C", status: "pending", weight: 4 }], null, "2026-10-02T10:00:00Z");
+    todos.closeOut("i1");
+    const kept = todos.get("i1")!.items;
+    expect((await w.call("todo.set", { items: [...kept, { id: "t4", text: "D", weight: 4 }] })).status).toBe("pass");
+    expect(output(await w.call("todo.get", {})).summary).toMatchObject({ percent: 66, skipped: 2, finished: 3, total: 4 });
   });
 });

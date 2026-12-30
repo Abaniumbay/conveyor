@@ -1107,7 +1107,7 @@ describe("renderDashboard", () => {
     const working = {
       ...backlogIssue, id: "working", number: 77, working: true, stage: "implementation",
       todos: {
-        finished: 2, skipped: 1, total: 4, current: "Tenant <b>settings</b> endpoint",
+        finished: 2, percent: 50, skipped: 1, total: 4, current: "Tenant <b>settings</b> endpoint",
         items: [
           { id: "t1", text: "Shared repository", status: "done" as const },
           { id: "t2", text: "Tenant <b>settings</b> endpoint", status: "in_progress" as const, note: "admin auth first" },
@@ -1117,9 +1117,10 @@ describe("renderDashboard", () => {
       },
     };
     const html = renderDashboard({ ...dashboard, selectedIssue: working, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [backlogIssue] });
-    expect(html).toContain('aria-label="Todo progress for #77: 2 of 4 todos finished"');
-    expect(html).toContain('<meter min="0" max="4" value="2"');
+    expect(html).toContain('aria-label="Todo progress for #77: 2 of 4 todos finished, 50% of the work"');
+    expect(html).toContain('<meter min="0" max="100" value="50"');
     expect(html).toContain('<span class="todo-progress-count">2/4</span>');
+    expect(html).toContain('<span class="todo-progress-percent">50%</span>');
     expect(html).toContain('class="todo todo--skipped"');
     expect(html).toContain("Skipped · ");
     expect(html).toContain("1 of 4 done, 1 skipped");
@@ -1132,11 +1133,82 @@ describe("renderDashboard", () => {
     expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
   });
 
+  describe("progress on the card", () => {
+    const todosOf = (over: Partial<NonNullable<IssueCardViewModel["todos"]>>) => ({
+      finished: 1, percent: 50, skipped: 0, total: 2, current: "Next", items: [{ id: "a", text: "A", status: "done" as const }, { id: "b", text: "Next", status: "in_progress" as const }], ...over,
+    });
+    const cardHtml = (issue: IssueCardViewModel) => {
+      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
+      const start = html.indexOf('<div class="todo-progress');
+      return start < 0 ? "" : html.slice(start, html.indexOf("</div>", start));
+    };
+    const card = (over: Partial<IssueCardViewModel>): IssueCardViewModel => ({ ...backlogIssue, id: "c", number: 90, working: true, stage: "implementation", ...over });
+
+    test("AC-11.1: the meter fill is the weighted ratio, not finished over total", () => {
+      const fill = (percent: number) => {
+        const block = cardHtml(card({ todos: todosOf({ percent }) }));
+        const match = /<meter min="(\d+)" max="(\d+)" value="(\d+)"/.exec(block)!;
+        return Number(match[3]) / Number(match[2]);
+      };
+      expect(fill(30)).toBe(0.3);
+      expect(fill(70)).toBe(0.7);
+    });
+
+    test("AC-12.1: the unweighted count stays next to the weighted percentage", () => {
+      const block = cardHtml(card({ todos: todosOf({ finished: 1, total: 3, percent: 71 }) }));
+      expect(block).toContain('<span class="todo-progress-count">1/3</span>');
+      expect(block).toContain("71%");
+      expect(block).toContain("1 of 3 todos finished");
+    });
+
+    test("AC-13.1: the current todo is shown, escaped, in the same block as the percentage", () => {
+      const block = cardHtml(card({ todos: todosOf({ current: "Tenant <b>settings</b> endpoint", percent: 42 }) }));
+      expect(block).toContain('<span class="todo-progress-current" title="Tenant &lt;b>settings&lt;/b> endpoint">Tenant &lt;b>settings&lt;/b> endpoint</span>');
+      expect(block).toContain("42%");
+      expect(block).not.toContain("<b>settings</b>");
+    });
+
+    test("AC-14.2: a working card with every todo done shows 100%", () => {
+      const block = cardHtml(card({ todos: todosOf({ finished: 2, percent: 100, current: null, items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }] }) }));
+      expect(block).toContain("100%");
+      expect(block).toContain('max="100" value="100"');
+      expect(block).not.toContain("todo-progress-current");
+    });
+
+    test("AC-14.3: a closed-out list on a card that is not working shows no meter", () => {
+      for (const stage of ["review", "merge", "done"]) {
+        const closed = todosOf({ finished: 1, skipped: 1, total: 1, percent: 100, current: null, items: [{ id: "t1", text: "Closed", status: "skipped", note: "n" }] });
+        expect(cardHtml(card({ stage, working: false, todos: closed }))).toBe("");
+      }
+    });
+
+    test("AC-15.2: the Todos section of the details shows the percentage next to the done count", () => {
+      const html = renderDashboard({ ...dashboard, selectedIssue: card({ todos: todosOf({ percent: 33, total: 3, finished: 1, items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "pending" }, { id: "c", text: "C", status: "pending" }] }) }), backlog: [backlogIssue] });
+      const section = html.slice(html.indexOf('data-summary-section="todos"'));
+      expect(section.slice(0, section.indexOf("</ol>"))).toMatch(/1 of 3 done[^<]*33%/);
+    });
+
+    test("AC-21.1: evidence progress is labelled as criteria with linked tests, not as todos", () => {
+      const block = cardHtml(card({ todos: null, evidence: { linked: 2, total: 5, percent: 40 } }));
+      expect(block).toContain("criteria with linked tests");
+      expect(block).toContain('<span class="todo-progress-count">2/5</span>');
+      expect(block).toContain("40%");
+      expect(block).toContain('aria-label="Progress for #90: 2 of 5 criteria with linked tests, 40%"');
+      expect(block).not.toContain("todos finished");
+      expect(block).not.toContain("todo-progress-current");
+    });
+
+    test("AC-25.1: no evidence means no meter at all", () => {
+      expect(cardHtml(card({ todos: null, evidence: null }))).toBe("");
+      expect(cardHtml(card({ todos: null }))).toBe("");
+    });
+  });
+
   test("shows no card todo progress once nothing is left open, keeping the details checklist", () => {
     for (const stage of ["review", "merge", "done"]) {
       const issue = {
         ...backlogIssue, id: "later", number: 78, stage,
-        todos: { finished: 1, skipped: 1, total: 1, current: null, items: [{ id: "t1", text: "Closed", status: "skipped" as const, note: "n" }] },
+        todos: { finished: 1, skipped: 1, total: 1, percent: 100, current: null, items: [{ id: "t1", text: "Closed", status: "skipped" as const, note: "n" }] },
       };
       const html = renderDashboard({ ...dashboard, selectedIssue: issue, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
       expect(html).not.toContain('class="todo-progress"');
@@ -2597,6 +2669,7 @@ describe("Summary sections", () => {
   const todos = (...statuses: ("done" | "skipped" | "in_progress" | "pending")[]) => ({
     finished: statuses.filter((status) => status === "done" || status === "skipped").length,
     skipped: statuses.filter((status) => status === "skipped").length,
+    percent: statuses.length === 0 ? 0 : Math.floor((100 * statuses.filter((status) => status === "done" || status === "skipped").length) / statuses.length),
     total: statuses.length, current: null, items: todoItems(...statuses),
   });
   const gate = (stageId: string, waiting: boolean, required = true) => ({ stageId, gateId: null, kind: "board" as const, required, waiting, approvedBy: null, approvedAt: null });
@@ -2789,7 +2862,7 @@ describe("jump links in the item panel's Summary", () => {
   const everything = minimal({
     blocked: true, reason: "Stopped here", activity: "Running", labels: ["web"], issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }],
     dependencies: parent.dependencies,
-    todos: { items: [{ id: "a", text: "First", status: "done" }, { id: "b", text: "Second", status: "pending" }], total: 3, finished: 2, skipped: 0, current: null },
+    todos: { items: [{ id: "a", text: "First", status: "done" }, { id: "b", text: "Second", status: "pending" }], total: 3, finished: 2, percent: 66, skipped: 0, current: null },
     indicators: [indicator("CI")],
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },

@@ -13,11 +13,12 @@ import type { ChangeContext } from "./context";
 import { fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { criteriaOf } from "./item";
+import { withTodoReminder } from "./todo-reminder";
 import { citedLookups, lookupIds, lookupText, unknownLookups } from "./release-citations";
 
 /** What the criterion tasks of the change group use: approvals, test evidence, the change and the CI provider's test reports. */
 export interface ChangeCriteriaDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "run"> {
-  store: Pick<TaskStore, "getIssue" | "getCurrentPullRequest" | "criterionApprovals" | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence" | "releaseLookups">;
+  store: Pick<TaskStore, "getIssue" | "getCurrentPullRequest" | "criterionApprovals" | "criterionTestEvidence" | "replaceCriterionTestEvidence" | "refreshCriterionTestEvidence" | "releaseLookups" | "todos">;
   codeHost?: Pick<CodeHost, "getChange" | "setChangeChecklist" | "sourceFileUrl" | "readFileAtRevision"> | null;
   ci?: Pick<NonNullable<TaskDeps["ci"]>, "provider">;
 }
@@ -495,10 +496,10 @@ function recordingAnswer(deps: Deps, input: RecordEvidenceInput, headSha: string
 export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, Deps> = {
   name: "change.recordCriterionTests",
   kind: "tool",
-  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. Recording a test for a case (caseId) adds it or replaces only that case's link; links to the criterion's other cases stay, and tests without a caseId replace only the criterion's links that have no caseId. To remove a wrong link, pass remove: a list of { criterionId, caseId } or { criterionId, name, file } (name and file name a link without a caseId); a link that is not stored fails the whole call. The answer lists the linked cases (linked, per criterion of the call) and the planned cases still missing a test (missingCases, leaving out manual cases), so you can finish in the same run. A tests entry may carry baseSatisfied, a one-line reason the criterion is already satisfied on the base branch (so no test can fail there); it is shown to reviewers and replaced with the entry. It may also carry lookups, the ids of release lookups (release.latest) that prove the criterion, such as a version pinned to the latest release: each id must be a lookup recorded on the item, the checklist names each one's source, version and URL, and recording the entry again without them removes them. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed.",
+  description: "Records tests whose name appears in its file as written, optionally qualified by its class, or a permitted manual designation for item criteria. Recording a test for a case (caseId) adds it or replaces only that case's link; links to the criterion's other cases stay, and tests without a caseId replace only the criterion's links that have no caseId. To remove a wrong link, pass remove: a list of { criterionId, caseId } or { criterionId, name, file } (name and file name a link without a caseId); a link that is not stored fails the whole call. The answer lists the linked cases (linked, per criterion of the call) and the planned cases still missing a test (missingCases, leaving out manual cases), so you can finish in the same run. A tests entry may carry baseSatisfied, a one-line reason the criterion is already satisfied on the base branch (so no test can fail there); it is shown to reviewers and replaced with the entry. It may also carry lookups, the ids of release lookups (release.latest) that prove the criterion, such as a version pinned to the latest release: each id must be a lookup recorded on the item, the checklist names each one's source, version and URL, and recording the entry again without them removes them. Before a pull request exists this is an unverified claim; the review gate verifies every linked test at the pull request head. With a pull request, headSha must be its current head and the managed checklist is refreshed. In an implementation run the answer also has todoReminder: the current todo, how many todos are still open, or a request to write a todo list.",
   reads: [], writes: [], invalidates: ["change"], mutating: true, journal: false,
   input: recordEvidenceInput,
-  async run({ deps, input }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
+  async run({ deps, input, instance }: TaskArgs<unknown, RecordEvidenceInput, Deps>) {
     const refusal = evidenceRefusal(deps, input!.criteria ?? [], input!.remove ?? []);
     if (refusal) return fail(`${refusal}; no evidence was recorded`);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
@@ -507,7 +508,7 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
       const merged = mergedEvidence(deps, input!, null);
       if (merged.error !== null) return fail(`${merged.error}; no evidence was recorded`);
       deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
-      return pass(recordingAnswer(deps, input!, null));
+      return pass(withTodoReminder(deps, instance?.stage, recordingAnswer(deps, input!, null)));
     }
     if (input!.headSha === undefined) return fail("A headSha is required while a change request exists; read change.get and retry");
     const host = deps.codeHost;
@@ -519,7 +520,7 @@ export const recordCriterionTests: TaskDefinition<unknown, RecordEvidenceInput, 
     deps.store.replaceCriterionTestEvidence(deps.issueId, merged.entries);
     // The stored evidence is the source of truth and is final; the checklist is a projection that the next recording and the exit gate refresh.
     const synced = await syncChecklist(host, deps, stored.id).catch((error: unknown): SyncResult => ({ ok: false, malformed: false, message: error instanceof Error ? error.message : String(error) }));
-    const result = recordingAnswer(deps, input!, live.headSha);
+    const result = withTodoReminder(deps, instance?.stage, recordingAnswer(deps, input!, live.headSha));
     return pass(synced.ok ? result : { ...result, checklist: `Recorded, but the PR checklist could not be updated: ${synced.message}; the stored evidence is final and the checklist is refreshed by the next recording or removal, or when the evidence check passes` });
   },
 };

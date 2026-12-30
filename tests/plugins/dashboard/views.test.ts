@@ -18,6 +18,9 @@ import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/vie
 import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
 import { ItemTodos } from "../../../src/db/todos";
+import { createTaskRegistry } from "../../../src/tasks/catalogue";
+import { runTask } from "../../../src/tasks/contract";
+import { dispatchTool } from "../../../src/tasks/dispatch";
 import { ConsoleSink, type LogRecord, log } from "../../../src/log/logger";
 import { parseManagedSections } from "../../../src/source/managed-sections";
 import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/dashboard";
@@ -696,7 +699,7 @@ describe("ConveyorService dashboard", () => {
 
     const service = new ConveyorService(config, store, {} as never);
     const cards = dashboardViews(service).dashboard("csrf").stages.flatMap((stage) => stage.issues);
-    expect(cards.find((card) => card.id === "with-todos")!.todos).toEqual({ finished: 1, total: 2, skipped: 0, current: "Endpoint", items });
+    expect(cards.find((card) => card.id === "with-todos")!.todos).toEqual({ finished: 1, total: 2, percent: 50, skipped: 0, current: "Endpoint", items });
     expect(cards.find((card) => card.id === "without")!.todos).toBeNull();
     store.close();
   });
@@ -4021,5 +4024,261 @@ describe("a stopped item that also has a waiting approval gate", () => {
     expect(card).not.toContain("Approval needed");
     expect(card).toMatch(/data-state-word="(Blocked|Stopped|Error|Needs input|Needs intervention|Rejected)"/);
     store.close();
+  });
+});
+
+describe("implementation progress on the card", () => {
+  const criteriaBody = (...lines: Array<[id: string, text: string]>) => [
+    "<!-- conveyor:acceptance-criteria:start -->",
+    ...lines.map(([id, text]) => `- [ ] ${text} <!-- conveyor:criterion:${id} -->`),
+    "<!-- conveyor:acceptance-criteria:end -->",
+  ].join("\n");
+  const BODY = criteriaBody(["AC-1", "One"], ["AC-2", "Two"], ["AC-3", "Three"], ["AC-4", "[Manual] Four"]);
+  const stage = (id: string, gate: string) => ({ id, run: { type: "agent", agent: "implementer" }, actions: [{ task: "agent.run" }], exitGate: [{ task: gate }], concurrency: 1, failurePolicies: {}, afterSuccess: [] });
+
+  async function world() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-progress-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [stage("build", "workspace.pushed"), stage("inspect", "change.findingsResolved")] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    let number = 0;
+    const add = (id: string, options: { body?: string; stage?: string } = {}) => {
+      number += 1;
+      const at = options.stage ?? "build";
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/repo/issues/${number}`, title: id, body: options.body ?? BODY, sourceState: "open", sourceStateReason: null, labels: ["conveyor", `conveyor:${at}`], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage: at, state: "active", warning: null });
+      store.setStageState({ issueId: id, stageId: at, status: "ready", feedbackCycle: 0, configHash: config.hash });
+    };
+    const link = (id: string, criterionId: string, tests = 1, manual = false) => store.replaceCriterionTestEvidence(id, [{
+      criterionId, manual, baseSatisfiedReason: null, recordedHead: null, sourceLinkHead: null, recordedAt: "2026-10-01T00:00:00Z",
+      tests: manual ? [] : Array.from({ length: tests }, (_, index) => ({ name: `test ${index}`, file: "tests/a.test.ts", caseId: `${criterionId}.${index}` })),
+    }]);
+    const todos = new ItemTodos(store.sqlite());
+    const service = new ConveyorService(config, store, {} as never);
+    const module = dashboardOf(service);
+    const card = (id: string) => module.views.dashboard("csrf").stages.flatMap((entry) => entry.issues).find((issue) => issue.id === id)!;
+    return { store, config, add, link, todos, module, card, service, root };
+  }
+  type World = Awaited<ReturnType<typeof world>>;
+  const todoList = (weights: number[], done: number[] = [], inProgress?: number) => weights.map((weight, index) => ({
+    id: `t${index}`, text: `Todo ${index}`, weight, status: done.includes(index) ? "done" as const : index === inProgress ? "in_progress" as const : "pending" as const,
+  }));
+  const setTodos = (w: World, id: string, items: ReturnType<typeof todoList>) => w.todos.set(id, items, "run-1", "2026-10-03T10:00:00Z");
+
+  test("AC-9.2: the card carries the weighted whole percentage and its markup shows it", async () => {
+    const w = await world();
+    w.add("item");
+    setTodos(w, "item", todoList([1, 1, 1], [0], 1));
+    const card = w.card("item");
+    expect(card.todos).toMatchObject({ percent: 33, finished: 1, total: 3 });
+    const html = renderDashboard(w.module.views.dashboard("csrf"));
+    const block = html.slice(html.indexOf('class="todo-progress"'));
+    expect(block.slice(0, block.indexOf("</div>"))).toContain("33%");
+    w.store.close();
+  });
+
+  test("AC-14.1: completing the last open todo gives 100% and no current todo", async () => {
+    const w = await world();
+    w.add("item");
+    setTodos(w, "item", todoList([3, 1], [0], 1));
+    expect(w.card("item").todos).toMatchObject({ percent: 75 });
+    setTodos(w, "item", todoList([3, 1], [0, 1]));
+    expect(w.card("item").todos).toMatchObject({ percent: 100, current: null, finished: 2, total: 2 });
+    w.store.close();
+  });
+
+  test("AC-15.1: the details carry the same percentage as the card", async () => {
+    const w = await world();
+    w.add("item");
+    setTodos(w, "item", todoList([1, 1, 1], [0]));
+    expect(w.module.views.issueDetails("csrf", "item")!.todos!.percent).toBe(33);
+    expect(w.card("item").todos!.percent).toBe(33);
+    w.store.close();
+  });
+
+  test("AC-18.1: an implementation item without todos shows linked criteria out of the non-manual ones, with no list or an empty one", async () => {
+    const w = await world();
+    w.add("item");
+    w.link("item", "AC-1");
+    w.link("item", "AC-4", 0, true);
+    expect(w.card("item")).toMatchObject({ todos: null, evidence: { linked: 1, total: 3, percent: 33 } });
+    w.todos.set("item", [], null, "2026-10-03T10:00:00Z");
+    expect(w.card("item")).toMatchObject({ todos: null, evidence: { linked: 1, total: 3, percent: 33 } });
+    w.store.close();
+  });
+
+  test("AC-18.2: no evidence with a todo list, or outside the implementation stage", async () => {
+    const w = await world();
+    w.add("listed");
+    w.link("listed", "AC-1");
+    setTodos(w, "listed", todoList([1]));
+    expect(w.card("listed")).toMatchObject({ evidence: null, todos: { total: 1 } });
+    w.add("later", { stage: "inspect" });
+    w.link("later", "AC-1");
+    expect(w.card("later").evidence).toBeNull();
+    w.store.close();
+  });
+
+  test("AC-19.1: no list and no links shows 0 of all non-manual criteria", async () => {
+    const w = await world();
+    w.add("item");
+    expect(w.card("item").evidence).toEqual({ linked: 0, total: 3, percent: 0 });
+    w.store.close();
+  });
+
+  test("AC-20.1: the evidence percentage is rounded down, on the card too", async () => {
+    const w = await world();
+    w.add("one");
+    w.link("one", "AC-1");
+    w.add("two");
+    w.link("two", "AC-1");
+    w.link("two", "AC-2");
+    expect(w.card("one").evidence).toMatchObject({ percent: 33 });
+    expect(w.card("two").evidence).toMatchObject({ percent: 66 });
+    const html = renderDashboard(w.module.views.dashboard("csrf"));
+    expect(html).toContain("33%");
+    expect(html).toContain("66%");
+    w.store.close();
+  });
+
+  test("AC-22.1: a [Manual] criterion counts neither as linked nor in the total", async () => {
+    const w = await world();
+    w.add("item", { body: criteriaBody(["AC-1", "One"], ["AC-2", "[Manual] Two"]) });
+    w.link("item", "AC-1");
+    w.link("item", "AC-2", 0, true);
+    expect(w.card("item").evidence).toEqual({ linked: 1, total: 1, percent: 100 });
+    w.add("only-manual-linked", { body: criteriaBody(["AC-1", "One"], ["AC-2", "[Manual] Two"]) });
+    w.link("only-manual-linked", "AC-2", 0, true);
+    expect(w.card("only-manual-linked").evidence).toEqual({ linked: 0, total: 1, percent: 0 });
+    w.store.close();
+  });
+
+  test("AC-23.1: several links on one criterion count once", async () => {
+    const w = await world();
+    w.add("item", { body: criteriaBody(["AC-1", "One"], ["AC-2", "Two"]) });
+    w.link("item", "AC-1", 3);
+    expect(w.card("item").evidence).toEqual({ linked: 1, total: 2, percent: 50 });
+    w.store.close();
+  });
+
+  test("AC-24.1: links of a criterion removed from the issue count nowhere", async () => {
+    const w = await world();
+    w.add("item", { body: criteriaBody(["AC-1", "One"], ["AC-2", "Two"]) });
+    w.link("item", "AC-1");
+    w.link("item", "AC-9");
+    expect(w.card("item").evidence).toMatchObject({ linked: 1, total: 2 });
+    w.store.close();
+  });
+
+  test("AC-25.1: no non-manual criteria means no evidence meter", async () => {
+    const w = await world();
+    w.add("manual-only", { body: criteriaBody(["AC-1", "[Manual] One"]) });
+    w.add("none", { body: "" });
+    expect(w.card("manual-only").evidence).toBeNull();
+    expect(w.card("none").evidence).toBeNull();
+    const html = renderDashboard(w.module.views.dashboard("csrf"));
+    expect(html).not.toContain("criteria with linked tests");
+    w.store.close();
+  });
+
+  describe("on an open board", () => {
+    async function open(w: World) {
+      const model = w.module.feed.snapshot().model;
+      const subscription = w.module.feed.subscribe((message) => { if (message.kind === "patch") applyDashboardPatch(model, message.patch); });
+      return { model, close: () => { subscription.unsubscribe(); w.module.feed.close(); w.store.close(); } };
+    }
+    const record = (w: World, input: unknown) => dispatchTool(
+      { name: "change.recordCriterionTests", input, actor: { id: "kaveh" } as never, grant: { runId: "run-1", stageId: "build", issueScoped: true, actor: null, tasks: new Set(["change.recordCriterionTests"]) } },
+      {
+        registry: createTaskRegistry(), liveHeadSha: async () => null, store: w.store,
+        deps: () => ({ store: w.store, config: w.config, repository: { id: "repo", address: "owner/repo", folder: w.root, baseBranch: "main" }, issueId: "item" }) as never,
+      },
+    );
+
+    test("AC-16.1: completing a todo moves the percentage without a reload", async () => {
+      const w = await world();
+      w.add("item");
+      setTodos(w, "item", todoList([1, 3], [0], 1));
+      const live = await open(w);
+      expect(live.model.items.item!.todos!.percent).toBe(25);
+      const registry = createTaskRegistry();
+      const deps = { store: w.store, issueId: "item", run: { id: "run-1", actor: null } } as never;
+      await runTask(registry.require("todo.update"), { config: {}, context: {}, deps, input: { id: "t1", status: "done" }, instance: { id: "todo.update", stage: "build", idempotencyKey: "k", resumed: false } } as never);
+      await waitUntil(() => live.model.items.item!.todos!.percent === 100);
+      live.close();
+    });
+
+    test("AC-17.1: replacing the list with another total weight moves the percentage", async () => {
+      const w = await world();
+      w.add("item");
+      setTodos(w, "item", todoList([1, 1], [0]));
+      const live = await open(w);
+      expect(live.model.items.item!.todos!.percent).toBe(50);
+      const registry = createTaskRegistry();
+      const deps = { store: w.store, issueId: "item", run: { id: "run-1", actor: null } } as never;
+      const items = [{ id: "t0", text: "Todo 0", status: "done", weight: 1 }, { id: "t1", text: "Todo 1", weight: 1 }, { id: "t2", text: "Todo 2", weight: 2 }];
+      const result = await runTask(registry.require("todo.set"), { config: {}, context: {}, deps, input: { items }, instance: { id: "todo.set", stage: "build", idempotencyKey: "k", resumed: false } } as never);
+      expect(result.status).toBe("pass");
+      await waitUntil(() => live.model.items.item!.todos!.percent === 25);
+      expect(live.model.items.item!.todos).toMatchObject({ total: 3 });
+      live.close();
+    });
+
+    test("AC-26.1: the first link recorded before a pull request exists raises the count", async () => {
+      const w = await world();
+      w.add("item", { body: criteriaBody(["AC-1", "One"], ["AC-2", "Two"]) });
+      const live = await open(w);
+      expect(live.model.items.item!.evidence).toEqual({ linked: 0, total: 2, percent: 0 });
+      await record(w, { criteria: [{ criterionId: "AC-1", tests: [{ name: "does work", file: "tests/a.test.ts" }] }] });
+      await waitUntil(() => live.model.items.item!.evidence?.linked === 1);
+      expect(live.model.items.item!.evidence).toEqual({ linked: 1, total: 2, percent: 50 });
+      live.close();
+    });
+
+    test("AC-27.1: removing the last link of a counted criterion lowers the count", async () => {
+      const w = await world();
+      w.add("item", { body: criteriaBody(["AC-1", "One"], ["AC-2", "Two"]) });
+      await record(w, { criteria: [{ criterionId: "AC-1", tests: [{ name: "does work", file: "tests/a.test.ts" }] }] });
+      const live = await open(w);
+      expect(live.model.items.item!.evidence).toEqual({ linked: 1, total: 2, percent: 50 });
+      await record(w, { remove: [{ criterionId: "AC-1", name: "does work", file: "tests/a.test.ts" }] });
+      await waitUntil(() => live.model.items.item!.evidence?.linked === 0);
+      expect(live.model.items.item!.evidence).toEqual({ linked: 0, total: 2, percent: 0 });
+      live.close();
+    });
+
+    test("AC-28.1: saving the first todo list switches the card from evidence to todo progress", async () => {
+      const w = await world();
+      w.add("item");
+      w.link("item", "AC-1");
+      const live = await open(w);
+      expect(live.model.items.item!.evidence).toMatchObject({ linked: 1, total: 3 });
+      setTodos(w, "item", todoList([1]));
+      await waitUntil(() => live.model.items.item!.todos !== null);
+      expect(live.model.items.item!.todos).toMatchObject({ percent: 0, total: 1 });
+      expect(live.model.items.item!.evidence).toBeNull();
+      live.close();
+    });
+
+    test("AC-29.1: a todo-free item that leaves the implementation stage drops its evidence", async () => {
+      const w = await world();
+      w.add("item");
+      w.link("item", "AC-1");
+      const live = await open(w);
+      expect(live.model.items.item!.evidence).not.toBeNull();
+      w.store.setIssueProjection("item", { stage: "inspect", state: "active", warning: null });
+      await waitUntil(() => live.model.items.item!.evidence === null);
+      live.close();
+    });
   });
 });

@@ -18,6 +18,7 @@ import { ConveyorStore } from "../../src/db/store";
 import { ExecutionStore } from "../../src/db/journal";
 import { findingsView } from "../../src/tasks/change-findings";
 import type { ReleaseVersion } from "../../src/db/release-lookups";
+import { ItemTodos } from "../../src/db/todos";
 import { ReviewFindings } from "../../src/db/review-findings";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ChangeContext, TaskContext } from "../../src/tasks/context";
@@ -3484,5 +3485,102 @@ describe("recordCriterionTests merges links by case and removes named links", ()
     const result = await rec(bad, "a", [t("loose")]);
     expect(result.status).toBe("pass");
     expect(out(result).missingCases).toEqual([]);
+  });
+});
+
+describe("recordCriterionTests todo reminder", () => {
+  const stages = [
+    { id: "build", actions: [{ task: "agent.run" }], exitGate: [{ task: "workspace.pushed" }] },
+    { id: "inspect", actions: [], exitGate: [{ task: "change.findingsResolved" }] },
+  ];
+  const withStages = (w: Awaited<ReturnType<typeof world>>): TaskDeps => ({
+    ...w.deps, config: { pipelines: { p: { stages } }, repositories: { repo: { pipeline: "p" } } } as never,
+  });
+  const record = (w: Awaited<ReturnType<typeof world>>, stageId: string, input: unknown = { headSha: "head1", criteria: [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }] }, withHead = true) => dispatchTool(
+    { name: "change.recordCriterionTests", input, actor: { id: "kaveh" } as never, grant: { runId: "run1", stageId, issueScoped: true, actor: null, tasks: new Set(["change.recordCriterionTests"]) } },
+    { registry, deps: () => withStages(w), liveHeadSha: async () => (withHead ? "head1" : null), store: w.store },
+  ) as Promise<Record<string, unknown>>;
+  const setList = (w: Awaited<ReturnType<typeof world>>, items: Array<{ id: string; text: string; status: "pending" | "in_progress" | "done" }>) =>
+    new ItemTodos(w.store.sqlite()).set("i1", items, "run1", "2026-10-03T10:00:00.000Z");
+  const open = [{ id: "t1", text: "First", status: "done" as const }, { id: "t2", text: "Second", status: "pending" as const }, { id: "t3", text: "Third", status: "in_progress" as const }];
+
+  test("AC-30.1: the reply names the current todo, with or without a pull request", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    setList(w, open);
+    const reply = await record(w, "build");
+    expect(reply).toMatchObject({ headSha: "head1", missingCases: [] });
+    expect(reply.todoReminder).toContain('"Third"');
+    setList(w, [open[0]!, open[1]!]);
+    expect((await record(w, "build")).todoReminder).toContain('"Second"');
+    const early = await world({}, false, BODY);
+    setList(early, open);
+    const reply2 = await record(early, "build", { criteria: [{ criterionId: "a", tests: [{ name: "does work", file: "tests/a.test.ts" }] }] }, false);
+    expect(reply2).toMatchObject({ headSha: null });
+    expect(reply2.todoReminder).toContain('"Third"');
+  });
+
+  test("AC-31.1: the reply reports how many todos are still open", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    setList(w, [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "in_progress" }, { id: "c", text: "C", status: "pending" }, { id: "d", text: "D", status: "pending" }]);
+    expect(await record(w, "build")).toMatchObject({ todoReminder: expect.stringContaining("3 still open") });
+    setList(w, [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }]);
+    const done = (await record(w, "build")).todoReminder as string;
+    expect(done).toContain("0 still open");
+    expect(done).not.toContain("no todo list");
+  });
+
+  test("AC-32.1: one line that tells the agent to mark finished todos done, the same every time", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    setList(w, [{ id: "t1", text: "Only", status: "in_progress" }]);
+    const first = (await record(w, "build")).todoReminder as string;
+    expect(first).not.toContain("\n");
+    expect(first).toContain("Mark finished todos done with todo.update");
+    expect((await record(w, "build")).todoReminder).toBe(first);
+  });
+
+  test("AC-33.1: without a todo list the reply asks for one", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    for (const prepare of [() => {}, () => setList(w, [])]) {
+      prepare();
+      const text = (await record(w, "build")).todoReminder as string;
+      expect(text).toContain("no todo list");
+      expect(text).toContain("todo.set");
+      expect(text).not.toContain("still open");
+      expect(text).not.toContain("current");
+    }
+  });
+
+  test("AC-34.1: outside the implementation stage the reply has no reminder", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    for (const stageId of ["inspect", "somewhere-else"]) {
+      for (const prepare of [() => setList(w, open), () => w.store.sqlite().query("DELETE FROM item_todos").run()]) {
+        prepare();
+        const reply = await record(w, stageId);
+        expect(reply).not.toHaveProperty("todoReminder");
+        expect(Object.keys(reply).sort()).toEqual(["headSha", "linked", "missingCases"]);
+      }
+    }
+  });
+
+  test("AC-34.2: a failed recording has no reminder", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    setList(w, open);
+    const error = await record(w, "build", { headSha: "head1", criteria: [{ criterionId: "unknown", tests: [{ name: "x", file: "tests/a.test.ts" }] }] }).catch((caught: Error) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain("no evidence was recorded");
+    expect((error as Error).message).not.toContain("Third");
+    expect((error as Error).message).not.toContain("todo");
+  });
+
+  test("AC-35.1: the reminder leaves the stored list and the event log unchanged", async () => {
+    const w = await world({ body: PR_BODY }, true, BODY);
+    setList(w, open);
+    const todos = new ItemTodos(w.store.sqlite());
+    const changed = () => (w.store.sqlite().query("SELECT COUNT(*) AS n FROM events WHERE type = 'todo.changed'").get() as { n: number }).n;
+    const before = todos.get("i1");
+    const events = changed();
+    expect(await record(w, "build")).toHaveProperty("todoReminder");
+    expect(todos.get("i1")).toEqual(before);
+    expect(changed()).toBe(events);
   });
 });

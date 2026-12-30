@@ -439,16 +439,30 @@ function waitingStateWord(kind: "waiting" | "queued"): string {
 
 function TodoProgress({ issue }: { issue: IssueCardViewModel }) {
   const todos = issue.todos;
-  // Progress shows while work is open; a finished or closed-out list stays in the item's details.
-  if (!todos?.current) return null;
-  const label = `${todos.finished} of ${todos.total} todos finished`;
-  return (
-    <div class="todo-progress" aria-label={`Todo progress for #${issue.number}: ${label}`}>
-      <meter min={0} max={todos.total} value={todos.finished} aria-hidden="true" />
-      <span class="todo-progress-count">{todos.finished}/{todos.total}</span>
-      {todos.current && <span class="todo-progress-current" title={todos.current}>{todos.current}</span>}
-    </div>
-  );
+  const evidence = issue.evidence;
+  // Todo progress shows while work is open, and at 100% while the item is being worked; a closed-out list stays in the item's details.
+  if (todos && (todos.current || (issue.working && todos.skipped === 0))) {
+    const label = `${todos.finished} of ${todos.total} todos finished, ${todos.percent}% of the work`;
+    return (
+      <div class="todo-progress" aria-label={`Todo progress for #${issue.number}: ${label}`}>
+        <meter min={0} max={100} value={todos.percent} aria-hidden="true" />
+        <span class="todo-progress-count">{todos.finished}/{todos.total}</span>
+        <span class="todo-progress-percent">{todos.percent}%</span>
+        {todos.current && <span class="todo-progress-current" title={todos.current}>{todos.current}</span>}
+      </div>
+    );
+  }
+  if (!todos && evidence) {
+    return (
+      <div class="todo-progress todo-progress--evidence" aria-label={`Progress for #${issue.number}: ${evidence.linked} of ${evidence.total} criteria with linked tests, ${evidence.percent}%`}>
+        <meter min={0} max={100} value={evidence.percent} aria-hidden="true" />
+        <span class="todo-progress-count">{evidence.linked}/{evidence.total}</span>
+        <span class="todo-progress-percent">{evidence.percent}%</span>
+        <span class="todo-progress-label">criteria with linked tests</span>
+      </div>
+    );
+  }
+  return null;
 }
 
 function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewModel; gates: NonNullable<IssueCardViewModel["manualGates"]>; canManage: boolean }) {
@@ -654,7 +668,7 @@ function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
   if (!todos) return null;
   const marks = { done: "Done", in_progress: "In progress", pending: "Pending", skipped: "Skipped" } as const;
   return (
-    <SummarySection name="todos" class="todos" title="Todos" meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""}`}>
+    <SummarySection name="todos" class="todos" title="Todos" meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""} · ${todos.percent}%`}>
       <ol class="todo-list">
         {todos.items.map((item) => (
           <li class={`todo todo--${item.status}`} key={item.id}>

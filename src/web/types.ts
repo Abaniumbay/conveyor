@@ -37,10 +37,20 @@ export interface AwaitingSourceViewModel {
 export interface IssueTodosViewModel {
   finished: number;
   total: number;
+  /** Whole percent of the work done, by the todos' weights (rounded down); the same number on the card and in the details. */
+  percent: number;
   skipped: number;
   /** The item in progress, or else the next pending one; null when every item is terminal. */
   current: string | null;
   items: ReadonlyArray<{ id: string; text: string; status: "pending" | "in_progress" | "done" | "skipped"; note?: string }>;
+}
+
+/** Progress of an implementation item without todos: the non-manual criteria that have a linked test. */
+export interface IssueEvidenceViewModel {
+  linked: number;
+  total: number;
+  /** Whole percent, rounded down. */
+  percent: number;
 }
 
 export interface IssueCriterionViewModel {
@@ -136,6 +146,8 @@ export interface IssueCardViewModel {
   csrfToken?: string;
   /** The item's todo list, kept by Conveyor; null until one is written. */
   todos: IssueTodosViewModel | null;
+  /** While an implementation item has no todo list: its criteria with linked tests; null otherwise. */
+  evidence?: IssueEvidenceViewModel | null;
   /** The stage the item is in. */
   stage?: string | null;
   /** The user-facing stage label, which can differ from the stored stage in Backlog and Done. */

@@ -14,6 +14,21 @@ describe("docs/tasks.md", () => {
     }
   });
 
+  test("AC-48.1: the todo.set reference describes the optional positive-integer weight", async () => {
+    const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
+    const section = tasks.slice(tasks.indexOf("todo.set"), tasks.indexOf("todo.update"));
+    expect(section).toContain("optional weight (a positive whole number");
+    expect(renderTaskDocs(createTaskRegistry())).toBe(tasks);
+  });
+
+  test("AC-42.1 and AC-43.1: the implementation instructions ask for todo weights and say the owner reads progress from them", async () => {
+    const instructions = (await readFile(path.join(import.meta.dir, "../../examples/config/instructions/kaveh.md"), "utf8")).replaceAll(/\s+/g, " ");
+    const section = instructions.slice(instructions.indexOf("## Todo list"), instructions.indexOf("## Navigating the code"));
+    expect(section).toContain("Give each todo a `weight`: a positive whole number for its share of the work");
+    expect(section).toContain("The owner reads implementation progress, the percentage on the board card, from these weights");
+    expect(section).toContain("A todo without a weight counts as 1");
+  });
+
   test("AC-4.4 documents dependencyChainWarning and the chain warning", async () => {
     const config = (await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).replaceAll(/\s+/g, " ");
     expect(config).toContain("dependencyChainWarning: 3");
