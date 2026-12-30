@@ -181,6 +181,7 @@ const dashboard: DashboardViewModel = {
       stageId: "build",
       kind: "producer",
       startedAt: "2026-09-29T12:00:00Z",
+      agent: "Kaveh",
     }],
   },
   stages: [

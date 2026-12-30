@@ -1,3 +1,4 @@
+import type { StopCause } from "../core/stop-cause";
 import type { StopExplanationView } from "../core/stop-explanation";
 
 export type IssueTone = "active" | "success" | "warning" | "danger" | "muted";
@@ -188,6 +189,8 @@ export interface IssueCardViewModel {
   stoppedRollup: boolean;
   /** The explanation of the item's current stop (the Operator's, or Conveyor's fallback); null when the item has no current stop. */
   stopExplanation?: StopExplanationView | null;
+  /** The recorded cause of the item's current stop; null without a stop or without a recorded cause. */
+  stopCause?: StopCause | null;
   /** The first line of the recorded stop reason, cut to 300 characters; shown when the item has no explanation. */
   stopHeadline?: string | null;
 }
@@ -203,6 +206,8 @@ export interface ActiveRunViewModel {
   stageId: string;
   kind: string;
   startedAt: string;
+  /** The configured name of the agent the run was started for; null for a script or orchestration step and before the run recorded its agent. */
+  agent: string | null;
   /** The worker's name or "coordinator"; only with workers configured; null once it ended in a live patch. */
   machine?: string | null;
 }
@@ -222,6 +227,8 @@ export interface IssueRunViewModel {
   stageId: string;
   /** The step of a script entry; null for an agent run. */
   stepId: string | null;
+  /** The configured name of the agent the run was started for; null for a script step and for a run without a recorded agent. */
+  agent: string | null;
   attempt: number;
   kind: string;
   status: string;

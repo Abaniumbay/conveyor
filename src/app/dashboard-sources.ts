@@ -16,11 +16,11 @@ export type DashboardStore =
     | "getIssue" | "listIssues" | "promotionOf" | "repositoryPause" | "listDependencies" | "listDependents" | "listChildren"
     | "getActiveWorkspace" | "getCurrentPullRequest" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity"
     | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews">
-  & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopId" | "stopExplanations" | "listStageTransitions">
+  & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopId" | "stopCause" | "stopExplanations" | "listStageTransitions">
   & Pick<EvidenceStore, "todos" | "listIndicators" | "findings" | "reviewRounds">
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"
-    | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listHarnessRunEvents">
+    | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listHarnessRunEvents" | "runAgentId">
   & Pick<ConversationStore, "listOpenQuestions" | "listConversationMessages" | "latestConversationMessageIds">
   & Pick<AccountStore, "dashboardAccountByUsername">
   & WorkerStore
