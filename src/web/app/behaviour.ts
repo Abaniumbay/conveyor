@@ -8,6 +8,7 @@ import { updateQuotaWindow, quotaCountdown } from "../../usage/quota-time";
 import type { DetailTab } from "../render";
 import { dashboardPath, isItemPath, itemTabOf, storyFilterOf, type StoryFilter } from "./derive";
 import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
+import { applyNeedsYouCards, bindNeedsYouCards } from "./needs-you";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
@@ -77,38 +78,21 @@ function syncThemeControls(root: ParentNode): void {
 const narrow = () => window.matchMedia("(max-width: 760px)").matches;
 /** The sections that fold; each remembers the reader's choice in the browser. */
 const FOLD_SECTIONS = {
-  // The sections themselves: the root element carries the reader's choice as data-needs-you and data-filters.
-  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "section[data-needs-you]" },
+  // The section itself: the root element carries the reader's choice as data-filters.
   filters: { dataset: "filters", storage: "conveyor-filters", selector: "section[data-board-filters]" },
 } as const;
 type FoldSection = keyof typeof FOLD_SECTIONS;
 
-const needsYouCount = (root: ParentNode) => Number(root.querySelector("[data-needs-you]")?.getAttribute("data-count") ?? 0);
-let lastNeedsYouCount: number | null = null;
-
-function foldSectionOpen(root: ParentNode, name: FoldSection): boolean {
+function foldSectionOpen(name: FoldSection): boolean {
   const choice = document.documentElement.dataset[FOLD_SECTIONS[name].dataset];
   // Only a phone folds the filters; a wide screen always shows them.
-  if (name === "filters" && !narrow()) return true;
-  if (choice === "open" || choice === "closed") return choice === "open";
-  return !narrow() && (name !== "needs-you" || needsYouCount(root) > 0);
+  if (!narrow()) return true;
+  return choice === "open";
 }
 
 function applyFoldSections(root: ParentNode): void {
-  const count = needsYouCount(root);
-  if (root.querySelector("[data-needs-you]")) {
-    // A change between empty and non-empty starts over: it unfolds when something needs the reader
-    // and folds when nothing does, until the reader folds or opens it again.
-    if (lastNeedsYouCount !== null && (lastNeedsYouCount === 0) !== (count === 0)) {
-      const entry = FOLD_SECTIONS["needs-you"];
-      if (count > 0) document.documentElement.dataset[entry.dataset] = "open";
-      else delete document.documentElement.dataset[entry.dataset];
-      try { localStorage.removeItem(entry.storage); } catch { /* Kept for the page. */ }
-    }
-    lastNeedsYouCount = count;
-  }
   for (const name of Object.keys(FOLD_SECTIONS) as FoldSection[]) {
-    const open = foldSectionOpen(root, name);
+    const open = foldSectionOpen(name);
     root.querySelector(`[data-fold-toggle="${name}"]`)?.setAttribute("aria-expanded", open ? "true" : "false");
     const body = root.querySelector(`${FOLD_SECTIONS[name].selector} .fold-body`);
     if (body instanceof HTMLElement) body.inert = !open;
@@ -525,6 +509,7 @@ export function afterRender(root: ParentNode, agentId: string | null = null): vo
   applyBoardFilters(root);
   applyTrace(root);
   syncStickyHeight(root);
+  applyNeedsYouCards(root);
   syncDialog(root, agentId);
 }
 
@@ -1028,7 +1013,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     if (sectionToggle) {
       const name = sectionToggle.getAttribute("data-fold-toggle") as FoldSection;
       const entry = FOLD_SECTIONS[name];
-      const open = !foldSectionOpen(root, name);
+      const open = !foldSectionOpen(name);
       document.documentElement.dataset[entry.dataset] = open ? "open" : "closed";
       try { localStorage.setItem(entry.storage, open ? "open" : "closed"); } catch { /* Kept for the page. */ }
       applyFoldSections(root);
@@ -1328,7 +1313,11 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     void saveBacklogPosition(row, restore, csrf(), redraw);
   });
 
-  window.addEventListener("resize", () => syncStickyHeight(root));
+  bindNeedsYouCards(root, (form) => formFields(form, csrf()), post);
+  window.addEventListener("resize", () => {
+    syncStickyHeight(root);
+    applyNeedsYouCards(root);
+  });
   window.matchMedia("(max-width: 760px)").addEventListener("change", () => applyFoldSections(root));
   // Relative times and quota countdowns move on without new data.
   setInterval(() => {

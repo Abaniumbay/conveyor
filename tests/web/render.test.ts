@@ -513,6 +513,9 @@ const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewMo
   ...over,
 });
 
+/** The question card of the item's page, with the answer form it gives a superuser. */
+const askedPage = (question: QuestionViewModel) => renderToString(h(StateCard, { issue: { ...backlogIssue, csrfToken: "csrf-token" }, id: "item", canManage: true, live: { question } }));
+
 describe("renderDashboard", () => {
   test("shows that a view's own data is loading instead of the Board", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", viewStatus: "loading" });
@@ -852,8 +855,7 @@ describe("renderDashboard", () => {
     const base = { ...dashboard, needsYou: [selectedIssue], selectedIssue };
 
     const reader = renderDashboard({ ...base, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
-    expect(reader.match(/needs-you-item--follow-up/g)).toHaveLength(1);
-    expect(reader).toContain('class="needs-you-follow-up" aria-hidden="true">✓</span>');
+    expect(reader.match(/data-state-card="follow-up"/g)).toHaveLength(1);
     expect(reader).toContain("Set &lt;script>alert(1)&lt;/script> production config.");
     expect(reader).toContain("Announce the release.");
     expect(reader).not.toContain("<script>alert(1)</script>");
@@ -888,7 +890,7 @@ describe("renderDashboard", () => {
   });
 
   const FULL_REASON = "The same required CI failure repeated. Another automatic retry will not fix it.\n\nFirst failure: https://example.com/pull/1 at abc1234.\n\n(fail) dashboard live refresh position > keeps Recent usable";
-  const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+  const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you'), html.indexOf("</section>", html.indexOf('<section class="needs-you')));
 
   test("with an explanation the state card shows the sentence and the options, and Full result stays", () => {
     const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: explanation("CI failed twice; fix the flaky refresh test."), stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
@@ -917,18 +919,14 @@ describe("renderDashboard", () => {
     expect(dialog).toContain("(fail) dashboard live refresh position > keeps Recent usable");
   });
 
-  test("Needs you shows the what-happened sentence, or the headline when none exists, instead of the raw reason", () => {
+  test("a Needs you card heads a stop with its recorded cause, or Stopped, and leaves the sentence and the reason to the item's page", () => {
+    const atBuild = (issue: IssueCardViewModel) => needsYouList(renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [{ ...issue, boardState: "needs-you" }] }] }));
     const withSummary = { ...parent, reason: FULL_REASON, stopExplanation: explanation("Fix the flaky refresh test."), stopHeadline: "headline text" };
-    const html = renderDashboard({ ...dashboard, needsYou: [withSummary] });
-    // The reason is only in the dialog the card's "View full result" button opens, never in the card text.
-    const withoutDialogs = (markup: string) => markup.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
-    expect(needsYouList(html)).toContain("<p>Fix the flaky refresh test.</p>");
-    expect(withoutDialogs(needsYouList(html))).not.toContain("The same required CI failure");
-    expect(needsYouList(html)).toContain('data-full-result-open="needs-you-result-');
-    const headlineOnly = { ...parent, reason: FULL_REASON, stopExplanation: null, stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
-    const second = needsYouList(renderDashboard({ ...dashboard, needsYou: [headlineOnly] }));
-    expect(second).toContain("<p>The same required CI failure repeated. Another automatic retry will not fix it.</p>");
-    expect(withoutDialogs(second)).not.toContain("keeps Recent usable");
+    const card = atBuild(withSummary);
+    expect(card).toContain(">Stopped</h3>");
+    expect(card).not.toContain("Fix the flaky refresh test.");
+    expect(card).not.toContain("The same required CI failure");
+    expect(atBuild({ ...withSummary, stopCause: "Flaky test" })).toContain(">Flaky test</h3>");
   });
 
   test("the About view shows the running build and the project's details", () => {
@@ -1042,7 +1040,8 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [stopped] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/>Retry</g)).toHaveLength(1);
+    expect(html.match(/>Retry</g)).toHaveLength(2); // On the item's page and on its Needs you card.
+    expect(html).toContain('<button type="submit" class="needs-you-main" title="Retry" aria-label="Retry">Retry</button>');
     expect(html).not.toContain('data-issue-id="stopped" data-number');
     expect(html).toContain('data-retry-form');
     expect(html).toContain('class="action-button action-button--secondary" data-retry-submit="true">Retry</button>');
@@ -1308,13 +1307,13 @@ describe("renderDashboard", () => {
     expect(html).toContain('color:var(--on-signal)');
   });
 
-  test("uses the configured repository colour for cards, inspector headers, and needs-you rows", () => {
+  test("uses the configured repository colour for cards, inspector headers, and Needs you cards", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
     expect(html).toContain('class="issue chip chip--waiting chip--queued repo-color-1" data-issue-id="backlog"');
     expect(html).toContain('class="details-kicker repo-color-1"><a class="repository-badge" href="/repositories/sample" title="sample">');
-    expect(html).toContain('class="needs-you-item repo-color-1"');
-    expect(html).toContain('class="needs-you-item needs-you-item--question repo-color-1"');
+    expect(html).toContain('class="needs-you-entry needs-you-entry--stopped repo-color-1"');
+    expect(renderDashboard({ ...dashboard, backlog: [{ ...backlogIssue, boardState: "needs-you" }] })).toContain('class="needs-you-entry needs-you-entry--question repo-color-1"');
     expect(html).toContain('--repo-1:#2563EB');
     expect(html).toContain('--repo-2:#7C3AED');
     expect(html).toContain('--repo-3:#0F766E');
@@ -1512,40 +1511,28 @@ describe("renderDashboard", () => {
   });
 
   test("renders legacy string choices and an actionable error instead of an empty answer form", () => {
-    const legacy = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [{ id: "compact", label: "Compact" }, { id: "expanded", label: "Expanded" }], answerError: null }],
-    });
+    const legacy = askedPage({ ...dashboard.questions[0]!, options: [{ id: "compact", label: "Compact" }, { id: "expanded", label: "Expanded" }], answerError: null });
     expect(legacy).toContain('type="radio" name="answer" value="compact"');
     expect(legacy).toContain('type="radio" name="answer" value="expanded"');
     expect(legacy).toContain('<button class="answer-button action-button action-button--secondary" type="submit">Answer</button>');
 
-    const valueBacked = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [{ id: "current-main", label: "Current main commit" }], answerError: null }],
-    });
+    const valueBacked = askedPage({ ...dashboard.questions[0]!, options: [{ id: "current-main", label: "Current main commit" }], answerError: null });
     expect(valueBacked).toContain('type="radio" name="answer" value="current-main"');
     expect(valueBacked).toContain("Current main commit");
 
-    const invalid = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [], allowFreeText: false, answerError: "A question needs at least one valid choice or free-text input." }],
-    });
+    const invalid = askedPage({ ...dashboard.questions[0]!, options: [], allowFreeText: false, answerError: "A question needs at least one valid choice or free-text input." });
     expect(invalid).toContain('role="alert">A question needs at least one valid choice or free-text input.</p>');
     expect(invalid).not.toContain('/questions/question%2F1/answer');
   });
 
   test("renders every described choice beside its radio and a custom-answer field", () => {
-    const html = renderDashboard({
-      ...dashboard,
-      questions: [{
-        ...dashboard.questions[0]!,
-        allowFreeText: true,
-        options: [
-          { id: "keep_today", label: "Keep today's behavior", description: "Continue using the current rule." },
-          { id: "adopt_issue", label: "Use issue behavior", description: "Apply the behavior requested by this issue." },
-        ],
-      }],
+    const html = askedPage({
+      ...dashboard.questions[0]!,
+      allowFreeText: true,
+      options: [
+        { id: "keep_today", label: "Keep today's behavior", description: "Continue using the current rule." },
+        { id: "adopt_issue", label: "Use issue behavior", description: "Apply the behavior requested by this issue." },
+      ],
     });
 
     expect(html).toContain('type="radio" name="answer" value="keep_today"');
@@ -1559,25 +1546,16 @@ describe("renderDashboard", () => {
   });
 
   test("renders descriptions for option-only questions and supports legacy and free-text-only questions", () => {
-    const described = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [{ id: "keep_today", label: "Keep today's behavior", description: "Continue using the current rule." }] }],
-    });
+    const described = askedPage({ ...dashboard.questions[0]!, options: [{ id: "keep_today", label: "Keep today's behavior", description: "Continue using the current rule." }] });
     expect(described).toContain('type="radio" name="answer" value="keep_today"');
     expect(described).toContain("Keep today's behavior");
     expect(described).toContain("Continue using the current rule.");
 
-    const legacy = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [{ id: "legacy", label: "Legacy choice" }] }],
-    });
+    const legacy = askedPage({ ...dashboard.questions[0]!, options: [{ id: "legacy", label: "Legacy choice" }] });
     expect(legacy).toContain('type="radio" name="answer" value="legacy"');
     expect(legacy).toContain("Legacy choice");
 
-    const freeTextOnly = renderDashboard({
-      ...dashboard,
-      questions: [{ ...dashboard.questions[0]!, options: [], allowFreeText: true }],
-    });
+    const freeTextOnly = askedPage({ ...dashboard.questions[0]!, options: [], allowFreeText: true });
     expect(freeTextOnly).toContain('class="free-text">Or write your own answer');
     expect(freeTextOnly).toContain('name="freeText"');
   });
@@ -1664,11 +1642,10 @@ describe("renderDashboard", () => {
   });
 
   test("keeps the dashboard navigation visible and gives an empty Needs you link a target", () => {
-    const emptyBoard = renderDashboard({ ...dashboard, questions: [], needsYou: [] });
+    const emptyBoard = renderDashboard({ ...dashboard, questions: [], needsYou: [], stages: dashboard.stages.map((stage) => ({ ...stage, issues: stage.issues.filter((issue) => issue.boardState !== "needs-you") })) });
 
     expect(emptyBoard).toContain('class="dashboard-sticky"');
-    expect(emptyBoard).toContain('aria-expanded="false" aria-controls="needs-you-body"><span>Needs you <span data-needs-you-count="true">(0)</span>');
-    expect(emptyBoard).toContain('No items need your attention right now.');
+    expect(emptyBoard).toContain('<section class="needs-you needs-you--empty" aria-labelledby="needs-you-heading" data-needs-you="true" data-count="0"><h2 class="sr-only" id="needs-you-heading">Needs you (0)</h2><p class="needs-you-empty">Nothing needs you</p></section>');
     expect(emptyBoard).toContain('aria-label="Connection state: Connecting"');
     expect(dashboardCss).toContain('.dashboard-sticky{position:sticky;top:0;z-index:20;background:var(--concrete)');
     expect(dashboardCss).toContain('#content,#needs-you-heading,[id^="station-"]{scroll-margin-top:calc(var(--dashboard-sticky-height) + .5rem)}');
@@ -1844,10 +1821,9 @@ describe("renderDashboard", () => {
     expect(html).toContain(".state-card--stopped,.state-card--needs{border-color:var(--you);background:var(--you);color:var(--on-you)}");
     expect(html).toContain('color:var(--stop)');
     expect(html).toContain("Label problems");
-    expect(html).toContain('Needs you <span data-needs-you-count="true">(2)</span>');
-    expect(html).toContain("#41 Build &lt;safe> &amp; sound");
-    expect(html).toContain('<a class="needs-you-action action-button action-button--secondary" href="/issues/sample/41">Open</a>');
-    expect(html).toContain("/questions/question%2F1/answer");
+    expect(html).toContain("Needs you (1)");
+    expect(html).toContain('title="#41 Build &lt;safe> &amp; sound"');
+    expect(html).toContain('<a class="needs-you-second" href="/issues/sample/41">More</a>');
     expect(html).toContain('name="csrf" value="csrf-token"');
     expect(html).toContain("System attention");
     expect(html).toContain("Load 20 more");
@@ -2915,23 +2891,28 @@ describe("Approval needed", () => {
   const approving = (id: string, number: number, kind: Parameters<typeof approval>[0] = "protected-paths") => item(id, number, { approval: approval(kind) });
   const blocked = item("blocked", 7, { state: "blocked", tone: "danger", blocked: true, reason: "Checks failed." });
   const followUp = item("follow", 8, { manualGates: [{ stageId: "follow-up", gateId: "followUps", kind: "follow-up", required: true, waiting: true, approvedBy: null, approvedAt: null, notes: ["Announce it."] }] });
-  const question = { id: "q1", issueId: "asked", repository: "sample", repositoryColor: 1, issueNumber: 9, issueTitle: "Asked", prompt: "Which one?", reason: "Needs a choice", options: [], allowFreeText: true };
-  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
-  const rowsOf = (html: string) => needsYouOf(html).split("<li ").slice(1).map((row) => `<li ${row}`);
-  const board = (needsYou: IssueCardViewModel[], account: typeof superuser | typeof reader = superuser, questions: unknown[] = []) =>
-    renderDashboard({ ...dashboard, needsYou, questions: questions as never, account, selectedIssue: null, stages: dashboard.stages });
-  const rowClasses = (html: string) => rowsOf(html).map((row) => /needs-you-item--(approval|follow-up|question)/.exec(row)?.[1] ?? "stopped");
+  const question: QuestionViewModel = { id: "q1", issueId: "asked", repository: "sample", repositoryColor: 1, issueNumber: 9, issueTitle: "Asked", prompt: "Which one?", reason: "Needs a choice", options: [], allowFreeText: true };
+  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you'), html.indexOf("</section>", html.indexOf('<section class="needs-you')));
+  /** The entries of the Needs you cards, in the order the card pages through them. */
+  const rowsOf = (html: string) => needsYouOf(html).split("<article ").slice(1).map((row) => `<article ${row.slice(0, row.indexOf("</article>"))}`);
+  /** The board with these items needing the reader at the Review station; a question's item stands there too. */
+  const board = (needsYou: IssueCardViewModel[], account: typeof superuser | typeof reader = superuser, questions: QuestionViewModel[] = []) => {
+    const asked = questions.map((entry) => item(entry.issueId, entry.issueNumber));
+    const issues = [...needsYou, ...asked].map((issue) => ({ ...issue, boardState: "needs-you" as const }));
+    const stages = dashboard.stages.map((stage) => ({ ...stage, issues: stage.id === "stage:review" ? issues : [] }));
+    return renderDashboard({ ...dashboard, needsYou, questions, account, selectedIssue: null, stages });
+  };
+  const rowClasses = (html: string) => rowsOf(html).map((row) => /needs-you-entry--([a-z-]+)/.exec(row)?.[1]);
 
-  test("an approval row is headed Approval needed, has the approval marker and no stop marker", () => {
+  test("an approval card is headed by what it approves, and a stop beside it stays a stop", () => {
     const rows = rowsOf(board([approving("a", 1), blocked]));
-    const row = rows.find((candidate) => candidate.includes("needs-you-item--approval"))!;
-    expect(row).toContain("Approval needed");
-    expect(row).toContain('class="needs-you-approval" aria-hidden="true"');
-    expect(row).not.toContain("andon--stop");
-    expect(rows.find((candidate) => candidate.includes("#7"))).toContain("andon andon--stop");
+    const row = rows.find((candidate) => candidate.includes("needs-you-entry--approval"))!;
+    expect(row).toContain(">Approve protected files</h3>");
+    expect(row).not.toContain("needs-you-entry--stopped");
+    expect(rows.find((candidate) => candidate.includes("#7 "))).toContain("needs-you-entry--stopped");
   });
 
-  test("approval rows come first, whatever the order of needsYou", () => {
+  test("approvals come first, whatever the order of needsYou", () => {
     const html = board([blocked, followUp, approving("a", 1), approving("b", 2, "entry")], superuser, [question]);
     expect(rowClasses(html)).toEqual(["approval", "approval", "stopped", "follow-up", "question"]);
     expect(rowClasses(board([blocked, approving("a", 1)]))[0]).toBe("approval");
@@ -2940,24 +2921,22 @@ describe("Approval needed", () => {
   test("an approval item counts once, and each kind adds once", () => {
     const one = board([approving("a", 1)]);
     expect(one).toContain('data-count="1"');
-    expect(one).toContain("(1)");
+    expect(one).toContain("Needs you (1)");
     expect(rowsOf(one)).toHaveLength(1);
     expect(renderDashboard({ ...dashboard, view: "team", needsYou: [approving("a", 1)], questions: [] })).toContain("<strong>1</strong> Needs you");
     const all = board([approving("a", 1), approving("b", 2, "entry"), blocked, followUp], superuser, [question]);
     expect(all).toContain('data-count="5"');
-    expect(all).toContain("(5)");
+    expect(all).toContain("Needs you (5)");
     expect(renderDashboard({ ...dashboard, view: "team", needsYou: [approving("a", 1), approving("b", 2, "entry"), blocked, followUp], questions: [question] as never })).toContain("<strong>5</strong> Needs you");
     expect(rowsOf(all)).toHaveLength(5);
   });
 
-  test("a superuser's row has a primary Approve button whose form carries the gate, and the head only for protected paths", () => {
+  test("a superuser's card has an Approve button whose form carries the gate, and the head only for protected paths", () => {
     const field = (row: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(row)?.[1];
     for (const [kind, gateId, head] of [["protected-paths", "protectedPaths", "a1a1a1"], ["configured", "protectedPaths", undefined], ["entry", "entry-approval", undefined], ["board", undefined, undefined]] as const) {
       const row = rowsOf(board([approving("a", 1, kind)]))[0]!;
       expect(row).toContain('action="/manual-gates/approve"');
-      expect(row).toMatch(/<button type="submit" class="approval-approve action-button action-button--primary">Approve<\/button>/);
-      expect(row).not.toContain("action-button--secondary\">Approve");
-      expect(field(row, "csrf")).toBe("csrf-token");
+      expect(row).toContain('<button type="submit" class="needs-you-main" title="Approve" aria-label="Approve">Approve</button>');
       expect(field(row, "issueId")).toBe("a");
       expect(field(row, "stageId")).toBe("review");
       expect(field(row, "gateId")).toBe(gateId);
@@ -2965,30 +2944,32 @@ describe("Approval needed", () => {
     }
   });
 
-  test("the row names the reason, the matched files as text and links the change request", () => {
-    const row = rowsOf(board([item("a", 1, { approval: approval("protected-paths", { paths: ["quality/<script>x</script>.yml"] }) })]))[0]!;
-    expect(row).toContain("modifies protected files");
-    expect(row).toContain("quality/&lt;script>x&lt;/script>.yml");
-    expect(row).not.toContain("<script>x</script>");
-    expect(row).toContain('<a href="https://example.com/pull/5"');
-    expect(rowsOf(board([approving("b", 2, "entry")]))[0]).not.toContain("<a href=\"https://");
+  test("the card leaves the reason, the files and the change link to the item's page, which shows the files as text", () => {
+    const issue = item("a", 1, { approval: approval("protected-paths", { paths: ["quality/<script>x</script>.yml"] }) });
+    const row = rowsOf(board([issue]))[0]!;
+    expect(row).not.toContain("modifies protected files");
+    expect(row).not.toContain("quality/");
+    expect(row).toContain('href="/issues/sample/1">Open</a>');
+    const page = renderIssueDetails(issue, true);
+    expect(page).toContain("quality/&lt;script>x&lt;/script>.yml");
+    expect(page).not.toContain("<script>x</script>");
   });
 
-  test("a user who is not a superuser sees the reason and that a superuser must approve, with no Approve button", () => {
+  test("a user who is not a superuser sees what the approval is for and that a superuser must decide, with no Approve button", () => {
     for (const kind of ["protected-paths", "configured", "entry", "board"] as const) {
       const row = rowsOf(board([approving("a", 1, kind)], reader))[0]!;
-      expect(row).toContain("Approval needed");
-      expect(row).toContain(approval(kind).reason);
-      expect(row).toMatch(/a superuser must approve/i);
+      expect(row).toMatch(/>Approve [^<]+<\/h3>/);
+      expect(row).toContain("A superuser must decide");
       expect(row).not.toContain('action="/manual-gates/approve"');
       expect(row).not.toContain(">Approve</button>");
     }
   });
 
-  test("a waiting Follow-ups acknowledgement stays a follow-up row, with no banner", () => {
-    const html = renderDashboard({ ...dashboard, needsYou: [followUp], questions: [], selectedIssue: followUp, account: superuser });
+  test("a waiting Follow-ups acknowledgement stays a follow-up card, with no banner", () => {
+    const html = board([followUp]);
     expect(rowClasses(html)).toEqual(["follow-up"]);
     expect(needsYouOf(html)).toContain(">Done</button>");
+    expect(renderIssueDetails(followUp, true)).not.toContain("data-approval-banner");
     expect(html).not.toContain("Approval needed");
     expect(html).not.toContain("data-approval-banner");
   });
@@ -3050,7 +3031,7 @@ describe("Approval needed", () => {
 
   test("the approval styles use only CSS variables for colour", () => {
     const rules = dashboardCss.split("}").filter((rule) => rule.includes("approval")).map((rule) => `${rule}}`);
-    for (const selector of ["needs-you-approval", "needs-you-item--approval", "approval-reason", "approval-badge"]) {
+    for (const selector of ["approval-reason", "approval-badge"]) {
       expect(rules.some((rule) => rule.includes(`.${selector}`))).toBe(true);
     }
     for (const rule of rules) {

@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockedBy, boardFilterMatch, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { blockedBy, boardFilterMatch, needsYouKind, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
-import type { WorkerLoadViewModel } from "../../../src/web/types";
+import type { ExplanationOption, StopExplanationView } from "../../../src/core/stop-explanation";
+import type { ItemState, WorkerLoadViewModel } from "../../../src/web/types";
 
 function item(number: number, overrides: Partial<DashboardItem> = {}): DashboardItem {
   return {
@@ -617,5 +618,61 @@ describe("boardStateCounts", () => {
   test("counts only the items whose search text holds every word", () => {
     const items = [item(1, { title: "Fix sign-in" }), item(2, { title: "Fix the report", labels: ["urgent"] })];
     expect(boardStateCounts(items, [], { repositoryIds: [], q: "fix URGENT" }).waiting).toBe(1);
+  });
+});
+
+describe("the Needs you cards", () => {
+  const stop = (overrides: Partial<StopExplanationView> = {}): StopExplanationView => ({
+    stopId: "s", source: "fallback", whatHappened: "A step failed.", why: "", certainty: "unknown", cause: null,
+    holdsUp: { waiting: [], summary: "" }, whoActs: "The owner", retryAt: null, options: [], ...overrides,
+  });
+  const approval = { kind: "board" as const, stageId: "review", gateId: null, reason: "A person approves.", paths: [], changeUrl: null };
+  const followUp = { stageId: "review", gateId: "follow-ups", kind: "follow-up" as const, required: true, waiting: true, approvedBy: null, approvedAt: null };
+
+  test("a question comes first, whatever else the item waits for", () => {
+    expect(needsYouKind({ id: "a", approval, retryable: true, resumableRollup: false }, true)).toBe("question");
+  });
+  test("an approval", () => expect(needsYouKind({ id: "a", approval, retryable: false, resumableRollup: false }, false)).toBe("approval"));
+  test("a follow-up acknowledgement", () => expect(needsYouKind({ id: "a", manualGates: [followUp], retryable: false, resumableRollup: false }, false)).toBe("follow-up"));
+  test("a stop with a retry planned", () => expect(needsYouKind({ id: "a", stopExplanation: stop({ retryAt: "2026-12-30T10:00:00Z" }), retryable: true, resumableRollup: false }, false)).toBe("retry-planned"));
+  test("a stopped parent", () => expect(needsYouKind({ id: "a", retryable: false, resumableRollup: true }, false)).toBe("stopped-parent"));
+  test("a stage the source does not show yet", () => expect(needsYouKind({ id: "a", awaitingSource: { stage: "review", since: "2026-12-30T09:00:00Z" }, retryable: false, resumableRollup: false }, false)).toBe("source-late"));
+  test("a stop that also waits for the source is a stop", () => expect(needsYouKind({ id: "a", stopExplanation: stop(), awaitingSource: { stage: "review", since: "2026-12-30T09:00:00Z" }, retryable: true, resumableRollup: false }, false)).toBe("stopped"));
+
+  test("a station pages through approvals, stops, follow-ups, then questions; stations without such items are left out", () => {
+    const issue = (id: string, overrides: Record<string, unknown> = {}) => ({ id, boardState: "needs-you" as ItemState, retryable: false, resumableRollup: false, ...overrides });
+    const stations = needsYouStations([
+      { id: "backlog", issues: [{ id: "quiet", boardState: "waiting" as ItemState, retryable: false, resumableRollup: false }] },
+      { id: "review", issues: [issue("asks"), issue("follow", { manualGates: [followUp] }), issue("stopped", { retryable: true }), issue("approve", { approval })] },
+    ], [{ issueId: "asks" }]);
+    expect(stations.map((station) => station.station)).toEqual(["review"]);
+    expect(stations[0]?.entries.map((entry) => entry.issue.id)).toEqual(["approve", "stopped", "follow", "asks"]);
+    expect(stations[0]?.entries[3]?.question).toEqual({ issueId: "asks" });
+  });
+
+  const option = (kind: ExplanationOption["kind"], overrides: Partial<ExplanationOption> = {}) => ({ kind, label: "A long recorded label", delayMinutes: null, stage: null, ...overrides });
+  const stageName = (id: string) => id === "implementation" ? "Implementation" : id;
+  test("retry now reads Retry", () => expect(optionShortLabel(option("retry-now"), stageName)).toBe("Retry"));
+  test("retry later names its delay", () => expect(optionShortLabel(option("retry-later", { delayMinutes: 30 }), stageName)).toBe("Retry in 30 min"));
+  test("retry later without a delay", () => expect(optionShortLabel(option("retry-later"), stageName)).toBe("Retry later"));
+  test("a return names its stage", () => expect(optionShortLabel(option("return", { stage: "implementation" }), stageName)).toBe("To Implementation"));
+  test("a pause", () => expect(optionShortLabel(option("pause"), stageName)).toBe("Pause"));
+
+  test("eight cards at 1440 px stand apart and inside the track", () => {
+    const centres = [40, 150, 300, 420, 700, 760, 1100, 1430];
+    const { lefts, cardWidth } = needsYouPlacement(centres, 1440);
+    expect(lefts).toHaveLength(8);
+    lefts.forEach((left, index) => {
+      expect(left).toBeGreaterThanOrEqual(0);
+      expect(left + cardWidth).toBeLessThanOrEqual(1440 + 1e-9);
+      if (index > 0) expect(left - (lefts[index - 1] ?? 0)).toBeGreaterThanOrEqual(cardWidth + 1440 * 0.008 - 1e-9);
+    });
+  });
+  test("a card with room stands centred above its station, at most 18% of the track wide", () => {
+    expect(needsYouPlacement([720], 1440)).toEqual({ lefts: [720 - 1440 * 0.09], cardWidth: 1440 * 0.18 });
+  });
+  test("a card at the track's end stays inside it", () => {
+    const { lefts, cardWidth } = needsYouPlacement([0, 1440], 1440);
+    expect(lefts).toEqual([0, 1440 - cardWidth]);
   });
 });

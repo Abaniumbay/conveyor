@@ -10,12 +10,13 @@ import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
 import { StationPanelItems, TrackBoard, stationDialogId } from "./board-track";
+import { NeedsYouCards } from "./needs-you-cards";
 import { BoardBar, stateParam } from "./board-bar";
 import { boardSearchText } from "./app/derive";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
-import { ApprovalBody, ChildrenCard, FollowUpDoneForm, QuestionAnswerForm, StateCard, waitingFollowUp, type StateCardLive } from "./state-card";
+import { ChildrenCard, StateCard, waitingFollowUp, type StateCardLive } from "./state-card";
 import { EmptyItemTabs } from "./item-tabs";
 import { LocalClock, RelativeTime } from "./times";
 import type {
@@ -962,90 +963,7 @@ function Graph({ model }: { model: DashboardViewModel }) {
   </section>;
 }
 
-function ApprovalRows({ approvals, canManage, csrfToken }: { approvals: ReturnType<typeof needsYouItems>["approvals"]; canManage: boolean; csrfToken: string }) {
-  return (
-    <Fragment>
-      {approvals.map(({ issue, approval }) => (
-        <li class={`needs-you-item needs-you-item--approval repo-color-${issue.repositoryColor}`} key={issue.id}>
-          <span class="needs-you-approval" aria-hidden="true">✋</span>
-          <div class="approval-body">
-            <h3><span class="approval-heading">Approval needed</span><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
-            <ApprovalBody issue={issue} approval={approval} canManage={canManage} csrfToken={csrfToken} />
-          </div>
-          <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
-        </li>
-      ))}
-    </Fragment>
-  );
-}
 
-function NeedsYou({ model }: { model: DashboardViewModel }) {
-  const canManage = canManageDashboard(model);
-  const { approvals, stopped, followUps, total } = needsYouItems(model);
-  return (
-    <section class="needs-you" aria-labelledby="needs-you-heading" data-needs-you data-count={total}>
-      <header><h2 id="needs-you-heading">
-        <button type="button" class="line-toggle" data-fold-toggle="needs-you" aria-expanded={total > 0 ? "true" : "false"} aria-controls="needs-you-body">
-          <span>Needs you <span data-needs-you-count>({total})</span></span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2></header>
-      <div class="fold-body" id="needs-you-body"><div class="fold-inner">
-      {total === 0 ? <p class="needs-you-empty">No items need your attention right now.</p> : <ol class="needs-you-list">
-        <ApprovalRows approvals={approvals} canManage={canManage} csrfToken={model.csrfToken} />
-        {stopped.map((issue) => (
-          <li class={`needs-you-item repo-color-${issue.repositoryColor}`} key={issue.id}>
-            <span class="andon andon--stop" aria-hidden="true" />
-            <div>
-              <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
-              {needsYouReason(issue) !== null && <p>{needsYouReason(issue)}</p>}
-              {issue.reason && <Fragment>
-                <button type="button" class="action-button action-button--secondary" data-full-result-open={`needs-you-result-${issue.id}`} aria-haspopup="dialog">View full result</button>
-                <dialog class="full-result" id={`needs-you-result-${issue.id}`} aria-labelledby={`needs-you-result-${issue.id}-title`}>
-                  <header>
-                    <h3 id={`needs-you-result-${issue.id}-title`}>Full result · #{issue.number}</h3>
-                    <form method="dialog"><button class="dialog-close" aria-label="Close full result">×</button></form>
-                  </header>
-                  <pre class="full-result-text">{issue.reason}</pre>
-                </dialog>
-              </Fragment>}
-              {issue.awaitingSource && <p>Waiting for the source to show stage {issue.awaitingSource.stage} since <LocalTime value={issue.awaitingSource.since} /></p>}
-            </div>
-            <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>
-          </li>
-        ))}
-        {followUps.map(({ issue, gate }) => (
-          <li class={`needs-you-item needs-you-item--follow-up repo-color-${issue.repositoryColor}`} key={issue.id}>
-            <span class="needs-you-follow-up" aria-hidden="true">✓</span>
-            <div>
-              <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
-              {gate.notes?.map((note) => <p key={note}>{note}</p>)}
-            </div>
-            {canManage ? <FollowUpDoneForm issueId={issue.id} gate={gate} csrfToken={model.csrfToken} /> : <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>}
-          </li>
-        ))}
-        {model.questions.map((question) => (
-          <li class={`needs-you-item needs-you-item--question repo-color-${question.repositoryColor}`} key={question.id}>
-            <span class="needs-you-question" aria-hidden="true">?</span>
-            <div>
-              <h3><RepositoryBadge repository={question.repository} /> · #{question.issueNumber} {question.prompt}</h3>
-              <p>{question.reason}</p>
-            </div>
-            {canManage && <QuestionAnswerForm question={question} csrfToken={model.csrfToken} />}
-          </li>
-        ))}
-      </ol>}
-      </div></div>
-    </section>
-  );
-}
-
-/** Why a listed item needs a person; null when its wait for the source, shown on its own line, is all there is to say. */
-function needsYouReason(issue: IssueCardViewModel): string | null {
-  const reason = issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : null);
-  if (reason !== null || issue.awaitingSource) return reason;
-  return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
-}
 
 /** An item that only waits for a person's approval is waiting, not stopped. */
 function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
@@ -1551,7 +1469,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYouCards model={model} canManage={canManage} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog

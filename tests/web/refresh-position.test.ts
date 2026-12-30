@@ -306,6 +306,12 @@ async function openFold(page: Awaited<ReturnType<Browser["newPage"]>>, name: "ne
   await page.waitForFunction((section) => document.querySelector(`[data-fold-toggle="${section}"]`)?.getAttribute("aria-expanded") === "true", name);
 }
 
+/** Opens the item from its question's Needs you card, on the page that holds the answer form. */
+async function openQuestion(page: Awaited<ReturnType<Browser["newPage"]>>) {
+  await page.locator(".needs-you-entry--question a.needs-you-main").click();
+  await page.locator("[data-answer-form]").waitFor();
+}
+
 /** Opens the board's repository menu and ticks one repository. */
 async function chooseRepository(page: Awaited<ReturnType<Browser["newPage"]>>, name: string) {
   await page.locator("[data-repository-menu] > summary").click();
@@ -1585,7 +1591,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isHidden()).toBe(true);
       await summary("Showing 0 of 5 active board items");
       expect(await page.locator('.needs-you').isVisible()).toBe(true);
-      expect(await page.locator('[data-needs-you-count]').textContent()).toBe("(1)");
+      expect(await page.locator("#needs-you-heading").textContent()).toBe("Needs you (1)");
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
 
@@ -1843,7 +1849,7 @@ describe("dashboard live refresh position", () => {
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
     await signIn(page, port);
-    await openFold(page, "needs-you");
+    await openQuestion(page);
     await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
     await page.locator('input[name="answer"][value="postgres"]').check();
     await page.locator(".answer-button").click();
@@ -1864,13 +1870,13 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("when the held answer completes the board refreshes in place", async () => {
+  test("when the held answer completes the item's page refreshes in place", async () => {
     const { server, arrived, finish } = heldAnswer();
     try {
       const page = await sendAnswer(server.port!);
       await arrived;
       finish();
-      await page.waitForFunction(() => !document.querySelector(".needs-you-item--question"));
+      await page.waitForFunction(() => !document.querySelector('[data-state-card="question"]'));
       // Patched in place: the page was not reloaded.
       expect(await page.evaluate(() => (document.querySelector("main.dashboard") as unknown as { untouched?: boolean }).untouched === true)).toBe(true);
     } finally {
@@ -1897,7 +1903,7 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
       await signIn(page, server.port);
-      await openFold(page, "needs-you");
+      await openQuestion(page);
       const form = page.locator("[data-answer-form]");
       const submit = form.locator(".answer-button");
 
@@ -1950,9 +1956,10 @@ describe("dashboard live refresh position", () => {
       for (const colorScheme of ["light", "dark"] as const) {
         const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme });
         await signIn(page, server.port);
-        await openFold(page, "needs-you");
         await openFold(page, "filters");
-        await page.locator(".needs-you-item--question").waitFor();
+        await page.locator(".needs-you-entry--question").waitFor();
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        await openQuestion(page);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await page.close();
       }
@@ -2168,7 +2175,7 @@ describe("dashboard live refresh position", () => {
     label: document.querySelector(`[data-fold-toggle="${section}"]`)?.textContent?.replace(/\s+/g, " ").trim(),
   }), name);
 
-  test("the Board stacks the state counts and filters, Needs you and the track, and Needs you folds itself when empty", async () => {
+  test("the Board stacks the state counts and filters, the Needs you cards and the track, and the cards' area shrinks when nothing needs the reader", async () => {
     let revision = "empty";
     let questions: ReturnType<typeof sampleQuestion>[] = [];
     const server = startDashboard({
@@ -2182,29 +2189,74 @@ describe("dashboard live refresh position", () => {
       const tops = await page.evaluate(() => ["[data-board-filters]", "[data-needs-you]", ".track"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
       expect(tops).toEqual([...tops].sort((a, b) => a - b));
       expect(new Set(tops).size).toBe(3);
-      expect(await sectionState(page, "needs-you")).toEqual({ expanded: "false", controls: true, label: "Needs you (0)" });
+      const height = () => page.locator("[data-needs-you]").evaluate((area) => area.getBoundingClientRect().height);
+      expect(await page.locator(".needs-you-empty").textContent()).toBe("Nothing needs you");
+      expect(await height()).toBe(56);
 
-      // Something starts needing the viewer: the section unfolds.
+      // Something starts needing the reader: its card stands above its station, joined to the station's dot.
       questions = [sampleQuestion("q-1")];
       revision = "one";
-      await page.waitForFunction(() => document.querySelector('[data-fold-toggle="needs-you"]')?.getAttribute("aria-expanded") === "true");
-      expect((await sectionState(page, "needs-you")).label).toBe("Needs you (1)");
+      await page.locator(".needs-you-entry--question").waitFor();
+      expect(await height()).toBe(204);
+      const place = await page.evaluate(() => {
+        const card = document.querySelector<HTMLElement>("[data-needs-you-station]")!;
+        const station = card.dataset.needsYouStation!;
+        const dot = document.querySelector(`[data-station="${station}"] .track-dot`)!.getBoundingClientRect();
+        const area = document.querySelector("[data-needs-you]")!.getBoundingClientRect();
+        const line = document.querySelector(`[data-needs-you-line="${station}"]`)!;
+        const bounds = card.getBoundingClientRect();
+        return {
+          card: bounds.left + bounds.width / 2, dot: dot.left + dot.width / 2,
+          lineEnd: Number(line.getAttribute("x2")) + area.left, lineStart: Number(line.getAttribute("x1")) + area.left,
+          lineTop: Number(line.getAttribute("y1")) + area.top, cardBottom: bounds.bottom,
+        };
+      });
+      expect(Math.abs(place.card - place.dot)).toBeLessThan(1);
+      expect(Math.abs(place.lineEnd - place.dot)).toBeLessThan(1);
+      expect(Math.abs(place.lineStart - place.card)).toBeLessThan(1);
+      expect(Math.abs(place.lineTop - place.cardBottom)).toBeLessThan(1);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
 
-      // The viewer folds it; another item updates the count and leaves it folded, across a redraw.
-      await page.locator('[data-fold-toggle="needs-you"]').click();
-      expect((await sectionState(page, "needs-you")).expanded).toBe("false");
-      questions = [sampleQuestion("q-1"), sampleQuestion("q-2")];
-      revision = "two";
-      await page.waitForFunction(() => document.querySelector('[data-fold-toggle="needs-you"]')?.textContent?.includes("(2)"));
-      expect((await sectionState(page, "needs-you")).expanded).toBe("false");
-      // The choice is kept across a reload.
-      await page.reload();
-      await page.locator("main.dashboard").waitFor();
-      expect(await sectionState(page, "needs-you")).toMatchObject({ expanded: "false", label: "Needs you (2)" });
-      await page.locator('[data-fold-toggle="needs-you"]').click();
-      await page.reload();
-      await page.locator("main.dashboard").waitFor();
-      expect((await sectionState(page, "needs-you")).expanded).toBe("true");
+  test("Needs you cards at several stations stand apart inside the track, and a card pages through its station's items across a redraw", async () => {
+    let revision = "cards-1";
+    const stopped = (id: string, number: number) => ({ ...issue(id, number, `Stopped ${number}`), state: "blocked", blocked: true, needsAttention: true, retryable: true, tone: "danger" as const });
+    const build = () => {
+      const model = dashboard(revision, [stopped("reader-a", 5), stopped("reader-b", 6)], [stopped("before-a", 2)]);
+      const after = { ...model.stages[2]!, issues: [{ ...stopped("after-a", 9), title: revision === "cards-1" ? "Stopped 9" : "Stopped 9, renamed" }] };
+      const stages = [model.stages[0]!, model.stages[1]!, after];
+      return { ...model, stages, needsYou: stages.flatMap((stage) => stage.issues) };
+    };
+    const server = startDashboard({ dashboard: build, revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      await page.locator(".needs-you-card").nth(2).waitFor();
+      const boxes = await page.evaluate(() => {
+        const track = document.querySelector(".board .track")!.getBoundingClientRect();
+        return { track: { left: track.left, right: track.right }, cards: [...document.querySelectorAll(".needs-you-card")].map((card) => { const box = card.getBoundingClientRect(); return { left: box.left, right: box.right }; }) };
+      });
+      expect(boxes.cards).toHaveLength(3);
+      boxes.cards.forEach((card, index) => {
+        expect(card.left).toBeGreaterThanOrEqual(boxes.track.left - 0.5);
+        expect(card.right).toBeLessThanOrEqual(boxes.track.right + 0.5);
+        if (index > 0) expect(card.left).toBeGreaterThan(boxes.cards[index - 1]!.right);
+      });
+
+      const reader = page.locator('[data-needs-you-station="stage:reader"]');
+      const shown = () => reader.locator("[data-needs-you-entry]:not([hidden]) .needs-you-title").textContent();
+      expect(await shown()).toBe("Stopped 5");
+      await reader.locator("[data-needs-you-entry]:not([hidden]) [data-needs-you-pager]").click();
+      expect(await shown()).toBe("Stopped 6");
+      // A live update redraws the board; the card keeps the item the reader paged to.
+      revision = "cards-2";
+      await page.locator('.needs-you-title:text-is("Stopped 9, renamed")').waitFor();
+      expect(await shown()).toBe("Stopped 6");
+      await reader.locator("[data-needs-you-entry]:not([hidden]) [data-needs-you-pager]").click();
+      expect(await shown()).toBe("Stopped 5");
     } finally {
       server.stop(true);
     }
@@ -2231,10 +2283,8 @@ describe("dashboard live refresh position", () => {
         const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme, reducedMotion: "reduce" });
         await signIn(phone, server.port);
         expect((await sectionState(phone, "filters")).expanded).toBe("false");
-        expect((await sectionState(phone, "needs-you")).expanded).toBe("false");
         expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await phone.locator('[data-fold-toggle="filters"]').click();
-        await phone.locator('[data-fold-toggle="needs-you"]').click();
         expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         await phone.close();
       }
@@ -2285,7 +2335,7 @@ describe("dashboard stop summary and full result", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 900, height: 800 }, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      await page.locator('[data-needs-you] a.needs-you-action[href="/issues/sample/30"]').click();
+      await page.locator('[data-needs-you] a[href="/issues/sample/30"]').click();
       await page.waitForURL("**/issues/sample/30");
       const box = page.locator("dialog.issue-details[open] [data-state-card]");
       await box.waitFor();
@@ -2318,11 +2368,10 @@ describe("dashboard stop summary and full result", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme: theme });
       await signIn(page, server.port);
       const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
-      await page.locator("[data-needs-you] .needs-you-item").waitFor();
+      await page.locator("[data-needs-you] .needs-you-entry").waitFor();
       expect(await fits()).toBe(true);
       expect(await page.locator("[data-needs-you]").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      await openFold(page, "needs-you");
-      await page.locator('[data-needs-you] a.needs-you-action[href="/issues/sample/30"]').click();
+      await page.locator('[data-needs-you] a[href="/issues/sample/30"]').click();
       const box = page.locator("dialog.issue-details[open] [data-state-card]");
       await box.waitFor();
       expect(await fits()).toBe(true);
@@ -2441,34 +2490,38 @@ describe("Approval needed in a real browser", () => {
   const mark = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
   const untouched = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => (document.querySelector("main.dashboard") as unknown as { untouched?: boolean }).untouched === true);
 
-  test("Approve in the Needs you row keeps the board page, opens no dialog, and the row leaves through the live update", async () => {
+  test("Approve on the Needs you card keeps the board page, opens no dialog, reads Sending… and the card leaves through the live update", async () => {
     const server = world();
     try {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, server.port);
-      await openFold(page, "needs-you");
       await mark(page);
-      const row = page.locator(".needs-you-item--approval");
-      expect(await row.locator("button.action-button--primary").textContent()).toBe("Approve");
-      await row.locator(".approval-approve").click();
-      await page.waitForFunction(() => document.querySelectorAll(".needs-you-item--approval").length === 0);
+      const row = page.locator(".needs-you-entry--approval");
+      const button = row.locator("button.needs-you-main");
+      expect(await button.textContent()).toBe("Approve");
+      let release: () => void = () => {};
+      server.state.approve = () => new Promise<void>((resolve) => { release = () => { server.state.approved = true; server.state.revision = "approval-2"; resolve(); }; });
+      await button.click();
+      await page.waitForFunction(() => document.querySelector(".needs-you-entry--approval button.needs-you-main")?.textContent === "Sending…");
+      expect(await button.isDisabled()).toBe(true);
+      release();
+      await page.waitForFunction(() => document.querySelectorAll(".needs-you-entry--approval").length === 0);
       expect(server.state.calls).toBe(1);
       expect(new URL(page.url()).pathname).toBe("/board");
       expect(await page.locator("dialog.issue-details[open]").count()).toBe(0);
-      await page.waitForFunction(() => document.querySelector("[data-needs-you-count]")?.textContent === "(0)");
+      await page.waitForFunction(() => document.querySelector(".needs-you-empty")?.textContent === "Nothing needs you");
       expect(await untouched(page)).toBe(true);
     } finally { server.stop(true); }
   }, 30_000);
 
-  test("the row also leaves when the approval is recorded elsewhere, and the banner leaves the open item page", async () => {
+  test("the card also leaves when the approval is recorded elsewhere, and the banner leaves the open item page", async () => {
     const server = world();
     try {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, server.port);
-      await openFold(page, "needs-you");
-      await page.locator('[data-needs-you] a.needs-you-action[href="/issues/sample/3"]').click();
+      await page.locator('[data-needs-you] a[href="/issues/sample/3"]').click();
       await page.locator("dialog.issue-details[open] [data-approval-banner]").waitFor();
       await mark(page);
       server.state.approved = true;
@@ -2476,7 +2529,7 @@ describe("Approval needed in a real browser", () => {
       await page.waitForFunction(() => document.querySelectorAll("dialog.issue-details[open] [data-approval-banner]").length === 0);
       expect(await page.locator("dialog.issue-details[open] .approval-approve").count()).toBe(0);
       expect(await page.locator("dialog.issue-details[open]").count()).toBe(1);
-      await page.waitForFunction(() => document.querySelectorAll(".needs-you-item--approval").length === 0);
+      await page.waitForFunction(() => document.querySelectorAll(".needs-you-entry--approval").length === 0);
       expect(await untouched(page)).toBe(true);
     } finally { server.stop(true); }
   }, 30_000);
@@ -2487,7 +2540,7 @@ describe("Approval needed in a real browser", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, server.port);
-      await page.locator('[data-needs-you] a.needs-you-action[href="/issues/sample/3"]').click();
+      await page.locator('[data-needs-you] a[href="/issues/sample/3"]').click();
       await page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve").waitFor();
       await mark(page);
       await page.locator("dialog.issue-details[open] [data-approval-banner] .approval-approve").click();
@@ -2498,21 +2551,20 @@ describe("Approval needed in a real browser", () => {
     } finally { server.stop(true); }
   }, 30_000);
 
-  test("a refused approval shows the plain message in the row and in the banner and the button is usable again", async () => {
+  test("a refused approval shows the plain message in the card and in the banner and the button is usable again", async () => {
     const server = world();
     server.state.approve = async () => { throw new Error(MESSAGE); };
     try {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, server.port);
-      await openFold(page, "needs-you");
-      const row = page.locator(".needs-you-item--approval");
-      await row.locator(".approval-approve").click();
-      await page.waitForFunction((text) => document.querySelector(".needs-you-item--approval [role=status]")?.textContent?.includes(text), MESSAGE);
-      expect(await row.locator(".approval-approve").isEnabled()).toBe(true);
-      expect(await row.locator(".approval-approve").textContent()).toBe("Approve");
+      const row = page.locator(".needs-you-entry--approval");
+      await row.locator("button.needs-you-main").click();
+      await page.waitForFunction((text) => document.querySelector(".needs-you-entry--approval [data-needs-you-error]")?.textContent?.includes(text), MESSAGE);
+      expect(await row.locator("button.needs-you-main").isEnabled()).toBe(true);
+      expect(await row.locator("button.needs-you-main").textContent()).toBe("Approve");
 
-      await page.locator('[data-needs-you] a.needs-you-action[href="/issues/sample/3"]').click();
+      await page.locator('[data-needs-you] a[href="/issues/sample/3"]').click();
       const banner = page.locator("dialog.issue-details[open] [data-approval-banner]");
       await banner.locator(".approval-approve").click();
       await page.waitForFunction((text) => document.querySelector("dialog.issue-details[open] [data-approval-banner] [role=status]")?.textContent?.includes(text), MESSAGE);
@@ -2558,7 +2610,7 @@ describe("Approval needed in a real browser", () => {
     } finally { server.stop(true); }
   }, 30_000);
 
-  test("the Needs you filter keeps the approval in Needs you and fades the plain waiting chip", async () => {
+  test("the Needs you filter keeps the approval card bright and fades the plain waiting chip", async () => {
     const server = world();
     try {
       browser = await chromium.launch({ headless: true });
@@ -2568,7 +2620,7 @@ describe("Approval needed in a real browser", () => {
       await page.locator("main.dashboard").waitFor();
       await page.waitForFunction(() => document.querySelector('article.issue[data-issue-id="plain"]')?.closest("[data-faded]") != null);
       // The approval needs the reader, so it is in Needs you and not under the track, and nothing fades it.
-      const approval = page.locator('[data-needs-you] .needs-you-item:has(a[href="/issues/sample/3"])');
+      const approval = page.locator('[data-needs-you] .needs-you-entry:has(a[href="/issues/sample/3"])');
       expect(await approval.evaluate((row) => row.closest("[data-faded]") === null)).toBe(true);
       expect(await approval.isVisible()).toBe(true);
       expect(await page.locator('.board article.issue[data-issue-id="approval"]').count()).toBe(0);
