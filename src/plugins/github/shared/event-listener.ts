@@ -232,6 +232,8 @@ export class GitHubEventListener implements WaitEventListener {
 
   /** One warning per failure; the waits keep polling and the listener starts again after a backoff. */
   #failed(key: string, listening: Listening, exitCode: number | null, cause: string): void {
+    // Another repository's refusal already took the last type: its one warning was logged, nothing is left to restart.
+    if (this.#events.length === 0) return;
     const dropped = this.#dropRefused(cause);
     if (dropped.length > 0) {
       if (this.#events.length === 0) log.warn("gh event listen refused every event type; no event type is left, waits keep polling", { repository: key, exitCode, dropped });

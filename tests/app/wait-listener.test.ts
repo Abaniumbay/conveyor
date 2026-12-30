@@ -811,6 +811,24 @@ describe("listener subscription", () => {
       expect(eventsOf(spawned[1]!)).toEqual([SUITE]);
     });
 
+    test("AC-11.3 two repositories refused at once start no empty subscription and log one warning", async () => {
+      jest.useFakeTimers();
+      const w = await world();
+      const known = childPids();
+      w.park("app", 1, [ciTopic("Owner/App", SHA)]);
+      w.park("other", 2, [ciTopic("Owner/Other", SHA)]);
+      const listener = w.listener(await w.fakeGh(refusal(...LISTEN_EVENTS)));
+      await until(async () => (await w.spawns()).length === 2);
+      await until(() => childPids().every((pid) => known.includes(pid)));
+      await quiet(w, listener);
+      const spawned = await w.spawns();
+      expect(spawned).toHaveLength(2);
+      for (const line of spawned) expect(eventsOf(line)).toEqual([...LISTEN_EVENTS]);
+      expect(pendingTimers()).toBe(0);
+      expect(w.warnings()).toHaveLength(1);
+      expect(w.warnings()[0]!.message).toContain("no event type");
+    });
+
     test("AC-13.1 the waits keep their poll wake_at and are due at it", async () => {
       const { w, ci, change } = await refused();
       for (const item of [ci, change]) {
