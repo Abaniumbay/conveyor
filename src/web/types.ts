@@ -110,8 +110,13 @@ export interface IssueStageBadgeViewModel {
   icon: string | null;
 }
 
+/** The four states the board and the item page draw an unfinished item in. */
+export type ItemState = "needs-you" | "working" | "blocked" | "waiting";
+
 export interface IssueCardViewModel {
   id: string;
+  /** The item's state on the board; the browser application sets it for unfinished items from the live model. */
+  boardState?: ItemState;
   repository: string;
   /** The repository is paused even if an in-flight run is still completing. */
   repositoryPaused: boolean;
@@ -597,6 +602,8 @@ export interface DashboardViewModel {
   view: DashboardView;
   repositoryId: string | null;
   boardFilters?: { repositories: readonly string[]; q: string; state: string | null };
+  /** How many unfinished items on the track are in each state, after the repository filter and the search. */
+  boardStates?: Record<ItemState, number>;
   graphFilters?: GraphFiltersViewModel;
   recent?: RecentActivityViewModel;
   /** Reconciled workflow items and their one-hop relationship context. */

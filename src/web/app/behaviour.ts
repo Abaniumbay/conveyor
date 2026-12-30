@@ -108,8 +108,9 @@ function applyLineFold(root: ParentNode): void {
 
 /** The sections that fold like the line; each remembers the reader's choice in the browser. */
 const FOLD_SECTIONS = {
-  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "[data-needs-you]" },
-  filters: { dataset: "filters", storage: "conveyor-filters", selector: "[data-board-filters]" },
+  // The sections themselves: the root element carries the reader's choice as data-needs-you and data-filters.
+  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "section[data-needs-you]" },
+  filters: { dataset: "filters", storage: "conveyor-filters", selector: "section[data-board-filters]" },
 } as const;
 type FoldSection = keyof typeof FOLD_SECTIONS;
 
@@ -118,6 +119,8 @@ let lastNeedsYouCount: number | null = null;
 
 function foldSectionOpen(root: ParentNode, name: FoldSection): boolean {
   const choice = document.documentElement.dataset[FOLD_SECTIONS[name].dataset];
+  // Only a phone folds the filters; a wide screen always shows them.
+  if (name === "filters" && !narrow()) return true;
   if (choice === "open" || choice === "closed") return choice === "open";
   return !narrow() && (name !== "needs-you" || needsYouCount(root) > 0);
 }
@@ -143,7 +146,7 @@ function applyFoldSections(root: ParentNode): void {
   }
 }
 
-const FILTER_STATES = new Set(["needs-you", "running", "waiting"]);
+const FILTER_STATES = new Set(["needs-you", "running", "blocked", "waiting"]);
 
 interface BoardFilters { repositories: string[]; q: string; state: string | null }
 
@@ -171,13 +174,17 @@ function applyBoardFilters(root: ParentNode): void {
   const cards = [...board.querySelectorAll<HTMLElement>("[data-filter-card]")];
   const matches = (card: Element) =>
     (repositories.size === 0 || repositories.has(card.getAttribute("data-board-repository") ?? "")) &&
-    words.every((word) => (card.getAttribute("data-board-search") ?? "").includes(word)) &&
-    (values.state === null || card.getAttribute("data-board-state") === values.state);
+    words.every((word) => (card.getAttribute("data-board-search") ?? "").includes(word));
   for (const card of cards) {
-    const visible = matches(card) && !(values.state !== null && stationForCard(card) === "done");
+    const visible = matches(card);
     card.hidden = !visible;
     const item = card.closest("li");
     if (item) item.hidden = !visible;
+    // A state other than the chosen one fades and leaves the tab order, so the layout does not move.
+    const faded = values.state !== null && card.getAttribute("data-board-state") !== values.state;
+    const holder = item ?? card;
+    holder.toggleAttribute("data-faded", faded);
+    if (holder instanceof HTMLElement) holder.inert = faded;
   }
   for (const row of board.querySelectorAll<HTMLElement>("[data-family-row]")) {
     const rowCards = [...row.querySelectorAll<HTMLElement>("[data-filter-card]")];
@@ -185,7 +192,8 @@ function applyBoardFilters(root: ParentNode): void {
   }
   const openCards = cards.filter((card) => stationForCard(card) !== "done");
   const visibleOpen = openCards.filter((card) => !card.hidden);
-  const doneCards = cards.filter((card) => stationForCard(card) === "done");
+  // A family's finished children stand in its row; Done counts its own lane.
+  const doneCards = cards.filter((card) => stationForCard(card) === "done" && !card.closest("[data-family-row]"));
   const byStation = new Map<string, number>();
   const bySignal = new Map<string, number>();
   for (const card of visibleOpen) {
@@ -197,7 +205,7 @@ function applyBoardFilters(root: ParentNode): void {
   }
   const active = values.repositories.length > 0 || words.length > 0 || values.state !== null;
   // Done holds the most recent finished items; a filter counts the ones loaded.
-  const doneShown = values.state ? 0 : doneCards.filter((card) => !card.hidden).length;
+  const doneShown = doneCards.filter((card) => !card.hidden).length;
   for (const count of root.querySelectorAll("[data-board-station-count], [data-board-line-count]")) {
     const station = count.getAttribute("data-board-station-count") ?? count.getAttribute("data-board-line-count");
     const total = Number(count.getAttribute("data-board-total") ?? 0);
@@ -218,27 +226,13 @@ function applyBoardFilters(root: ParentNode): void {
     input.checked = repositories.has(input.value);
     input.setAttribute("aria-pressed", input.checked ? "true" : "false");
   }
-  for (const choice of filter.querySelectorAll("[data-filter-state]")) {
-    const input = choice.querySelector("input");
-    if (!input) continue;
-    input.checked = input.value === values.state;
-    choice.setAttribute("aria-pressed", input.checked ? "true" : "false");
-  }
+  for (const choice of filter.querySelectorAll("[data-state-filter]")) choice.setAttribute("aria-pressed", choice.getAttribute("data-state-filter") === values.state ? "true" : "false");
   const search = filter.querySelector("[data-filter-search]");
   if (search instanceof HTMLInputElement && document.activeElement !== search) search.value = values.q;
-  const selectedCount = values.repositories.length + (words.length > 0 ? 1 : 0) + (values.state ? 1 : 0);
-  const more = filter.querySelector("[data-filter-more]");
-  if (more) {
-    const counter = more.querySelector("[data-filter-count]");
-    if (counter) counter.textContent = String(selectedCount);
-    more.setAttribute("aria-label", `Filters (${selectedCount})`);
-  }
-  const headline = filter.querySelector("[data-filters-summary]");
-  if (headline) headline.textContent = `${selectedCount > 0 ? ` · ${selectedCount} active` : ""}${words.length > 0 ? ` · “${values.q.trim()}”` : ""}`;
   const labels = [
     ...values.repositories.map((repository) => [...filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")].find((input) => input.value === repository)?.closest("label")?.textContent?.trim() ?? repository),
     ...(words.length > 0 ? [`“${values.q.trim()}”`] : []),
-    ...(values.state ? [filter.querySelector(`[data-filter-state="${values.state}"]`)?.textContent?.trim() ?? values.state] : []),
+    ...(values.state ? [filter.querySelector(`[data-state-filter="${values.state}"] span`)?.textContent?.trim() ?? values.state] : []),
   ];
   const summary = filter.querySelector("[data-filter-summary]");
   if (summary) summary.textContent = `Showing ${visibleOpen.length} of ${openCards.length} active board items${labels.length ? ` · ${labels.join(", ")}` : ""}`;
@@ -577,7 +571,7 @@ function openItem(repository: string, number: string, redraw: () => void): void 
 
 /** Escape closes an open header menu, else returns from the item page, else clears a trace. */
 function escapePressed(root: ParentNode, event: KeyboardEvent, redraw: () => void): void {
-  const open = root.querySelector(".dashboard-header details[open]");
+  const open = root.querySelector(".dashboard-header details[open], [data-repository-menu][open]");
   if (open instanceof HTMLDetailsElement) {
     event.preventDefault();
     open.open = false;
@@ -1034,14 +1028,14 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   const { root, store, redraw } = options;
   const csrf = () => store.state?.csrfToken ?? "";
   const closeHeaderPopovers = (except: Element | null = null) => {
-    // A menu stays open around one opened inside it, such as System in Setup.
-    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open]")) if (!details.contains(except)) details.open = false;
+    // A menu stays open around one opened inside it, such as System in Setup; the board's repository menu closes with them.
+    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open], [data-repository-menu][open]")) if (!details.contains(except)) details.open = false;
   };
 
   root.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    closeHeaderPopovers(target.closest(".dashboard-header details"));
+    closeHeaderPopovers(target.closest(".dashboard-header details, [data-repository-menu]"));
 
     const trace = element(target, "[data-trace]", HTMLButtonElement);
     if (trace) {
@@ -1219,6 +1213,12 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
   });
 
+  // With the focus on nothing, the key goes to the body, outside the root: a focused button that became
+  // disabled while its request runs leaves it there.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !(event.target instanceof Node && root.contains(event.target))) escapePressed(root, event, redraw);
+  });
+
   root.addEventListener("toggle", (event) => {
     const opened = event.target;
     if (opened instanceof HTMLDetailsElement && opened.open && opened.matches(".dashboard-header details")) closeHeaderPopovers(opened);
@@ -1253,9 +1253,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     const next = currentFilters();
     if (input.matches("[data-filter-repository]")) {
       next.repositories = [...root.querySelectorAll<HTMLInputElement>("[data-filter-repository]:checked")].map((choice) => choice.value);
-    } else if (input.name === "state") {
-      // Choosing the selected state again clears it.
-      next.state = input.value === filtersFromUrl().state ? null : input.value;
     } else return;
     writeBoardFilters(root, next, redraw);
   });
@@ -1268,11 +1265,11 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       if (search instanceof HTMLInputElement) search.value = "";
       writeBoardFilters(root, { repositories: [], q: "", state: null }, redraw);
     }
-    const more = target.closest("[data-filter-more]");
-    if (more) {
-      const expanded = more.getAttribute("aria-expanded") === "true";
-      more.setAttribute("aria-expanded", expanded ? "false" : "true");
-      more.closest("[data-board-filters]")?.toggleAttribute("data-filters-open", !expanded);
+    const stateFilter = target.closest("[data-state-filter]");
+    if (stateFilter) {
+      // Choosing the chosen state again clears it.
+      const state = stateFilter.getAttribute("data-state-filter");
+      writeBoardFilters(root, { ...currentFilters(), state: state === filtersFromUrl().state ? null : state }, redraw);
     }
   });
 

@@ -1327,6 +1327,41 @@ describe("renderDashboard", () => {
     expect(html).toContain('--repo-5:#66C7F0');
   });
 
+  test("the board bar draws the four state counts and marks the chosen one", () => {
+    const html = renderDashboard({ ...dashboard, boardStates: { "needs-you": 3, working: 5, blocked: 2, waiting: 30 }, boardFilters: { repositories: [], q: "", state: "running" } });
+    const bar = html.slice(html.indexOf('<section class="board-bar"'), html.indexOf("</section>", html.indexOf('<section class="board-bar"')));
+    expect(bar).toContain('data-state-filter="needs-you" aria-pressed="false"');
+    expect(bar).toContain('data-state-filter="running" aria-pressed="true"');
+    expect(bar).toContain('data-state-filter="blocked" aria-pressed="false"');
+    expect(bar).toContain('<strong data-state-count="needs-you">3</strong><span>Needs you</span>');
+    expect(bar).toContain('<strong data-state-count="working">5</strong><span>Working</span>');
+    expect(bar).toContain('<strong data-state-count="blocked">2</strong><span>Blocked</span>');
+    expect(bar).toContain('<strong data-state-count="waiting">30</strong><span>Waiting</span>');
+    // A chosen state is an active filter, so Clear shows.
+    expect(bar).toMatch(/data-filter-clear="true">Clear</);
+    expect(renderDashboard(dashboard)).toMatch(/data-filter-clear="true" hidden(="")?>Clear</);
+  });
+
+  test("the board bar's repository menu names its choice and says what each repository holds", () => {
+    const repository = (id: string, extra: Partial<DashboardViewModel["repositories"][number]> = {}) => ({ ...dashboard.repositories[0]!, id, address: `owner/${id}`, health: "healthy" as const, pause: null, ...extra });
+    const repositories = [repository("one"), repository("two", { pause: { actor: "owner", pausedAt: "2026-10-01T00:00:00.000Z", reason: null } }), repository("three", { health: "degraded" })];
+    const backlog = [
+      { ...backlogIssue, id: "a", repository: "one", boardState: "needs-you" as const },
+      { ...backlogIssue, id: "b", repository: "one", boardState: "waiting" as const },
+      { ...backlogIssue, id: "c", repository: "two", boardState: "waiting" as const },
+    ];
+    const menu = (selected: string[]) => {
+      const html = renderDashboard({ ...dashboard, stages: [], repositories, backlog, boardFilters: { repositories: selected, q: "", state: null } });
+      return html.slice(html.indexOf("<details class=\"repository-menu\""), html.indexOf("</details>", html.indexOf("<details class=\"repository-menu\"")));
+    };
+    expect(menu([])).toContain("<summary>All repositories</summary>");
+    expect(menu(["two"])).toContain("<summary>two</summary>");
+    expect(menu(["one", "two"])).toContain("<summary>2 repositories</summary>");
+    expect(menu([])).toContain('<span class="repository-menu-name">one</span><b>2</b><em>1 needs you</em>');
+    expect(menu([])).toContain('<span class="repository-menu-name">two</span><b>1</b><span class="repository-menu-note">Paused</span>');
+    expect(menu([])).toContain('<span class="repository-menu-name">three</span><b>0</b><span class="repository-menu-note repository-menu-note--degraded">Degraded</span>');
+  });
+
   test("replaces the Board repository strip with filter controls while keeping the repository list", () => {
     const summary = (id: string, health: "healthy" | "degraded", items: DashboardViewModel["repositories"][number]["items"], errorSummary: string | null = null) => ({
       id, address: `owner/${id}`, color: 1, health, error: errorSummary, errorSummary,
@@ -1348,18 +1383,17 @@ describe("renderDashboard", () => {
       summary("space/name", "healthy", []),
     ];
     const board = renderDashboard({ ...dashboard, repositories, backlog: [{ ...backlogIssue, repository: "active" }] });
-    const filters = board.slice(board.indexOf('<section class="board-filters"'), board.indexOf("</section>", board.indexOf('<section class="board-filters"')));
+    const filters = board.slice(board.indexOf('<section class="board-bar"'), board.indexOf("</section>", board.indexOf('<section class="board-bar"')));
 
     expect(board).not.toContain('<h2 id="repositories-heading"><a href="/repositories">Repositories</a></h2>');
     expect(board).toContain('data-board-filters');
     expect(board).toContain('name="repo" value="active"');
     expect(filters).not.toContain('href="/repositories/');
-    expect(filters).not.toContain("repository-filter-open");
-    expect(filters).toContain('class="board-filter-more action-button action-button--secondary"');
-    expect(filters).toContain('class="board-filter-submit action-button action-button--secondary">Apply filters</button>');
+    expect(filters).toContain("<summary>All repositories</summary>");
+    expect(filters).toContain('placeholder="Find"');
     expect(board).toContain('name="q"');
-    expect(board).toContain('data-filter-state="needs-you"');
-    expect(board).toContain('href="/repositories" class="repository-filter-all">Show all</a>');
+    expect(board).toContain('data-state-filter="needs-you"');
+    expect(board).toContain('href="/repositories" class="repository-menu-all">Repositories</a>');
     expect(board).toContain('name="repo" value="broken"');
     expect(board).not.toContain('name="repo" value="z-idle"');
     expect(board).not.toContain('name="repo" value="alpha-idle"');
@@ -1712,7 +1746,7 @@ describe("renderDashboard", () => {
     expect(familyRow).toContain(">Sign in by code</button>");
     expect(familyRow).toContain(">Guest sign-in</button>");
     expect(familyRow).toContain('<span class="issue-stage">Build</span>');
-    expect(familyRow).toContain('href="/issues/sample/244" data-filter-card="true" data-board-search="store sign-in data 244 #244 sample" data-board-repository="sample" data-board-state="waiting"');
+    expect(familyRow).toContain('href="/issues/sample/244" data-filter-card="true" data-board-search="store sign-in data 244 #244 sample" data-board-repository="sample" data-board-state="done"');
     expect(familyRow).toContain('<span class="issue-title">Store sign-in data</span><span class="issue-status"><span class="andon andon--run" aria-hidden="true"></span><strong>Done</strong></span>');
     expect(familyRow).not.toContain("family-thread");
     expect(familyRow).not.toContain(">Store sign-in data</button>");
@@ -3028,7 +3062,7 @@ describe("Approval needed", () => {
       const from = html.lastIndexOf("<article", start);
       return html.slice(from, html.indexOf("</article>", start));
     };
-    const withApproval = card(approving("a", 1));
+    const withApproval = card({ ...approving("a", 1), boardState: "needs-you" });
     expect(withApproval).toContain('class="approval-badge">Approval needed</span>');
     expect(withApproval).not.toContain("andon--stop");
     expect(withApproval).toContain('data-board-state="needs-you"');

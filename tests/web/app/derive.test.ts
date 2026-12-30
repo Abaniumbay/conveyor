@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardStateCounts, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -68,6 +68,20 @@ describe("boardViewModel", () => {
 
   test("lists the items that need their owner", () => {
     expect(board([item(1), item(2, { needsYou: true })]).needsYou.map((issue) => issue.number)).toEqual([2]);
+  });
+
+  test("gives each unfinished card its board state and a finished one none", () => {
+    const view = board([item(1, { needsYou: true }), item(2, { placement: "stage", column: "review", working: true }), item(3, { placement: "done" })]);
+    expect(view.backlog[0]?.boardState).toBe("needs-you");
+    expect(view.stages[1]?.issues[0]?.boardState).toBe("working");
+    expect(view.done.issues[0]).not.toHaveProperty("boardState");
+  });
+
+  test("counts the states for the address's repositories and search", () => {
+    const items = [item(1, { needsYou: true }), item(2, { working: true, title: "Fix sign-in" }), item(3, { repository: "other", title: "Fix the report" })];
+    expect(board(items).boardStates).toEqual({ "needs-you": 1, working: 1, blocked: 0, waiting: 1 });
+    expect(board(items, "https://conveyor.example.com/?q=fix").boardStates).toEqual({ "needs-you": 0, working: 1, blocked: 0, waiting: 1 });
+    expect(board(items, "https://conveyor.example.com/?repo=other").boardStates).toEqual({ "needs-you": 0, working: 0, blocked: 0, waiting: 1 });
   });
 
   test("carries the session's token on every card and no live-model fields", () => {
@@ -447,5 +461,43 @@ describe("childrenPerStation", () => {
 
   test("leaves out a child without a station, and one whose line has another length", () => {
     expect(childrenPerStation([{}, { station: { index: 1, count: 5 } }], 4)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe("boardStateCounts", () => {
+  const all = { repositoryIds: [], q: "" };
+  const open = { id: "github:owner/repo#90", repository: "repo", number: 90, title: "Other", url: null, satisfied: false };
+
+  test("counts each state by the first rule that matches", () => {
+    const items = [item(1, { needsYou: true }), item(2, { working: true }), item(3, { dependencies: [open] }), item(4, { paused: true, dependencies: [open] }), item(5)];
+    expect(boardStateCounts(items, [], all)).toEqual({ "needs-you": 1, working: 1, blocked: 1, waiting: 2 });
+  });
+
+  test("counts an item with an open question as needing you", () => {
+    expect(boardStateCounts([item(1)], [{ issueId: item(1).id }], all)["needs-you"]).toBe(1);
+  });
+
+  test("leaves out finished items", () => {
+    expect(boardStateCounts([item(1, { placement: "done" })], [], all)).toEqual({ "needs-you": 0, working: 0, blocked: 0, waiting: 0 });
+  });
+
+  test("counts an open parent only when it needs you", () => {
+    const child = { ...open, id: "github:owner/repo#20", number: 20, title: "Part" };
+    expect(boardStateCounts([item(1, { children: [child], working: true })], [], all).working).toBe(0);
+    expect(boardStateCounts([item(1, { children: [child], needsYou: true })], [], all)["needs-you"]).toBe(1);
+  });
+
+  test("counts an item with label problems only when it needs you", () => {
+    expect(boardStateCounts([item(1, { placement: "attention" })], [], all).waiting).toBe(0);
+    expect(boardStateCounts([item(1, { placement: "attention", needsYou: true })], [], all)["needs-you"]).toBe(1);
+  });
+
+  test("counts only the chosen repositories", () => {
+    expect(boardStateCounts([item(1), item(2, { repository: "other" })], [], { repositoryIds: ["other"], q: "" }).waiting).toBe(1);
+  });
+
+  test("counts only the items whose search text holds every word", () => {
+    const items = [item(1, { title: "Fix sign-in" }), item(2, { title: "Fix the report", labels: ["urgent"] })];
+    expect(boardStateCounts(items, [], { repositoryIds: [], q: "fix URGENT" }).waiting).toBe(1);
   });
 });

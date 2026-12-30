@@ -947,10 +947,10 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
           const toggle = page.locator(`[data-fold-toggle="${section}"]`);
           if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
         }
-        await page.getByRole("button", { name: /^Filters/ }).click();
+        await page.locator("[data-repository-menu] > summary").click();
         await expectReachableElement(page.locator(".setup-menu > summary"), "Setup navigation");
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);
-        await page.getByLabel("Degraded").first().waitFor({ state: "visible", timeout: 10_000 });
+        await page.locator(".repository-menu-note--degraded").first().waitFor({ state: "visible", timeout: 10_000 });
       }
       if (name === "repositories" || name === "repository detail") {
         await expectReachableElement(page.locator(".setup-menu > summary"), "Setup navigation");
@@ -1128,8 +1128,8 @@ async function main(): Promise<void> {
       "Which migration path should the team use?",
       "Ship a reliable dashboard overview",
       "No split",
-      "Search board",
-      "Show all",
+      "All repositories",
+      "Working",
       PHONE_OVERFLOW_REPOSITORY,
     ]);
     await verifyStickyThemeBackgrounds(page);
@@ -1145,9 +1145,8 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-scrolled.png") });
     await verifyAnchorOffset(page, baseUrl);
     await capture(page, baseUrl, "board-filtered", "/board?repo=demo&q=dashboard", [
-      "Search board",
-      "Clear filters",
-      "Showing 1 of",
+      "Needs you",
+      "Clear",
       "Ship a reliable dashboard overview",
     ]);
     await expectReachableElement(page.locator("[data-sticky-filter-summary]"), "Sticky filter summary");
@@ -1202,26 +1201,21 @@ async function main(): Promise<void> {
     });
     const phone = await phoneContext.newPage();
     await phone.addInitScript(() => localStorage.setItem("conveyor-theme", "light"));
-    await capture(phone, baseUrl, "board-phone", "/board", ["Search board", "Filters"]);
+    await capture(phone, baseUrl, "board-phone", "/board", ["Needs you", "Waiting"]);
     await phone.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(phone);
     await scrollPhoneBoardAndExpectSticky(phone);
     await phone.screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-phone-scrolled.png") });
     await verifyPhoneStickyNavigation(phone, baseUrl);
-    const collapsedRows = await phone.locator("[data-filter-form]").evaluate((form) => {
-      const rows = new Set(
-        [...form.children]
-          .filter((child) => getComputedStyle(child).display !== "none" && child.getBoundingClientRect().height > 0)
-          .map((child) => Math.round(child.getBoundingClientRect().bottom)),
-      );
-      return rows.size;
-    });
-    if (collapsedRows > 2)
-      throw new Error(`Collapsed phone filter bar uses ${collapsedRows} rows`);
+    // The phone context keeps the choice an earlier step stored, so fold the filters before measuring them.
+    const searchToggle = phone.locator('[data-fold-toggle="filters"]');
+    if ((await searchToggle.getAttribute("aria-expanded")) === "true") await searchToggle.click();
+    const foldedFilters = await phone.locator("#board-filters-body").evaluate((body) => body.getBoundingClientRect().height);
+    if (foldedFilters > 1)
+      throw new Error(`Folded phone filters take ${foldedFilters}px`);
     await capture(phone, baseUrl, "board-phone-filtered", "/board?repo=demo&q=dashboard", [
-      "Search board",
-      "Filters 2",
-      "Clear filters",
+      "Needs you",
+      "Working",
     ]);
     await expectReachableElement(phone.locator("[data-sticky-filter-summary]"), "Phone sticky filter summary");
     await phoneContext.close();
