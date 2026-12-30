@@ -204,6 +204,8 @@ body.tracing .board .parent-chip:not([data-trace-role]){opacity:.25}
 .selection-close{display:grid;width:2.75rem;height:2.75rem;place-items:center;border:0;border-radius:50%;background:none;color:var(--steel);font-size:1.4rem;cursor:pointer}
 .selection-close:focus-visible{outline:2px solid var(--work)}
 @media(max-width:760px){.selection-bar{flex-wrap:wrap}.selection-actions{width:100%;justify-content:flex-end}}
+.stage-dialog .station-group{margin:0 1rem}
+.stage-dialog .station-group:last-of-type{margin-bottom:1rem}
 .station-group h3{margin:.8rem 0 .3rem;font-size:var(--text-sm)}.station-group h3>span{color:var(--steel);font-weight:500}
 .station-panel-list{display:grid;gap:.1rem;margin:.4rem 0 0;padding:0;list-style:none}
 .station-panel-list>li{display:flex;align-items:center;gap:.4rem;min-width:0}
