@@ -26,7 +26,8 @@ interface ItemContext {
   parents: ReadonlyMap<string, IssueCardViewModel>;
 }
 
-const icons = {
+/** The icons of the cards and chips under the track, which the phone list reuses. */
+export const icons = {
   blocked: <svg class="chip-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M3.8 12.2l8.4-8.4" /></svg>,
   pause: <svg class="chip-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M5.5 3v10M10.5 3v10" /></svg>,
   clock: <svg class="chip-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="8" cy="8" r="6" /><path d="M8 4.8V8l2.2 1.4" /></svg>,

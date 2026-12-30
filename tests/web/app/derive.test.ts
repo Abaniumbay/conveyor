@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockedBy, boardFilterMatch, needsYouKind, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { blockedBy, boardFilterMatch, needsYouKind, phoneBoardState, phoneListItems, snakeRows, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { ExplanationOption, StopExplanationView } from "../../../src/core/stop-explanation";
 import type { ItemState, WorkerLoadViewModel } from "../../../src/web/types";
@@ -674,5 +674,56 @@ describe("the Needs you cards", () => {
   test("a card at the track's end stays inside it", () => {
     const { lefts, cardWidth } = needsYouPlacement([0, 1440], 1440);
     expect(lefts).toEqual([0, 1440 - cardWidth]);
+  });
+});
+
+describe("the phone board", () => {
+  const counts = (needsYou: number, working: number, blocked: number, waiting: number) => ({ "needs-you": needsYou, working, blocked, waiting });
+
+  test("lists the chosen state", () => {
+    expect(phoneBoardState(counts(3, 1, 0, 2), "waiting")).toBe("waiting");
+    expect(phoneBoardState(counts(3, 1, 0, 2), "running")).toBe("working");
+  });
+
+  test("without a choice lists the first state with items, in the order Needs you, Working, Blocked, Waiting", () => {
+    expect(phoneBoardState(counts(0, 0, 2, 5), null)).toBe("blocked");
+    expect(phoneBoardState(counts(1, 4, 2, 5), null)).toBe("needs-you");
+  });
+
+  test("lists Needs you when nothing has items or the choice is not a state", () => {
+    expect(phoneBoardState(counts(0, 0, 0, 0), null)).toBe("needs-you");
+    expect(phoneBoardState(counts(0, 2, 0, 0), "constructor")).toBe("working");
+  });
+
+  test("puts the stations in rows of four that run left to right, then right to left", () => {
+    const stations = Array.from({ length: 11 }, (_, index) => ({ id: `s${index}`, count: 0 }));
+    const rows = snakeRows(stations);
+    expect(rows.map((row) => row.stations.map(({ station, column }) => `${station.id}@${column}`))).toEqual([
+      ["s0@1", "s1@2", "s2@3", "s3@4"],
+      ["s4@4", "s5@3", "s6@2", "s7@1"],
+      ["s8@1", "s9@2", "s10@3"],
+    ]);
+  });
+
+  test("turns down at the right end, then the left, and not after the last row", () => {
+    const rows = snakeRows(Array.from({ length: 12 }, () => ({ count: 0 })));
+    expect(rows.map((row) => row.turn)).toEqual(["right", "left", null]);
+  });
+
+  test("a row with items is tall and a row without is short", () => {
+    const rows = snakeRows([{ count: 0 }, { count: 2 }, { count: 0 }, { count: 0 }, { count: 0 }]);
+    expect(rows.map((row) => row.tall)).toEqual([true, false]);
+  });
+
+  test("the list holds one state's items, station by station in board order, that the filters leave", () => {
+    const view = board([
+      item(1, { placement: "backlog" }),
+      item(2, { placement: "stage", column: "review" }),
+      item(3, { placement: "stage", column: "implementation" }),
+      item(4, { placement: "stage", column: "implementation", working: true }),
+      item(5, { placement: "stage", column: "implementation", repository: "other" }),
+    ], "https://conveyor.example.com/board?repo=repo");
+    expect(phoneListItems(view, "waiting").map(({ issue, stationName }) => `${issue.number} ${stationName}`)).toEqual(["1 Backlog", "3 Implementation", "2 Review"]);
+    expect(phoneListItems(view, "working").map(({ issue }) => issue.number)).toEqual([4]);
   });
 });

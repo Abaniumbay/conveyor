@@ -152,7 +152,7 @@ html{scrollbar-color:var(--steel) var(--concrete)}::selection{background:var(--s
 .needs-you-entry :focus-visible{outline:3px solid var(--on-you);outline-offset:2px}
 .needs-you-error{margin:0;font-size:var(--text-sm);font-weight:700;overflow-wrap:anywhere}
 .needs-you-error:empty{display:none}
-@media(max-width:760px){.needs-you{height:auto;margin-bottom:.75rem}.needs-you-lines{display:none}.needs-you-cards{display:grid;gap:.75rem;height:auto}.needs-you-card{position:static;width:auto!important}.needs-you-main,.needs-you-second,.needs-you-pager{min-height:46px}}.track-station--working .track-dot{background:var(--work)}
+@media(max-width:760px){.needs-you{height:auto;margin-bottom:.75rem}.needs-you-lines{display:none}.needs-you-cards{display:grid;gap:.75rem;height:auto}.needs-you-card{position:relative;top:auto;left:auto!important;width:auto!important}.needs-you-main,.needs-you-second,.needs-you-pager{min-height:46px}}.track-station--working .track-dot{background:var(--work)}
 .track-station-button{display:grid;justify-items:center;align-content:start;min-width:2.75rem;min-height:2.75rem;max-width:100%;padding:.15rem .3rem;border:0;background:none;color:var(--ink);font:inherit;cursor:pointer}
 .track-station-button:focus-visible{outline:2px solid var(--work);outline-offset:2px}
 .track-count{font-size:38px;font-weight:800;font-stretch:72%;line-height:1;font-variant-numeric:tabular-nums}
@@ -231,6 +231,45 @@ body.tracing .board .parent-chip:not([data-trace-role]){opacity:.25}
 .repository-menu,.board-find{flex:1 1 100%}
 .board-filter-fields>.fold-inner{overflow:clip}
 .repository-menu-list{position:static;min-width:0;margin-top:.3rem;box-shadow:none}}
+/* The phone board: the track in rows that turn at the ends, the counts as tabs, and the listed state's rows. */
+.phone-track,.phone-list{display:none}
+@media(max-width:760px){.board>.track,.needs-you[data-phone-hidden],[data-phone-away]{display:none}
+.state-count{display:grid;grid-template-columns:auto auto;align-items:center;justify-content:center;column-gap:.3rem;row-gap:.1rem;padding:.4rem 0;border-radius:10px 10px 0 0}
+.state-count span{grid-column:1/-1}
+.state-count[data-phone-chosen]{border-bottom-color:var(--ink);background:var(--panel)}
+.phone-track{display:block;margin:.4rem 0 .6rem;padding:0 .5rem}
+.snake-row{position:relative;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));height:64px;margin:0;padding:0;list-style:none}
+.snake-row--tall{height:82px}
+.snake-row::before{content:"";position:absolute;top:15px;right:var(--to);left:var(--from);height:10px;background:var(--track)}
+.snake-turn{position:absolute;top:15px;box-sizing:border-box;width:37px;height:calc(100% + 10px);border:10px solid var(--track)}
+.snake-row--tall .snake-turn{width:46px}
+.snake-turn--right{left:87.5%;border-left:0;border-radius:0 50px 50px 0}
+.snake-turn--left{right:87.5%;border-right:0;border-radius:50px 0 0 50px}
+.snake-station{position:relative;z-index:1;display:flex;grid-row:1;justify-content:center;min-width:0}
+.snake-button{display:grid;justify-items:center;align-content:start;gap:.2rem;width:100%;min-width:44px;min-height:44px;padding:0;border:0;background:none;color:var(--ink);font:inherit;cursor:pointer}
+.snake-button:focus-visible{outline:2px solid var(--work);outline-offset:2px}
+.snake-dot{display:grid;place-items:center;box-sizing:border-box;width:40px;height:40px;border:4px solid var(--track);border-radius:50%;background:var(--panel);font-size:16px;font-weight:800;font-variant-numeric:tabular-nums}
+.snake-station--empty .snake-dot{width:16px;height:16px;margin:12px 0 4px;border-width:3px}
+.snake-station--needs-you .snake-dot{background:var(--you);color:var(--on-you)}
+.snake-station--working .snake-dot{background:var(--work);color:var(--on-work)}
+.snake-button[aria-pressed=true] .snake-dot{outline:3px solid var(--ink);outline-offset:2px}
+.snake-name{display:-webkit-box;max-width:100%;overflow:hidden;font-size:11px;font-weight:600;line-height:1.15;text-align:center;overflow-wrap:anywhere;-webkit-box-orient:vertical;-webkit-line-clamp:2}
+.snake-station--empty .snake-name{color:var(--steel);font-weight:500}
+.phone-list{display:block;margin:.5rem 0 1rem}
+.phone-list ol{display:grid;gap:.6rem;margin:0;padding:0;list-style:none}
+.phone-list li[hidden]{display:none}
+.phone-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.75rem;min-height:56px;padding:.7rem .9rem;border:2px solid var(--line);border-radius:12px;background:var(--panel);color:var(--ink);text-decoration:none}
+.phone-row--blocked{border-color:var(--stop)}
+.phone-row--blocked .phone-row-icon,.phone-row--blocked .phone-row-side{color:var(--stop-text)}
+.phone-row-icon{display:flex}
+.phone-row--waiting .phone-row-icon{color:var(--steel)}
+.phone-row-icon .chip-icon{width:26px;height:26px}
+.phone-row-text{display:grid;gap:.15rem;min-width:0}
+.phone-row-title{overflow:hidden;font-weight:700;text-overflow:ellipsis;white-space:nowrap}
+.phone-row-meta{overflow:hidden;color:var(--steel);font-size:var(--text-sm);text-overflow:ellipsis;white-space:nowrap}
+.phone-row-meta strong{color:var(--ink)}
+.phone-row-side{font-size:var(--text-sm);font-weight:700;white-space:nowrap}
+.phone-list-empty{margin:.5rem 0;color:var(--steel)}}
 @media(max-width:760px){.board-filters{margin:.5rem 0}.board-filters form{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:end}.board-filter-search{grid-column:1}.board-filters[data-enhanced] .board-filter-choices{display:none}.board-filter-choices{flex-direction:column;align-items:stretch}.board-filter-choices fieldset{flex-basis:auto}.board-filters[data-enhanced] .board-filter-submit{display:none}.board-filter-clear{grid-column:2;grid-row:2;margin-left:0}.board-filter-summary{grid-column:1;grid-row:2;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}}
 /* Keep long repository names inside the phone filter drawer. */
 .repository-filter{max-width:100%}.repository-filter label{min-width:0;overflow-wrap:anywhere;white-space:normal}.board [data-filter-card][hidden]{display:none!important}@media(max-width:760px){.board-filter-choices .repository-filter{width:100%}.board-filter-choices .repository-filter label{flex:1 1 auto}}

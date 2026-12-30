@@ -140,6 +140,47 @@ export function boardTrack(view: {
   return stations.map((station, index) => ({ ...station, weight: weights[index] ?? 1 }));
 }
 
+const PHONE_STATE_ORDER: readonly ItemState[] = ["needs-you", "working", "blocked", "waiting"];
+const PHONE_STATE_PARAMS = new Map<string, ItemState>([["needs-you", "needs-you"], ["running", "working"], ["blocked", "blocked"], ["waiting", "waiting"]]);
+
+/** The state the phone board lists: the chosen one, else the first state with items in board order, else Needs you. */
+export function phoneBoardState(counts: Readonly<Record<ItemState, number>> | undefined, chosen: string | null | undefined): ItemState {
+  return (chosen ? PHONE_STATE_PARAMS.get(chosen) : undefined) ?? PHONE_STATE_ORDER.find((state) => (counts?.[state] ?? 0) > 0) ?? "needs-you";
+}
+
+/** One row of the phone's track: its stations with their grid columns, whether it has items, and where it turns down to the next row. */
+export interface SnakeRow<T> {
+  stations: { station: T; column: number }[];
+  tall: boolean;
+  turn: "right" | "left" | null;
+}
+
+/** The phone's track in rows of `perRow` stations that run left to right, then right to left, turning at the ends. */
+export function snakeRows<T extends { count: number }>(stations: readonly T[], perRow = 4): SnakeRow<T>[] {
+  const rows: SnakeRow<T>[] = [];
+  for (let start = 0; start < stations.length; start += perRow) {
+    const reversed = rows.length % 2 === 1;
+    const slice = stations.slice(start, start + perRow);
+    rows.push({
+      stations: slice.map((station, index) => ({ station, column: reversed ? perRow - index : index + 1 })),
+      tall: slice.some((station) => station.count > 0),
+      turn: start + perRow < stations.length ? (reversed ? "left" : "right") : null,
+    });
+  }
+  return rows;
+}
+
+/** The phone's list: the items of one state, station by station in board order, that the filters leave. */
+export function phoneListItems<T extends TrackCard>(
+  view: { backlog: readonly T[]; stages: readonly { id: string; name: string; issues: readonly T[] }[]; boardFilters?: { repositories: readonly string[]; q: string } },
+  state: ItemState,
+): { issue: T; stationId: string; stationName: string }[] {
+  const matches = boardFilterMatch(view.boardFilters);
+  return [{ id: "backlog", name: "Backlog", issues: view.backlog }, ...view.stages].flatMap((station) => station.issues
+    .filter((issue) => countedOnTrack(issue) && issue.boardState === state && matches(issue))
+    .map((issue) => ({ issue, stationId: station.id, stationName: station.name })));
+}
+
 /** Why a waiting item waits, in the order its chips are drawn. */
 export type WaitKind = "paused" | "repository-paused" | "ci" | "wait" | "queued";
 const WAIT_ORDER: readonly WaitKind[] = ["paused", "repository-paused", "ci", "wait", "queued"];

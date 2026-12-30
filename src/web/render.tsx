@@ -11,6 +11,7 @@ import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
 import { StationPanelItems, TrackBoard, stationDialogId } from "./board-track";
 import { NeedsYouCards } from "./needs-you-cards";
+import { PhoneList, PhoneTrack } from "./phone-board";
 import { BoardBar, stateParam } from "./board-bar";
 import { boardSearchText } from "./app/derive";
 import { formatDuration, reasonSummary } from "./format";
@@ -1469,7 +1470,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYouCards model={model} canManage={canManage} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><PhoneTrack model={model} /><BoardBar model={model} /><NeedsYouCards model={model} canManage={canManage} /><PhoneList model={model} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog

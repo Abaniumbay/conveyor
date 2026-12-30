@@ -154,8 +154,10 @@ function dashboardIssues(model: DashboardViewModel): IssueCardViewModel[] {
 
 function cardPositions(page: Awaited<ReturnType<Browser["newPage"]>>) {
   return page.evaluate(() => {
-    const card = document.querySelector('article.issue[data-issue-id="target"]');
-    const stage = document.querySelector('[data-station="stage:reader"]');
+    // The reader sees the card under the wide track, or on a phone its row and its station on the phone's track.
+    const visible = (selector: string) => [...document.querySelectorAll(selector)].find((element) => element.getClientRects().length > 0) ?? null;
+    const card = visible('article.issue[data-issue-id="target"], [data-phone-row="target"]');
+    const stage = visible('[data-station="stage:reader"], [data-phone-station="stage:reader"]');
     const board = document.querySelector<HTMLElement>(".board .track");
     return {
       cardTop: card?.getBoundingClientRect().top ?? null,
@@ -321,11 +323,20 @@ async function chooseRepository(page: Awaited<ReturnType<Browser["newPage"]>>, n
 /** Whether the element, or the row that holds it, is faded by the state filter and out of the tab order. */
 /** Opens an item from the board by touch: a card's first tap chooses it and the second opens it; a parent's chip opens at once. */
 async function tapOpen(page: Awaited<ReturnType<Browser["newPage"]>>, id: string) {
-  const target = page.locator(`article.issue[data-issue-id="${id}"] .card-open, [data-parent-chip="${id}"]`).first();
+  // On a phone the item is a row of the listed state, a link that opens it with one tap.
+  const target = page.locator(`article.issue[data-issue-id="${id}"] .card-open:visible, [data-parent-chip="${id}"]:visible, [data-phone-row="${id}"]:visible`).first();
   await target.waitFor();
   const card = await target.evaluate((element) => element.matches(".card-open"));
   await target.tap();
   if (card) await target.tap();
+}
+
+/** Opens an item from the board: its row on a phone, where a row is a link, otherwise its card, chosen then opened. */
+async function openItem(page: Awaited<ReturnType<Browser["newPage"]>>, id: string) {
+  const row = page.locator(`[data-phone-row="${id}"]`);
+  await page.locator(`[data-phone-row="${id}"]:visible, article.issue[data-issue-id="${id}"] .card-open:visible`).first().waitFor();
+  if (await row.isVisible()) await row.click();
+  else await page.locator(`article.issue[data-issue-id="${id}"] .card-open`).dblclick();
 }
 
 function isFaded(page: Awaited<ReturnType<Browser["newPage"]>>, selector: string) {
@@ -364,6 +375,7 @@ describe("dashboard live refresh position", () => {
     const paused = {
       ...issue("paused-refinement", 58, "A paused refinement item with a deliberately long title that must remain inside the phone viewport"),
       state: "paused" as const,
+      paused: true,
       resumable: true,
     };
     const server = startDashboard({ dashboard: () => dashboard("paused-resume", [paused]), revision: () => "paused-resume" });
@@ -372,15 +384,15 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(page, server.port);
 
-      // Choosing the item opens the selection bar, which offers Resume.
-      await page.locator('article[data-issue-id="paused-refinement"] .card-open').click();
-      const resume = page.locator("[data-selection-resume]");
-      await resume.waitFor();
-      expect(await resume.isVisible()).toBe(true);
+      // On a phone the item's row opens its page, which offers Resume.
+      await openItem(page, "paused-refinement");
+      const form = page.locator('dialog[data-issue-id="paused-refinement"] [data-resume-form]');
+      await form.waitFor();
+      expect(await form.locator("[data-resume-submit]").isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-      await resume.click();
-      await page.waitForFunction(() => document.querySelector("[data-selection-resume]")?.textContent === "Item resumed");
+      await form.locator("[data-resume-submit]").click();
+      await page.waitForFunction(() => document.querySelector("[data-resume-status]")?.textContent === "Item resumed. It will begin or queue shortly.");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     } finally {
       server.stop(true);
@@ -417,14 +429,14 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("draws a paused item's chip with the pause sign and Paused, in the theme's grey, in both themes at 360 px", async () => {
+  test("draws a paused item's row with the pause sign and Paused, the sign in the theme's grey, in both themes at 360 px", async () => {
     const paused = { ...issue("paused-1", 62, "A paused item with a deliberately long title that must stay inside the phone viewport"), paused: true, resumable: true };
     const server = startDashboard({ dashboard: () => dashboard("striped", [paused]), revision: () => "striped" });
     try {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      const card = page.locator('article[data-issue-id="paused-1"]');
+      const card = page.locator('[data-phone-row="paused-1"]');
       await card.waitFor();
       const seen: Record<string, string> = {};
       for (const theme of ["light", "dark"] as const) {
@@ -435,13 +447,13 @@ describe("dashboard live refresh position", () => {
           document.body.append(steel);
           const expected = getComputedStyle(steel).color;
           steel.remove();
-          const icon = element.querySelector(".chip-icon");
-          return { icon: icon ? getComputedStyle(icon).color : null, expected, reason: element.querySelector(".chip-reason")?.textContent ?? null, kind: element.classList.contains("chip--paused") };
+          const icon = element.querySelector(".phone-row-icon .chip-icon");
+          return { icon: icon ? getComputedStyle(icon).color : null, expected, reason: element.querySelector(".phone-row-side")?.textContent ?? null, sign: icon?.querySelector("path")?.getAttribute("d") ?? null };
         });
-        expect(drawn.kind).toBe(true);
+        expect(drawn.sign).toBe("M5.5 3v10M10.5 3v10");
         expect(drawn.reason).toBe("Paused");
         expect(drawn.icon).toBe(drawn.expected);
-        expect(await card.locator(".chip-reason").isVisible()).toBe(true);
+        expect(await card.locator(".phone-row-side").isVisible()).toBe(true);
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
         seen[theme] = drawn.icon ?? "";
       }
@@ -842,7 +854,7 @@ describe("dashboard live refresh position", () => {
       await page.locator('input[name="password"]').fill(password);
       await Promise.all([page.waitForURL("**/board"), page.locator('button[type="submit"]').click()]);
 
-      await page.locator('article.issue[data-issue-id="target"]').evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
+      await page.locator('[data-phone-row="target"]').evaluate((element) => element.scrollIntoView({ block: "center", inline: "center" }));
       const before = await cardPositions(page);
       expect(before.cardTop).not.toBeNull();
       expect(before.stageLeft).not.toBeNull();
@@ -905,7 +917,7 @@ describe("dashboard live refresh position", () => {
       await waitForArmedReplacement(page);
       expect(Math.abs((await page.evaluate(() => window.scrollY)) - scrolledTo)).toBeLessThanOrEqual(24);
 
-      await page.locator('article.issue[data-issue-id="above-0"] .card-open').dblclick();
+      await openItem(page, "above-0");
       await page.waitForFunction(() => document.querySelector("dialog[open]"));
       expect(await page.locator("dialog[open]").count()).toBe(1);
       // On a phone the item's tabs are rows: the first row's heading has the focus.
@@ -968,14 +980,15 @@ describe("dashboard live refresh position", () => {
       await signIn(page, server.port);
       expect(await page.locator("dialog.issue-details").count()).toBe(0);
 
-      await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await openItem(page, "target");
       await page.waitForURL("**/issues/sample/20");
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
 
       await page.goBack();
       await page.waitForURL("**/board");
       await page.waitForFunction(() => !document.querySelector("dialog.issue-details[open]"));
-      expect(await page.locator('article.issue[data-issue-id="target"] .card-open').evaluate((element) => document.activeElement === element)).toBe(true);
+      // On a phone the item's row opened it, and the focus goes back there.
+      expect(await page.locator('[data-phone-row="target"]').evaluate((element) => document.activeElement === element)).toBe(true);
 
       await page.goForward();
       await page.waitForURL("**/issues/sample/20");
@@ -994,12 +1007,13 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       await signIn(page, server.port);
-      const card = page.locator('article.issue[data-issue-id="item-18"] .card-open');
+      // On a phone the item is a row of the listed state, a link that opens it.
+      const card = page.locator('[data-phone-row="item-18"]');
       await card.scrollIntoViewIfNeeded();
       const before = await page.evaluate(() => window.scrollY);
       expect(before).toBeGreaterThan(0);
 
-      await card.dblclick();
+      await card.click();
       await page.waitForURL("**/issues/sample/118");
       await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
       await page.getByRole("button", { name: "Back", exact: true }).click();
@@ -1019,7 +1033,7 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await signIn(page, server.port);
-      await page.locator('article.issue[data-issue-id="card-1"] .card-open').dblclick();
+      await openItem(page, "card-1");
       await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
       // A focused button that becomes disabled, such as a switch while it is saved, leaves the focus on the body.
       await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
@@ -1043,7 +1057,7 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme: "light" });
       await signIn(page, server.port);
 
-      await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await openItem(page, "target");
       await page.waitForURL("**/issues/sample/20");
       await page.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Build"));
       await page.locator('[data-summary-section="story"] > summary').click();
@@ -1063,7 +1077,7 @@ describe("dashboard live refresh position", () => {
 
       const darkPage = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
       await signIn(darkPage, server.port);
-      await darkPage.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await openItem(darkPage, "target");
       await darkPage.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Review"));
       expect(await darkPage.evaluate(() => {
         const dialog = document.querySelector<HTMLElement>("dialog.issue-details[open]");
@@ -1167,15 +1181,15 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
       await signIn(page, server.port);
 
-      await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await openItem(page, "target");
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]'));
       await page.keyboard.press("Escape");
       await page.waitForFunction(() => !document.querySelector('dialog.issue-details'));
 
       revision = "revision-2";
       currentDashboard = dashboard(revision, [issue("target", 20, "Updated item")]);
-      await page.locator('article.issue[data-item-title="Updated item"]').waitFor();
-      await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await page.locator('.phone-row-title:text-is("Updated item")').waitFor();
+      await openItem(page, "target");
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]'));
 
       expect(await page.locator('dialog.issue-details[open] .details-header h2').textContent()).toBe("Updated item");
@@ -1198,7 +1212,7 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
       await signIn(page, server.port);
 
-      await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+      await openItem(page, "target");
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]'));
       const evidence = page.locator('[data-summary-section="acceptance-criteria"]');
       expect(await evidence.textContent()).toContain("no tests linked");
@@ -1242,7 +1256,7 @@ describe("dashboard live refresh position", () => {
   const openNow = (page: Awaited<ReturnType<Browser["newPage"]>>, key: string) => sectionIn(page, key).evaluate((element) => (element as HTMLDetailsElement).open);
   async function openTarget(page: Awaited<ReturnType<Browser["newPage"]>>, port: number | undefined) {
     await signIn(page, port);
-    await page.locator('article.issue[data-issue-id="target"] .card-open').dblclick();
+    await openItem(page, "target");
     await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]"));
   }
   const todo = (id: string, text: string, status: "done" | "pending" = "pending") => ({ id, text, status });
@@ -1442,7 +1456,7 @@ describe("dashboard live refresh position", () => {
       }, destination);
       currentDashboard = dashboard("revision-2", cards.map((card) => card.id === "card-39" ? { ...card, title: "Card 39 renamed" } : card));
       revision = "revision-2";
-      await page.locator('[data-issue-id="card-39"][data-item-title="Card 39 renamed"]').waitFor();
+      await page.locator('[data-phone-row="card-39"] .phone-row-title:text-is("Card 39 renamed")').waitFor();
       await page.waitForFunction((top) => Math.abs(window.scrollY - top) <= 2, destination, { timeout: 5_000 });
 
       expect(await page.evaluate(() => (window as unknown as { scrollWrites: number }).scrollWrites)).toBe(0);
@@ -1459,7 +1473,8 @@ describe("dashboard live refresh position", () => {
     const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
     try {
       browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      // The cards under the wide track; on a phone the same items are rows.
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await signIn(page, server.port);
       // Marks that only survive on nodes that are never replaced.
       await page.evaluate(() => {
@@ -1574,7 +1589,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('[data-board-line-count="stage:reader"]').first().textContent()).toBe("1 of 3");
       const summary = (text: string) => page.waitForFunction((expected) => document.querySelector("[data-filter-summary]")?.textContent?.includes(expected), text, { timeout: 5_000 });
       await summary("Showing 1 of 5 active board items");
-      await page.locator('article.issue[data-issue-id="alpha-card"] .card-open').dblclick();
+      await openItem(page, "alpha-card");
       expect(new URL(page.url()).search).toBe("?q=%23245");
       await page.getByRole("button", { name: "Back", exact: true }).click();
       await page.locator('[data-filter-clear]').click();
@@ -1989,7 +2004,7 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true });
       await signIn(page, server.port);
       await page.evaluate(() => { (document.querySelector("main.dashboard") as unknown as { untouched: boolean }).untouched = true; });
-      await page.locator('article.issue[data-issue-id="card-1"] .card-open').dblclick();
+      await openItem(page, "card-1");
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve"));
       await page.locator("dialog.issue-details[open] .manual-gate-approve").click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve")?.textContent === "Approving…");
@@ -2034,11 +2049,11 @@ describe("dashboard live refresh position", () => {
       await signIn(page, server.port);
 
       commandDelay = 1_000;
-      await page.locator('article.issue[data-issue-id="approved"] .card-open').dblclick();
+      await openItem(page, "approved");
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve"));
       await page.locator("dialog.issue-details[open] .manual-gate-approve").click();
       await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
-      await page.locator('article.issue[data-issue-id="next"] .card-open').dblclick();
+      await openItem(page, "next");
       await page.waitForURL("**/issues/sample/4");
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]')?.getAttribute('data-issue-id') === 'next');
       expect(await page.locator('article.issue[data-issue-id="approved"]').getAttribute("data-item-title")).toBe("Approval item");
@@ -2071,12 +2086,12 @@ describe("dashboard live refresh position", () => {
       await signIn(page, server.port);
 
       commandDelay = 1_000;
-      await page.locator('article.issue[data-issue-id="switch"] .card-open').dblclick();
+      await openItem(page, "switch");
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-switch"));
       await page.locator('dialog.issue-details[open] [data-summary-section="manual-gates"] > summary').click();
       await page.locator("dialog.issue-details[open] .manual-gate-switch").click();
       await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
-      await page.locator('article.issue[data-issue-id="next"] .card-open').dblclick();
+      await openItem(page, "next");
       await page.waitForURL("**/issues/sample/4");
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open]')?.getAttribute('data-issue-id') === 'next');
       expect(await page.locator('article.issue[data-issue-id="switch"]').getAttribute("data-item-title")).toBe("Approval optional");
@@ -2090,7 +2105,7 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("a station's name and count form one button that opens its panel by click and Enter, on a desktop and a phone, with long names whole", async () => {
+  test("a station's name and count form one button that opens its panel by click and Enter on a desktop, and on a phone limits the list, with long names inside their station", async () => {
     const longStageName = "A configured stage name that remains available to assistive technology";
     const headerDashboard = {
       ...dashboard("stage-headers-1", [issue("implementation-card", 20, "Implementation card")]),
@@ -2128,19 +2143,30 @@ describe("dashboard live refresh position", () => {
 
       const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(phone, server.port);
-      expect(await phone.locator(".track-station-button").count()).toBeGreaterThanOrEqual(4);
+      expect(await phone.locator(".snake-button").count()).toBe(6);
       expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
-      const implementation = phone.locator('[data-station="stage:implementation"] .track-station-button');
+      // A long name stays inside its station and its row, at most two lines; the button's name holds it whole.
+      const longName = await phone.locator(".snake-name", { hasText: "A configured stage name" }).evaluate((name) => {
+        const station = name.closest(".snake-station")!.getBoundingClientRect();
+        const row = name.closest(".snake-row")!.getBoundingClientRect();
+        const box = name.getBoundingClientRect();
+        return { inside: box.left >= station.left - 1 && box.right <= station.right + 1 && box.bottom <= row.bottom + 1, lines: Math.round(box.height / parseFloat(getComputedStyle(name).lineHeight)) };
+      });
+      expect(longName).toEqual({ inside: true, lines: 2 });
+      expect(await phone.getByRole("button", { name: `${longStageName}, 0 items`, exact: true }).count()).toBe(1);
+      const implementation = phone.locator('[data-phone-station="stage:implementation"]');
       await implementation.focus();
       await phone.keyboard.press("Enter");
-      await phone.waitForFunction(() => document.querySelector("#stage-info-stage-implementation")?.hasAttribute("open"));
-      expect(await phone.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      expect(await implementation.getAttribute("aria-pressed")).toBe("true");
+      expect(await phone.locator(".phone-row-title:visible").allTextContents()).toEqual(["Implementation card"]);
+      await phone.keyboard.press("Enter");
+      expect(await implementation.getAttribute("aria-pressed")).toBe("false");
     } finally {
       server.stop(true);
     }
   }, 30_000);
 
-  test("the track fills a wide screen, scrolls sideways inside itself on a phone, and a station opens its dialog", async () => {
+  test("the track fills a wide screen and a station opens its dialog; on a phone it runs in rows of four within the width", async () => {
     const many = Array.from({ length: 12 }, (_, index) => stage(`stage:s${index}`, `Station ${index}`, [issue(`card-${index}`, index + 10)]));
     const server = startDashboard({ dashboard: () => ({ ...dashboard("revision-1", []), stages: many }), revision: () => "revision-1" });
     try {
@@ -2161,10 +2187,15 @@ describe("dashboard live refresh position", () => {
 
       const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(phone, server.port);
-      const narrow = await measure(phone);
-      expect(narrow.page).toBe(0);
-      expect(narrow.trackOverflow).toBeGreaterThan(0);
-      expect(narrow.narrowest).toBeGreaterThanOrEqual(92);
+      const snake = await phone.evaluate(() => ({
+        page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        rows: [...document.querySelectorAll(".snake-row")].map((row) => ({ stations: row.querySelectorAll(".snake-station").length, height: row.getBoundingClientRect().height })),
+        outside: [...document.querySelectorAll(".snake-station")].filter((station) => { const box = station.getBoundingClientRect(); return box.left < 0 || box.right > window.innerWidth; }).length,
+      }));
+      // Backlog, twelve stations and Done: rows of four, each with items so each 82 px high.
+      expect(snake.page).toBe(0);
+      expect(snake.rows).toEqual([4, 4, 4, 2].map((stations) => ({ stations, height: 82 })));
+      expect(snake.outside).toBe(0);
     } finally {
       server.stop(true);
     }
@@ -2267,6 +2298,42 @@ describe("dashboard live refresh position", () => {
       expect(await shown()).toBe("Stopped 6");
       await reader.locator("[data-needs-you-entry]:not([hidden]) [data-needs-you-pager]").click();
       expect(await shown()).toBe("Stopped 5");
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("on a phone the board is the track in rows, the counts as tabs and the listed state's rows, and a chosen station limits the list across a redraw", async () => {
+    let revision = "phone-1";
+    const server = startDashboard({
+      dashboard: () => dashboard(revision, [issue("reader-a", 5, "Reader A"), issue("reader-b", 6, revision === "phone-1" ? "Reader B" : "Reader B, renamed")]),
+      revision: () => revision,
+    });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      expect(await page.locator(".phone-track").isVisible()).toBe(true);
+      expect(await page.locator(".board .track").isVisible()).toBe(false);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+      const smallest = await page.locator(".snake-button").evaluateAll((buttons) => Math.min(...buttons.map((button) => button.getBoundingClientRect().height)));
+      expect(smallest).toBeGreaterThanOrEqual(44);
+      // Nothing needs the reader, so the first state with items is the one listed.
+      expect(await page.locator("[data-phone-chosen]").getAttribute("data-state-filter")).toBe("waiting");
+      expect(await page.locator("[data-needs-you]").isVisible()).toBe(false);
+      const titles = () => page.locator(".phone-row-title:visible").allTextContents();
+      expect(await titles()).toEqual(["before-card", "Reader A", "Reader B", "after-card"]);
+
+      const reader = page.locator('[data-phone-station="stage:reader"]');
+      await reader.click();
+      expect(await reader.getAttribute("aria-pressed")).toBe("true");
+      expect(await titles()).toEqual(["Reader A", "Reader B"]);
+      // A live update redraws the board; the chosen station still limits the list.
+      revision = "phone-2";
+      await page.locator('.phone-row-title:text-is("Reader B, renamed")').waitFor();
+      expect(await titles()).toEqual(["Reader A", "Reader B, renamed"]);
+      await reader.click();
+      expect(await titles()).toEqual(["before-card", "Reader A", "Reader B, renamed", "after-card"]);
     } finally {
       server.stop(true);
     }

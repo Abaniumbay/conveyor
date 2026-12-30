@@ -1,4 +1,5 @@
 import type { ComponentChildren } from "preact";
+import { phoneBoardState } from "./app/derive";
 import type { DashboardViewModel, ItemState } from "./types";
 
 /** The four states in the board's order, with the value each sets in the `state` address parameter. */
@@ -33,11 +34,13 @@ export function BoardBar({ model }: { model: DashboardViewModel }) {
   const state = model.boardFilters?.state ?? null;
   const q = model.boardFilters?.q ?? "";
   const active = (model.boardFilters?.repositories.length ?? 0) > 0 || q.trim() !== "" || state !== null;
+  // A phone always lists one state: the chosen one, else the first with items.
+  const listed = phoneBoardState(counts, state);
   return (
     <section class="board-bar" data-board-filters aria-label="States and filters">
       <div class="state-counts" role="group" aria-label="Show a state">
         {BOARD_STATES.map((entry) => (
-          <button type="button" class={`state-count state-count--${entry.state}`} data-state-filter={entry.param} aria-pressed={state === entry.param ? "true" : "false"} key={entry.state}>
+          <button type="button" class={`state-count state-count--${entry.state}`} data-state-filter={entry.param} aria-pressed={state === entry.param ? "true" : "false"} data-phone-chosen={listed === entry.state || undefined} key={entry.state}>
             <StateMark state={entry.state} /><strong data-state-count={entry.state}>{counts[entry.state]}</strong><span>{entry.label}</span>
           </button>
         ))}
