@@ -2263,6 +2263,45 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("a card a live update moves to another column glides there from where it was, and stays still when the reader asks for less motion", async () => {
+    const glides: Record<string, unknown[]> = {};
+    for (const reducedMotion of ["no-preference", "reduce"] as const) {
+      let revision = `glide-${reducedMotion}`;
+      let moved = false;
+      const card = issue("card-1", 3, "Card");
+      const server = startDashboard({ dashboard: () => (moved ? dashboard(revision, [], [card]) : dashboard(revision, [card])), revision: () => revision });
+      try {
+        browser = await chromium.launch({ headless: true });
+        const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion });
+        // Every animation the page starts is recorded, so the test does not race a 650 ms glide.
+        await page.addInitScript(() => {
+          const calls: { item: string | null; id: string | undefined; transform: unknown }[] = [];
+          Object.assign(window, { glideCalls: calls });
+          const animate = Element.prototype.animate;
+          Element.prototype.animate = function (this: Element, keyframes, options) {
+            const first = Array.isArray(keyframes) ? keyframes[0] : undefined;
+            calls.push({ item: this.getAttribute("data-issue-id"), id: typeof options === "object" ? options.id : undefined, transform: first?.transform });
+            return animate.call(this, keyframes, options);
+          };
+        });
+        await signIn(page, server.port);
+        await page.waitForFunction(() => document.body.classList.contains("board-motion"));
+        moved = true;
+        revision = `${revision}-moved`;
+        await page.waitForFunction(() => document.querySelector('[data-station-cell="stage:before"] article[data-issue-id="card-1"]') !== null);
+        glides[reducedMotion] = await page.evaluate(() => (window as unknown as { glideCalls: { item: string | null; id: string | undefined; transform: unknown }[] }).glideCalls
+          .filter((call) => call.item === "card-1" && call.id === "card-move").map((call) => call.transform));
+      } finally {
+        server.stop(true);
+        await browser?.close();
+      }
+    }
+    // It starts where it was, to the right in the later column, and travels left to its new place.
+    expect(glides["no-preference"]).toHaveLength(1);
+    expect(String(glides["no-preference"]![0])).toMatch(/^translate\([1-9][\d.]*px, -?[\d.]+px\)$/);
+    expect(glides.reduce).toEqual([]);
+  }, 60_000);
+
   test("a blocked card keeps its repository's colour on its left side and shows red on the other three", async () => {
     const blocked: IssueCardViewModel = { ...issue("blocked-1", 7, "Blocked"), state: "blocked", tone: "danger", needsAttention: true, reason: "Tests failed" };
     const server = startDashboard({ dashboard: () => dashboard("blocked", [blocked]), revision: () => "blocked" });
