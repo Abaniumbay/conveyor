@@ -78,6 +78,7 @@ const parent: IssueCardViewModel = {
   resumable: false,
   resumableRollup: false,
   stoppedRollup: false,
+  boardState: "needs-you",
 };
 
 const backlogIssue: IssueCardViewModel = {
@@ -118,10 +119,16 @@ const backlogIssue: IssueCardViewModel = {
   resumable: false,
   resumableRollup: false,
   stoppedRollup: false,
+  boardState: "waiting",
 };
 
+/** A finished item has no board state. */
+function withoutBoardState({ boardState: _state, ...issue }: IssueCardViewModel): IssueCardViewModel {
+  return issue;
+}
+
 const completedIssue: IssueCardViewModel = {
-  ...backlogIssue,
+  ...withoutBoardState(backlogIssue),
   id: "completed",
   number: 44,
   title: "Delivered item",
@@ -289,7 +296,7 @@ test("keeps at most one primary action in each dashboard view", () => {
   expect(renderIssueDetails(parent)).toContain('<button type="submit" class="action-button action-button--secondary">Send</button>');
 });
 
-test("keeps dialog, line, row-fold, and theme controls out of action-button variants", () => {
+test("keeps dialog, track, parent and theme controls out of action-button variants", () => {
   const family: IssueCardViewModel = {
     ...parent,
     id: "family",
@@ -310,7 +317,8 @@ test("keeps dialog, line, row-fold, and theme controls out of action-button vari
   });
 
   expect(html).toContain('<button type="button" class="item-back" data-item-back="true" aria-label="Back">');
-  expect(html).toContain('<button type="button" class="row-fold" data-row-fold="family-family" aria-controls="family-family-cells" aria-expanded="true" aria-label="Fold the #172 family" data-fold-label="the #172 family">');
+  expect(html).toContain('<button type="button" class="track-station-button card-open" data-dialog-open="stage-info-backlog" aria-haspopup="dialog">');
+  expect(html).toContain('<a class="parent-chip repo-color-1" href="/issues/sample/172" data-parent-chip="family"');
   expect(html).toContain('<button type="button" data-theme-choice="system" aria-pressed="true">System</button>');
   expect(html).toContain('<button type="button" data-theme-choice="light" aria-pressed="false">Light</button>');
   expect(html).toContain('<button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>');
@@ -365,7 +373,7 @@ const ciView = (state: "passing" | "running" | "failed" | "unknown", progress: s
 describe("indicators", () => {
   const withIndicators = (indicators: IssueCardViewModel["indicators"]) => {
     const issue = { ...parent, indicators };
-    return `${renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }] })}${renderIssueDetails(issue)}`;
+    return `${renderDashboard({ ...dashboard, view: "attention", attention: { ...dashboard.attention, issues: [issue] } })}${renderIssueDetails(issue)}`;
   };
 
   test.each([
@@ -741,12 +749,12 @@ describe("renderDashboard", () => {
     expect(emptyOlderPage).toContain("You've reached the end of the activity feed.");
   });
 
-  test("shows a no-split marker on the card and details only while the item carries the label", () => {
+  test("shows a no-split marker in the details only while the item carries the label", () => {
     const labelled = renderDashboard({ ...dashboard, selectedIssue: parent, stages: [{ ...dashboard.stages[0]!, issues: [parent] }], backlog: [backlogIssue] });
     const unlabelledIssue = { ...parent, noSplit: false };
     const unlabelled = renderDashboard({ ...dashboard, selectedIssue: unlabelledIssue, stages: [{ ...dashboard.stages[0]!, issues: [unlabelledIssue] }], backlog: [backlogIssue] });
 
-    expect(labelled.match(/No split/g)).toHaveLength(2);
+    expect(labelled.match(/No split/g)).toHaveLength(1);
     expect(unlabelled).not.toContain("No split");
   });
 
@@ -857,10 +865,11 @@ describe("renderDashboard", () => {
     expect(superuser).toContain('<button type="submit" class="manual-gate-approve action-button action-button--secondary">Done</button>');
   });
 
-  test("labels capacity-held work Queued on its card and details without an obsolete next check", () => {
+  test("labels capacity-held work Queued on its chip and details without an obsolete next check", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: queuedIssue, stages: [{ ...dashboard.stages[0]!, issues: [queuedIssue] }] });
 
-    expect(html.match(/>Queued<\/strong>/g)).toHaveLength(3);
+    expect(html.match(/>Queued<\/strong>/g)).toHaveLength(1);
+    expect(html).toMatch(/class="issue chip chip--waiting chip--queued repo-color-1" data-issue-id="queued"[^>]*title="#\d+ [^"]*: Queued"/);
     expect(html).toContain("repo slots 1/1 busy: #41");
     expect(html).not.toContain("next check");
   });
@@ -1025,18 +1034,17 @@ describe("renderDashboard", () => {
     }
   });
 
-  test("shows retry controls on stopped retryable cards and their details only", () => {
-    const stopped = { ...backlogIssue, id: "stopped", state: "blocked", retryable: true, retryTargetStage: "implementation" };
+  test("shows retry controls on a stopped retryable item's page, and no chip for it under the track", () => {
+    const stopped = { ...backlogIssue, id: "stopped", state: "blocked", retryable: true, retryTargetStage: "implementation", boardState: "needs-you" as const };
     const html = renderDashboard({
       ...dashboard,
       selectedIssue: stopped,
       stages: [{ ...dashboard.stages[0]!, issues: [stopped] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/>Retry</g)).toHaveLength(2);
-    expect(html).toContain('data-retry-card');
+    expect(html.match(/>Retry</g)).toHaveLength(1);
+    expect(html).not.toContain('data-issue-id="stopped" data-number');
     expect(html).toContain('data-retry-form');
-    expect(html).toContain('class="issue-retry action-button action-button--secondary" data-retry-card');
     expect(html).toContain('class="action-button action-button--secondary" data-retry-submit="true">Retry</button>');
     expect(html).toContain("Retry will return this item to implementation.");
     expect(html).toContain('maxlength="4000"');
@@ -1044,50 +1052,49 @@ describe("renderDashboard", () => {
   });
 
   test("shows roll-up recovery, rather than stage retry, for a stopped parent", () => {
-    const stoppedParent = { ...backlogIssue, id: "stopped-parent", state: "blocked", blocked: true, retryable: false, resumableRollup: true, stoppedRollup: true, children: [] };
+    const stoppedParent = { ...backlogIssue, id: "stopped-parent", state: "blocked", blocked: true, retryable: false, resumableRollup: true, stoppedRollup: true, children: [], boardState: "needs-you" as const };
     const html = renderDashboard({
       ...dashboard,
       selectedIssue: stoppedParent,
       stages: [{ ...dashboard.stages[0]!, issues: [stoppedParent] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/Resume waiting for children/g)).toHaveLength(2);
-    expect(html).toContain('data-resume-rollup-card');
+    expect(html.match(/Resume waiting for children/g)).toHaveLength(1);
     expect(html).toContain('data-resume-rollup-form');
     expect(html).toContain('Children can keep running while this parent waits.');
     expect(html).not.toContain('data-retry-card');
     expect(html).not.toContain('data-retry-form');
   });
 
-  test("offers Pause on a running card and the item page, and a paused card carries its badge and class", () => {
-    const running = { ...backlogIssue, id: "running-1", pausable: true };
+  test("offers Pause on a running item through its card's selection bar and the item page, and a paused item's chip reads Paused", () => {
+    const running = { ...backlogIssue, id: "running-1", pausable: true, working: true, boardState: "working" as const };
     const paused = { ...backlogIssue, id: "paused-1", paused: true, resumable: true, labels: [] };
+    const card = (html: string, id: string) => html.slice(html.lastIndexOf("<article", html.indexOf(`data-issue-id="${id}"`)), html.indexOf("</article>", html.indexOf(`data-issue-id="${id}"`)));
     const html = renderDashboard({
       ...dashboard,
       selectedIssue: running,
       stages: [{ ...dashboard.stages[0]!, issues: [running] }],
     });
-    expect(html.match(/>Pause</g)).toHaveLength(2);
-    expect(html).toContain('data-pause-card');
+    // The bar's Pause sends the URL of the card chosen, as the item page's does.
+    expect(card(html, "running-1")).toContain('data-pause-url="/api/issues/running-1/pause"');
+    expect(html).toContain('data-pause-card="true" data-selection-pause="true" hidden');
     expect(html).toContain('data-pause-form');
-    expect(html).toContain('/api/issues/running-1/pause');
-    expect(html).not.toContain('issue--paused repo-color');
     const pausedHtml = renderDashboard({
       ...dashboard,
       selectedIssue: paused,
       stages: [{ ...dashboard.stages[0]!, issues: [paused] }],
     });
-    expect(pausedHtml).not.toContain('data-pause-card');
-    expect(pausedHtml).toContain('data-resume-card');
-    expect(pausedHtml).toContain('issue--paused repo-color');
-    expect(pausedHtml).toContain('issue-paused-badge">Paused<');
+    expect(card(pausedHtml, "paused-1")).not.toContain("data-pause-url");
+    expect(card(pausedHtml, "paused-1")).toContain('data-resume-url="/api/issues/paused-1/resume"');
+    expect(card(pausedHtml, "paused-1")).toContain('class="issue chip chip--waiting chip--paused repo-color-1"');
+    expect(card(pausedHtml, "paused-1")).toContain('<span class="chip-reason">Paused</span>');
     const userHtml = renderDashboard({
       ...dashboard,
       account: { id: "member", username: "member", role: "user", avatar: "🦊" },
       selectedIssue: running,
       stages: [{ ...dashboard.stages[0]!, issues: [running] }],
     });
-    expect(userHtml).not.toContain('data-pause-card');
+    expect(userHtml).not.toContain("data-pause-url");
     expect(userHtml).not.toContain('data-pause-form');
   });
 
@@ -1126,18 +1133,17 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [{ ...paused, resumable: false, labels: ["conveyor"] }] }],
     });
 
-    expect(superuserHtml.match(/>Resume</g)).toHaveLength(2);
-    expect(superuserHtml).toContain('data-resume-card');
+    expect(superuserHtml).toContain('data-resume-url="/api/issues/paused-refinement/resume"');
     expect(superuserHtml).toContain('data-resume-form');
-    expect(userHtml).not.toContain('data-resume-card');
+    expect(userHtml).not.toContain('data-resume-url');
     expect(userHtml).not.toContain('data-resume-form');
-    expect(enrolledHtml).not.toContain('data-resume-card');
+    expect(enrolledHtml).not.toContain('data-resume-url');
     expect(enrolledHtml).not.toContain('data-resume-form');
   });
 
-  test("shows todo progress on the card and the escaped checklist in its details; nothing without a list", () => {
+  test("shows todo progress on the working card and the escaped checklist in its details; nothing without a list", () => {
     const working = {
-      ...backlogIssue, id: "working", number: 77, working: true, stage: "implementation",
+      ...backlogIssue, id: "working", number: 77, working: true, stage: "implementation", boardState: "working" as const,
       todos: {
         finished: 2, skipped: 1, total: 4, current: "Tenant <b>settings</b> endpoint",
         items: [
@@ -1149,9 +1155,8 @@ describe("renderDashboard", () => {
       },
     };
     const html = renderDashboard({ ...dashboard, selectedIssue: working, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [backlogIssue] });
-    expect(html).toContain('aria-label="Todo progress for #77: 2 of 4 todos finished"');
-    expect(html).toContain('<meter min="0" max="4" value="2"');
-    expect(html).toContain('<span class="todo-progress-count">2/4</span>');
+    expect(html).toMatch(/<button type="button" class="card-open" aria-label="#77 [^"]*: Working, 2 of 4 todos finished">/);
+    expect(html).toContain('<span class="work-progress" aria-hidden="true"><span style="width:50%;"></span></span>');
     expect(html).toContain('class="todo todo--skipped"');
     expect(html).toContain("Skipped · ");
     expect(html).toContain("1 of 4 done, 1 skipped");
@@ -1160,18 +1165,19 @@ describe("renderDashboard", () => {
     expect(html).toContain('class="todo todo--done"');
     expect(html).toContain('class="todo todo--in_progress"');
     expect(html).toContain('<span class="todo-note">admin auth first</span>');
-    expect(html.match(/class="todo-progress"/g)).toHaveLength(1);
+    expect(html.match(/class="work-progress"/g)).toHaveLength(1);
     expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
   });
 
-  test("shows no card todo progress once nothing is left open, keeping the details checklist", () => {
+  test("shows no progress on the working card once nothing is left open, keeping the details checklist", () => {
     for (const stage of ["review", "merge", "done"]) {
       const issue = {
-        ...backlogIssue, id: "later", number: 78, stage,
+        ...backlogIssue, id: "later", number: 78, stage, working: true, boardState: "working" as const,
         todos: { finished: 1, skipped: 1, total: 1, current: null, items: [{ id: "t1", text: "Closed", status: "skipped" as const, note: "n" }] },
       };
       const html = renderDashboard({ ...dashboard, selectedIssue: issue, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
-      expect(html).not.toContain('class="todo-progress"');
+      expect(html).toContain('class="issue work-card repo-color-1" data-issue-id="later"');
+      expect(html).not.toContain('class="work-progress"');
       expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
     }
   });
@@ -1305,8 +1311,7 @@ describe("renderDashboard", () => {
   test("uses the configured repository colour for cards, inspector headers, and needs-you rows", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
-    expect(html).toContain('class="issue issue--warning issue--working issue--glow-attention repo-color-1"');
-    expect(html).toContain('class="repository-badge" href="/repositories/sample" title="sample"><i class="repository-dot" aria-hidden="true"></i><span class="repository-name">sample</span></a><span class="issue-number">#41</span>');
+    expect(html).toContain('class="issue chip chip--waiting chip--queued repo-color-1" data-issue-id="backlog"');
     expect(html).toContain('class="details-kicker repo-color-1"><a class="repository-badge" href="/repositories/sample" title="sample">');
     expect(html).toContain('class="needs-you-item repo-color-1"');
     expect(html).toContain('class="needs-you-item needs-you-item--question repo-color-1"');
@@ -1408,7 +1413,7 @@ describe("renderDashboard", () => {
     expect(renderDashboard({ ...dashboard, view: "repositories", repositories: [] })).toContain("No repositories are configured.");
 
     const boardWithEncodedRepository = renderDashboard({ ...dashboard, backlog: [{ ...backlogIssue, repository: "space/name" }] });
-    expect(boardWithEncodedRepository).toContain('class="repository-badge" href="/repositories/space%2Fname" title="space/name"');
+    expect(boardWithEncodedRepository).toContain('data-item-href="/issues/space%2Fname/43"');
   });
 
   test("uses each card's pipeline actors in board search data", () => {
@@ -1578,12 +1583,12 @@ describe("renderDashboard", () => {
   });
 
   test("tells running and needs-attention cards apart by their borders, without glows", () => {
-    const runningParent = { ...parent, blocked: false, needsAttention: false, tone: "active" as const };
+    const running = { ...backlogIssue, id: "running", working: true, tone: "active" as const, boardState: "working" as const };
     const boardHtml = renderDashboard({
       ...dashboard,
       needsYou: [],
       questions: [],
-      stages: [{ ...dashboard.stages[0]!, issues: [runningParent, waitingIssue] }, dashboard.stages[1]!],
+      stages: [{ ...dashboard.stages[0]!, issues: [running, waitingIssue] }, dashboard.stages[1]!],
     });
     const attentionHtml = renderDashboard({
       ...dashboard,
@@ -1591,7 +1596,8 @@ describe("renderDashboard", () => {
       attention: { ...dashboard.attention, issues: dashboard.attention.issues.map((issue) => ({ ...issue, needsAttention: true })) },
     });
 
-    expect(boardHtml).toContain('issue--working issue--glow-running');
+    expect(boardHtml).toContain('class="issue work-card repo-color-1" data-issue-id="running"');
+    expect(boardHtml).toContain(".work-card>.card-open{display:grid;gap:.3rem;padding:.5rem .55rem;border-color:var(--work)}");
     expect(attentionHtml).toContain('issue--danger issue--glow-attention');
     expect(boardHtml).toContain(".issue.issue--glow-running,.issue.issue--glow-running:hover{border-top-color:var(--run)");
     expect(boardHtml).toContain(".issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-top-color:var(--stop)");
@@ -1653,7 +1659,7 @@ describe("renderDashboard", () => {
     expect(empty).toContain('<span><strong>0</strong> Needs you</span></a>');
     expect(empty).not.toContain('href="/attention"');
     expect(attention).toContain('<a href="/attention" aria-current="page">Label problems <span class="tab-count">0</span>');
-    expect(renderDashboard(dashboard).indexOf('class="app-nav"')).toBeLessThan(renderDashboard(dashboard).indexOf('<nav class="track"'));
+    expect(renderDashboard(dashboard).indexOf('class="app-nav"')).toBeLessThan(renderDashboard(dashboard).indexOf('<div class="track"'));
     expect(renderDashboard(dashboard)).not.toContain('class="needs-you-link');
   });
 
@@ -1695,7 +1701,7 @@ describe("renderDashboard", () => {
     expect(html).not.toContain('class="active-work-repository repo-color-1"');
   });
 
-  test("shows each open parent as a foldable row of its children, and a finished family as its parent alone", () => {
+  test("shows each open parent as a chip in the Parents row, its children at their stations, and a finished family as its parent alone", () => {
     const station = (index: number, name: string) => ({ index, count: 4, name });
     const family: IssueCardViewModel = {
       ...parent,
@@ -1711,7 +1717,7 @@ describe("renderDashboard", () => {
     };
     const relation = (id: string, number: number, title: string) => ({ id, repository: "sample", number, title, url: null, satisfied: false });
     const child = (id: string, number: number, title: string, parentId = "family", parentNumber = 172): IssueCardViewModel => ({
-      ...backlogIssue, id, number, title, parent: relation(parentId, parentNumber, "Accounts and sessions"), parentProgress: { done: 1, total: 3 }, children: [],
+      ...backlogIssue, id, number, title, parent: relation(parentId, parentNumber, "Accounts and sessions"), parentProgress: { done: 1, total: 3 }, children: [], boardState: "waiting",
     });
     const unrelated = { ...backlogIssue, id: "unrelated", number: 300, title: "Unrelated work" };
     const orphan = child("orphan", 310, "Child of an off-board parent", "elsewhere", 900);
@@ -1719,58 +1725,34 @@ describe("renderDashboard", () => {
       children: [{ ...relation("old-part", 501, "Old part"), satisfied: true }] };
     const html = renderDashboard({
       ...dashboard,
-      stages: [{ ...dashboard.stages[0]!, issues: [child("running-part", 246, "Sign in by code"), unrelated, family, child("stopped-part", 247, "Guest sign-in"), orphan, child("done-part", 244, "Store sign-in data")] }],
+      // Each station shows three waiting chips at most, so the child of an off-board parent waits at the next one.
+      stages: [{ ...dashboard.stages[0]!, issues: [child("running-part", 246, "Sign in by code"), unrelated, family, child("stopped-part", 247, "Guest sign-in"), child("done-part", 244, "Store sign-in data")] }, { ...dashboard.stages[1]!, issues: [orphan] }],
       done: { ...dashboard.done, issues: [child("done-part", 244, "Store sign-in data"), finished, child("old-part", 501, "Old part", "finished", 500)] },
     });
-    const familyRow = html.slice(html.indexOf('data-family-row="family"'), html.indexOf('class="board-row other-row'));
-    const otherRow = html.slice(html.indexOf('class="board-row other-row'));
+    const parents = html.slice(html.indexOf('class="parents-row"'), html.indexOf("</section>", html.indexOf('class="parents-row"')));
+    const card = (id: string) => html.slice(html.lastIndexOf("<article", html.indexOf(`data-issue-id="${id}"`)), html.indexOf("</article>", html.indexOf(`data-issue-id="${id}"`)));
+    const done = html.slice(html.indexOf('id="stage-info-done"'), html.indexOf("</dialog>", html.indexOf('id="stage-info-done"')));
 
-    // The parent is the row's header, not a card: number, title, a square per child, progress, its own stop, Details.
-    expect(html).not.toContain('data-issue-id="family" data-dialog-open');
-    expect(familyRow).toContain('data-row-fold="family-family" aria-controls="family-family-cells" aria-expanded="true" aria-label="Fold the #172 family"');
-    expect(familyRow).toContain('<span class="family-number">#172</span><strong class="family-title" title="Accounts and sessions">Accounts and sessions</strong>');
-    expect(familyRow).toContain('<span class="family-squares" role="img" aria-label="1 done, 1 running, 1 stopped"><span class="family-square family-square--done"');
-    expect(familyRow.indexOf("family-square--run")).toBeLessThan(familyRow.indexOf("family-square--stop"));
-    expect(familyRow).toContain('<span class="family-progress"><strong>1/3</strong> done</span>');
-    expect(familyRow).toContain('class="family-stop"');
-    expect(familyRow).toContain('<button type="button" class="family-details card-open" aria-haspopup="dialog">Details</button>');
-    expect(familyRow).toContain('data-dialog-open="issue-family-172"');
-    // Its children are cards in their stations, labelled with the station for phones; its done parts are listed.
-    expect(familyRow).toContain('id="family-family-cells"');
+    // The parent is a chip in the Parents row, not a card: number, title and parts done; it opens the parent.
+    expect(html).not.toContain('data-issue-id="family"');
+    expect(parents).toContain('<h2 id="parents-heading">Parents</h2>');
+    expect(parents).toContain('<a class="parent-chip repo-color-1" href="/issues/sample/172" data-parent-chip="family" data-number="172"');
+    expect(parents).toContain('<strong>172</strong><span class="parent-chip-title">Accounts and sessions</span><span class="parent-chip-count">1/3</span>');
     // The page script's trace walks from the parent through its unfinished parts, kept apart from its dependencies.
-    expect(familyRow).toContain('data-parts="running-part stopped-part"');
-    expect(familyRow).toContain(">Sign in by code</button>");
-    expect(familyRow).toContain(">Guest sign-in</button>");
-    expect(familyRow).toContain('<span class="issue-stage">Build</span>');
-    expect(familyRow).toContain('href="/issues/sample/244" data-filter-card="true" data-board-search="store sign-in data 244 #244 sample" data-board-repository="sample" data-board-state="done"');
-    expect(familyRow).toContain('<span class="issue-title">Store sign-in data</span><span class="issue-status"><span class="andon andon--run" aria-hidden="true"></span><strong>Done</strong></span>');
-    expect(familyRow).not.toContain("family-thread");
-    expect(familyRow).not.toContain(">Store sign-in data</button>");
-    expect(familyRow.match(/<span class="issue-title">Store sign-in data<\/span>/g)?.length).toBe(1);
-    // An empty stage keeps a regular column so its complete heading remains readable.
-    const withEmpty = renderDashboard({ ...dashboard });
-    expect(withEmpty).toContain('<section class="stage" id="station-stage-review"');
-    expect(withEmpty).not.toContain(' 4.5rem ');
-    // Everything else is in the bottom row; a child of an off-board parent links to it.
-    expect(otherRow).toContain('data-row-fold="board-other"');
-    expect(otherRow).toContain(">Unrelated work</button>");
-    expect(otherRow).not.toContain(">Sign in by code</button>");
-    expect(otherRow).not.toContain('data-issue-id="done-part"');
-    expect(otherRow).toContain('<p class="family-thread">');
-    expect(otherRow).toContain('href="/issues/sample/900" title="#900 Accounts and sessions">#900 Accounts and sessions</a><span class="family-thread-progress">1/3</span>');
-    // A finished family is its parent alone, in Done.
-    expect(otherRow).toContain(">Finished parent</button>");
-    expect(otherRow).toContain('<p class="rollup-summary">All 1 part done</p>');
-    expect(otherRow).not.toContain('data-issue-id="old-part"');
-    expect(html).not.toContain('data-family-row="finished"');
-    // The columns line up: one grid template for the header strip and every row.
-    expect(html).toContain('class="board-track" style="--board-columns:min(20rem,86vw) min(20rem,86vw) min(20rem,86vw);--board-columns-phone:calc(100vw - 1.5rem) calc(100vw - 1.5rem) calc(100vw - 1.5rem)"');
-    // Empty pipeline stages use the same column width as Backlog and Done.
-    const empty = renderDashboard({ ...dashboard, backlog: [] });
-    expect(empty).toContain('style="--board-columns:min(20rem,86vw) min(20rem,86vw) min(20rem,86vw) min(20rem,86vw);');
-    expect(empty).toContain('class="stage" id="station-stage-review"');
-    expect(empty).toContain('class="stage stage--backlog" id="station-backlog"');
-    expect(html).toContain('data-station-cell="stage:build"');
+    expect(parents).toContain('data-parts="running-part stopped-part"');
+    // Its children stand at their own stations; the selection bar names their parent with its progress.
+    expect(card("running-part")).toContain('data-parent-href="/issues/sample/172" data-parent-label="#172 Accounts and sessions · 1 of 3 done"');
+    expect(card("stopped-part")).toContain('class="issue chip chip--waiting');
+    expect(card("unrelated")).not.toContain("data-parent-href");
+    // A child of an off-board parent links to it by the title it carries.
+    expect(card("orphan")).toContain('data-parent-href="/issues/sample/900" data-parent-label="#900 Accounts and sessions · 1 of 3 done"');
+    // A finished family is its parent alone, in Done; an open family's finished part is there too.
+    expect(done).toContain("Finished parent");
+    expect(done).toContain("Store sign-in data");
+    expect(done).not.toContain("Old part");
+    expect(parents).not.toContain("Finished parent");
+    // Without open parents there is no row.
+    expect(renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [unrelated] }], needsYou: [] })).not.toContain('class="parents-row"');
   });
 
   test("a stage's dialog marks a script stage, and always has a usage line", () => {
@@ -1785,42 +1767,44 @@ describe("renderDashboard", () => {
     expect(dialog("backlog")).toContain("Not a stage agents work in.");
   });
 
-  test("shows dependencies as chips with their state, what each item blocks, and what the page script traces", () => {
+  test("shows what a blocked item waits for on its chip, and what the page script traces", () => {
     const dependency = (id: string, number: number, extra: object = {}) => ({ id, repository: "sample", number, title: `Item ${number}`, url: null, satisfied: false, ...extra });
-    const blocker: IssueCardViewModel = { ...backlogIssue, id: "blocker", number: 245, title: "Stuck item", tone: "danger", state: "blocked", dependencies: [] };
-    const waiting: IssueCardViewModel = { ...backlogIssue, id: "waiting", number: 246, title: "Waiting item",
+    const blocker: IssueCardViewModel = { ...backlogIssue, id: "blocker", number: 245, title: "Stuck item", tone: "danger", state: "blocked", dependencies: [], boardState: "needs-you" };
+    const waiting: IssueCardViewModel = { ...backlogIssue, id: "waiting", number: 246, title: "Waiting item", boardState: "blocked",
       dependencies: [dependency("blocker", 245, { signal: "stop", state: "Blocked" }), dependency("moving", 260, { signal: "wait", state: "Active" }), dependency("off-board", 39), { ...dependency("finished", 1), satisfied: true }] };
+    const single: IssueCardViewModel = { ...waiting, id: "single", number: 247, dependencies: [dependency("blocker", 245)] };
     const moving: IssueCardViewModel = { ...backlogIssue, id: "moving", number: 260, title: "Moving item", dependencies: [] };
-    const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [blocker, waiting, moving] }] });
-    const card = (id: string) => html.slice(html.indexOf(`data-issue-id="${id}" data-dialog-open`), html.indexOf("<dialog", html.indexOf(`data-issue-id="${id}" data-dialog-open`)));
+    const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [blocker, waiting, single, moving] }] });
+    const card = (id: string) => html.slice(html.lastIndexOf("<article", html.indexOf(`data-issue-id="${id}"`)), html.indexOf("</article>", html.indexOf(`data-issue-id="${id}"`)));
 
-    // A stopped blocker is a red chip naming its state; one on the board traces in place; one off it links; a finished one is gone.
-    expect(card("waiting")).toContain('<button type="button" class="dep-chip dep-chip--stop" data-trace="blocker" aria-pressed="false" aria-label="Trace #245, blocked" title="Item 245">#245 · Blocked</button>');
-    expect(card("waiting")).toContain('<button type="button" class="dep-chip" data-trace="moving" aria-pressed="false" aria-label="Trace #260, active" title="Item 260">#260</button>');
-    expect(card("waiting")).toContain('<a class="dep-chip" href="/issues/sample/39" title="Item 39">#39</a>');
-    expect(card("waiting")).not.toContain("#1<");
+    // A blocked chip names its first open dependency and how many more; a finished one is gone.
+    expect(card("waiting")).toContain('<span class="chip-reason">by 245 +2</span>');
+    expect(card("waiting")).toContain('aria-label="#246 Waiting item: Blocked by 245 and 2 more"');
+    expect(card("single")).toContain('<span class="chip-reason">by 245</span>');
+    expect(card("single")).toContain('data-sentence="Blocked by 245"');
+    // The trace walks what each item waits for, on and off the board.
     expect(card("waiting")).toContain('data-waits="blocker moving off-board"');
-    // What an item blocks.
-    expect(card("blocker")).toContain('<button type="button" class="dep-chip dep-chip--blocks" data-trace="blocker" aria-pressed="false" aria-label="#245 blocks 1: trace them">Blocks 1</button>');
-    expect(card("blocker")).toContain('data-number="245" data-state-word="Blocked" data-filter-card="true"');
-    expect(card("moving")).toContain(">Blocks 1</button>");
-    expect(html).toContain('<p class="trace-banner" data-trace-banner="true" role="status" hidden>');
+    expect(card("waiting")).toContain('data-number="246"');
+    expect(card("moving")).not.toContain("data-waits");
+    // Choosing an item opens the selection bar in place of the trace banner.
+    expect(html).toContain('<section class="selection-bar" data-selection-bar="true" aria-label="Selected item" hidden>');
+    expect(html).not.toContain("data-trace-banner");
   });
 
-  test("renders one horizontal board column per configured stage with card status styling", () => {
+  test("renders one station per configured stage with its dialog, and the state of what stands there", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
     expect(html).toContain("Delivery board");
     expect(html).toContain(">Backlog</h2>");
-    // A heading is the name, an information button and the count; the rest is in its dialog.
-    expect(html).toContain('<button type="button" class="stage-info card-open" data-dialog-open="stage-info-stage-build" aria-haspopup="dialog" aria-label="About Build">');
+    // A station on the track is its count and name, one button; the rest is in its dialog.
+    expect(html).toContain('<button type="button" class="track-station-button card-open" data-dialog-open="stage-info-stage-build" aria-haspopup="dialog">');
     expect(html).toContain('<dialog class="stage-dialog" id="stage-info-stage-build" aria-labelledby="stage-info-stage-build-title">');
     expect(html).toContain('<p class="stage-dialog-description">Enrolled items waiting for their first stage, in the order they will start.</p>');
-    // Each heading has an emoji: the configured one, else the usual one for its id (none for an unknown stage).
-    expect(html).toContain('<span class="stage-emoji" aria-hidden="true">📥</span><h2 id="stage-backlog">Backlog</h2>');
-    expect(html).toContain('<span class="stage-emoji" aria-hidden="true">🏁</span><h2 id="stage-done">Done</h2>');
-    expect(html).not.toContain('<span class="stage-emoji" aria-hidden="true"></span>');
-    expect(renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, icon: "🧪" }] })).toContain('<span class="stage-emoji" aria-hidden="true">🧪</span><h2 id="stage-stage-build">Build</h2>');
+    // Each dialog's heading has an emoji: the configured one, else the usual one for its id (none for an unknown stage).
+    expect(html).toContain('<h2 id="stage-info-backlog-title"><span class="stage-emoji" aria-hidden="true">📥 </span>Backlog</h2>');
+    expect(html).toContain('<h2 id="stage-info-done-title"><span class="stage-emoji" aria-hidden="true">🏁 </span>Done</h2>');
+    expect(html).toContain('<h2 id="stage-info-stage-build-title">Build</h2>');
+    expect(renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, icon: "🧪" }] })).toContain('<h2 id="stage-info-stage-build-title"><span class="stage-emoji" aria-hidden="true">🧪 </span>Build</h2>');
     expect(html).toContain('<section class="stage-dialog-team" aria-label="Who works in Build"><h3>Team</h3>');
     expect(html).toContain(">Build</h2>");
     expect(html).toContain(">Review</h2>");
@@ -1829,21 +1813,21 @@ describe("renderDashboard", () => {
     expect(html).toContain('class="agent-avatar agent-avatar--');
     expect(html).toContain('class="stage-actor"');
     expect(html).toContain(">Done</h2>");
-    expect(html).toContain('aria-label="41 issues"');
+    // The track counts the items the board holds; a stage's further pages are reached from its dialog.
+    expect(html).toContain('data-board-line-count="stage:build" data-board-total="2" data-board-matching="2">2</strong><span class="sr-only"> items at </span>');
     expect(html).toContain("Page 2 of 3");
     expect(html).toContain("/board?column=stage%3Abuild&amp;page=1");
     expect(html).toContain("/board?column=stage%3Abuild&amp;page=3");
-    expect(html).toContain("issue--warning");
+    // A station holding an item that needs the person fills with its colour.
+    expect(html).toContain('class="track-station track-station--needs-you" data-station="stage:build"');
     expect(html).not.toContain("stage-group");
     expect(html).not.toContain(">Roll-up parents</h3>");
     expect(html).toContain("Executable child");
-    expect(html).toContain("Waiting for CI for 7c0ea55");
-    expect(html).toContain("next check");
-    expect(html).toContain("gives up");
-    expect(html).toContain('data-local-clock="true"');
+    // A waiting chip carries its full reason, and the selection bar its time and next check.
+    expect(html).toContain('title="#45 Executable child: Waiting for CI for 7c0ea55"');
+    expect(html).toContain('data-sentence="Waiting for CI for 7c0ea55" data-sentence-next="2026-09-29T12:10:00Z"');
     expect(html).toContain("Blocked by");
     expect(html).toContain("Required foundation");
-    expect(html).toContain('<span class="relation-group relation-group--blocked">Waiting on</span><a class="dep-chip" href="/issues/foundation/39" title="Open foundation">#39</a>');
     expect(html).toContain('class="relation-link--satisfied"');
     expect(html).toContain('data-summary-section="relationships"');
     expect(html).toContain(">Working</strong>");
@@ -1868,9 +1852,8 @@ describe("renderDashboard", () => {
     expect(html).toContain("System attention");
     expect(html).toContain("Load 20 more");
     expect(html).toContain('name="doneLimit" value="21"');
-    expect(html).toContain('data-dialog-open="issue-parent-41"');
-    // The title is the control that opens the details, so assistive technology announces a button.
-    expect(html).toContain('<button type="button" class="card-open" aria-haspopup="dialog">');
+    // A chip is one button that chooses the item, named by its number, title and state.
+    expect(html).toContain('<button type="button" class="card-open" aria-label="#43 Next item: Queued">');
     expect(html).not.toContain('aria-label="Open details for issue #41"');
     expect(html).toContain("<h2><strong>1 of 4</strong> runners</h2>");
     expect(html).toContain('<section class="runner-status" aria-label="Active work">');
@@ -1902,16 +1885,14 @@ describe("renderDashboard", () => {
     expect(html).toContain("data-server-status");
     expect(html).toContain("data-local-time");
     expect(html).toContain("page-loader");
-    expect(html).toContain('<nav class="track" aria-label="Stations">');
+    expect(html).toContain('<ol class="track-stations" aria-label="Stations"');
     expect(html).toContain('data-station="stage:build"');
     expect(html).toContain("andon--run");
-    expect(html).toContain('<time datetime="2026-09-29T11:30:00Z" data-relative-time="true" title="2026-09-29T11:30:00Z" aria-label="2026-09-29T11:30:00Z" tabindex="0">recently</time>');
-    expect(html).toContain('class="stage" id="station-stage-review"');
-    expect(html).not.toContain("stage--empty");
-    const parentCardStart = html.indexOf('data-issue-id="parent" data-dialog-open');
-    const parentCard = html.slice(parentCardStart, html.indexOf("<dialog", parentCardStart));
-    expect(parentCard).toContain("Implementer");
-    expect(parentCard).not.toContain("Required foundation");
+    // A waiting chip counts the time since its wait began; the page script writes it.
+    expect(html).toContain('<time class="chip-reason" datetime="2026-09-29T11:40:00Z" data-relative-time="true">…</time>');
+    expect(html).toContain('class="track-station track-station--none track-station--empty" data-station="stage:review"');
+    // An item that needs the person is not drawn under the track: it stands in Needs you.
+    expect(html).not.toContain('data-issue-id="parent" data-number');
     expect(html).toContain(".agent-panel{min-height:calc(100vh - 12rem);display:flex");
     expect(html).toContain("grid-template-columns:minmax(0,1fr) auto");
     // The item is a page under the header, not a side panel over the board.
@@ -1944,7 +1925,7 @@ describe("renderDashboard", () => {
     expect(html).not.toContain("<dt>Cost</dt>");
   });
 
-  test("gives long stage usage its own non-overlapping header row", () => {
+  test("keeps long stage usage whole in the station's dialog, off the track", () => {
     const html = renderDashboard({
       ...dashboard,
       stages: [{
@@ -1953,21 +1934,19 @@ describe("renderDashboard", () => {
       }],
     });
 
-    expect(html).toContain("585M in (564M cached) · 1.8M out · 331 runs");
-    expect(html).toContain(".stage-heading{display:grid;grid-template-columns:minmax(0,1fr)");
-    // The count always sits beside the stage name; a long usage line gets the full width below.
-    expect(html).toContain(".stage-heading .count{grid-column:2;grid-row:1}.stage-actors,.stage-cost{grid-column:1/-1}");
+    const dialog = html.slice(html.indexOf('id="stage-info-stage-build"'), html.indexOf("</dialog>", html.indexOf('id="stage-info-stage-build"')));
+    const track = html.slice(html.indexOf('<div class="track"'), html.indexOf("<dialog", html.indexOf('<div class="track"')));
+    expect(dialog).toContain("585M in (564M cached) · 1.8M out · 331 runs");
+    expect(track).not.toContain("585M in");
   });
 
-  test("keeps board cards compact and ellipsizes a blocker while preserving its full summary", () => {
+  test("keeps board chips compact and ellipsizes a wait while preserving its full reason", () => {
     const reason = "The deployment provider rejected the expired repository credential and a repository owner must replace it before implementation can continue.";
     const blocked = {
       ...backlogIssue,
       id: "blocked",
-      state: "blocked",
       reason,
-      blocked: true,
-      tone: "danger" as const,
+      waiting: { kind: "waiting" as const, reason, since: "2026-09-29T11:40:00Z", nextCheckAt: null, deadline: null },
     };
     const html = renderDashboard({
       ...dashboard,
@@ -1977,18 +1956,22 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [blocked] }],
     });
 
-    expect(html).toContain(`class="issue-status-context" title="${reason}"`);
-    expect(stateCardOf(html)).toContain(`<p>${reason}</p>`);
-    expect(html).toContain(".stage{width:min(20rem,86vw);min-width:min(20rem,86vw);max-width:min(20rem,86vw);flex:0 0 min(20rem,86vw)}");
-    expect(html).toContain(".issue-status-context{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
+    expect(html).toContain(`title="#43 Next item: ${reason}"`);
+    expect(html).toContain(`aria-label="#43 Next item: ${reason}"`);
+    expect(stateCardOf(html)).toContain(`>${reason}</h3>`);
+    expect(html).toContain(".chip>.card-open{min-height:38px;padding:0 .5rem;font-size:var(--text-sm)}");
+    expect(html).toContain(".chip-reason{min-width:0;overflow:hidden;color:var(--steel);text-overflow:ellipsis;white-space:nowrap;font-variant-numeric:tabular-nums}");
   });
 
-  test("renders backlog ordering inside the board", () => {
+  test("renders backlog ordering in the Backlog station's dialog", () => {
     const html = renderDashboard(dashboard);
+    const dialog = html.slice(html.indexOf('id="stage-info-backlog"'), html.indexOf("</dialog>", html.indexOf('id="stage-info-backlog"')));
+    expect(html).toContain('<dialog class="stage-dialog stage--backlog" id="stage-info-backlog"');
     expect(html).toContain('Move #43 up" disabled');
     expect(html).toContain('Move #43 down" disabled');
-    expect(html).toContain('<ol class="issue-list" data-backlog-list="true">');
-    expect(html).toContain('data-backlog-id="backlog" draggable="true"');
+    expect(dialog).toContain('<ol class="station-panel-list" data-backlog-list="true">');
+    expect(dialog).toContain('data-backlog-id="backlog" draggable="true"');
+    expect(dialog).toContain('<form method="post" action="/backlog/reorder">');
     expect(html).not.toContain("?view=backlog");
   });
 
@@ -2154,7 +2137,7 @@ describe("renderDashboard", () => {
   test("keeps ordinary board cards compact, without their details until one is opened", () => {
     const html = renderDashboard(dashboard);
 
-    expect(html).toContain('data-dialog-open="issue-parent-41"');
+    expect(html).toContain('data-item-href="/issues/sample/43"');
     expect(html).not.toContain('class="issue-details item-page"');
   });
 
@@ -2556,14 +2539,15 @@ describe("promotion on the dashboard", () => {
     expect(page({ ...blocked, promoted: false })).not.toContain('data-promoted="true"');
   });
 
-  test("AC-39.1 only the promoted card on the board carries the badge and its modifier class", () => {
+  test("AC-39.1 only the promoted chip on the board carries the mark and its modifier class", () => {
     const other = { ...promotable, id: "work/2", number: 2, promotable: true };
     const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [promoted, other] }] });
-    expect(html.match(/issue-promoted-badge">Promoted</g)).toHaveLength(1);
+    expect(html.match(/class="promoted-mark"/g)).toHaveLength(1);
     expect(html.match(/class=\"[^\"]*issue--promoted/g)).toHaveLength(1);
     const [firstCard] = html.split('data-issue-id="work/2"');
-    expect(firstCard).toContain("issue-promoted-badge");
-    expect(html.split('data-issue-id="work/2"')[1]!.split("</article>")[0]).not.toContain("Promoted");
+    expect(firstCard).toContain('<strong class="chip-number">43<svg class="promoted-mark"');
+    expect(firstCard).toContain('aria-label="#43 (promoted) Next item: Queued"');
+    expect(html.split('data-issue-id="work/2"')[1]!.split("</article>")[0]).not.toContain("romoted");
   });
 
   test("AC-39.3 the promoted styles use theme variables only", () => {
@@ -3048,23 +3032,20 @@ describe("Approval needed", () => {
     }
   });
 
-  test("the board card shows an Approval needed badge, no stop marker, and still filters as Needs you", () => {
-    const card = (issue: IssueCardViewModel) => {
-      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], needsYou: [], questions: [] });
-      const start = html.indexOf(`data-issue-id="${issue.id}"`);
-      const from = html.lastIndexOf("<article", start);
-      return html.slice(from, html.indexOf("</article>", start));
-    };
-    const withApproval = card({ ...approving("a", 1), boardState: "needs-you" });
-    expect(withApproval).toContain('class="approval-badge">Approval needed</span>');
-    expect(withApproval).not.toContain("andon--stop");
-    expect(withApproval).toContain('data-board-state="needs-you"');
-    expect(card(item("q", 2, { needsAttention: false, waiting: { kind: "queued", reason: "repo slots 1/1 busy" } as never }))).not.toContain("Approval needed");
-    expect(card(item("g", 3, { needsAttention: false }))).not.toContain("Approval needed");
-    const stopped = card(blocked);
-    expect(stopped).toContain("andon--stop");
+  test("an item awaiting approval stands at its station as Needs you, without a chip under the track", () => {
+    const board = (issue: IssueCardViewModel) => renderDashboard({ ...dashboard, backlog: [], stages: [{ ...dashboard.stages[0]!, issues: [issue] }], needsYou: [], questions: [] });
+    const chip = (html: string, id: string) => html.includes(`data-issue-id="${id}"`)
+      ? html.slice(html.lastIndexOf("<article", html.indexOf(`data-issue-id="${id}"`)), html.indexOf("</article>", html.indexOf(`data-issue-id="${id}"`)))
+      : "";
+    const withApproval = board({ ...approving("a", 1), boardState: "needs-you" });
+    expect(chip(withApproval, "a")).toBe("");
+    expect(withApproval).toContain('class="track-station track-station--needs-you" data-station="stage:build"');
+    const queued = board({ ...item("q", 2, { needsAttention: false, waiting: { kind: "queued", reason: "repo slots 1/1 busy" } as never }), boardState: "waiting" });
+    expect(chip(queued, "q")).toContain('data-board-state="waiting"');
+    expect(queued).not.toContain("Approval needed");
+    const stopped = board({ ...blocked, boardState: "needs-you" });
+    expect(chip(stopped, "blocked")).toBe("");
     expect(stopped).not.toContain("Approval needed");
-    expect(stopped).toContain('data-state-word="Blocked"');
   });
 
   test("the approval styles use only CSS variables for colour", () => {
@@ -3198,7 +3179,7 @@ describe("the board's track", () => {
       ],
       done: { ...dashboard.done, totalIssues: 7 },
     });
-    const track = html.slice(html.indexOf('<nav class="track"'), html.indexOf("</nav>", html.indexOf('<nav class="track"')));
+    const track = html.slice(html.indexOf('<div class="track"'), html.indexOf("<dialog", html.indexOf('<div class="track"')));
     const station = (id: string) => track.slice(track.indexOf(`data-station="${id}"`), track.indexOf("</li>", track.indexOf(`data-station="${id}"`)));
     expect(track).toContain("grid-template-columns:minmax(56px,0.48fr) minmax(92px,1.25fr) minmax(92px,2.1fr) minmax(92px,1fr) minmax(56px,0.48fr) minmax(92px,0.6fr)");
     expect(track).toMatch(/class="track-station track-station--none track-station--empty" data-station="backlog"/);
@@ -3208,8 +3189,8 @@ describe("the board's track", () => {
     expect(track).toContain('class="track-station track-station--working" data-station="stage:build"');
     expect(track).toContain('class="track-station track-station--none" data-station="stage:check"');
     expect(track).toContain('class="track-station track-station--none track-station--empty" data-station="stage:ship"');
-    expect(station("stage:build")).toContain('data-board-line-count="stage:build" data-board-total="4">4</strong><span class="track-name">Stage build</span>');
-    expect(station("done")).toContain('data-board-line-count="done" data-board-total="7">7</strong>');
+    expect(station("stage:build")).toContain('data-board-line-count="stage:build" data-board-total="4" data-board-matching="4">4</strong><span class="sr-only"> items at </span><span class="track-name">Stage build</span>');
+    expect(station("done")).toContain('data-board-line-count="done" data-board-total="7" data-board-matching="1">7</strong>');
     // Dashes lead into a station where work runs: the end of the piece before it and its own first half.
     expect(station("backlog")).toContain('class="track-rail track-rail--belt-out"');
     expect(station("stage:plan")).toContain('class="track-rail track-rail--belt-in track-rail--belt-out"');
@@ -3217,5 +3198,58 @@ describe("the board's track", () => {
     // The name and count are one button that opens the station's dialog.
     expect(station("stage:check")).toContain('<button type="button" class="track-station-button card-open" data-dialog-open="stage-info-stage-check" aria-haspopup="dialog">');
     expect(html).toContain('id="stage-info-stage-check"');
+  });
+
+  test("Done's panel lists the finished items that pass the filters", () => {
+    const finished = (id: string, number: number, title: string): IssueCardViewModel => ({ ...completedIssue, id, number, title });
+    const issues = [finished("a", 61, "Login page"), finished("b", 62, "Logout")];
+    const html = renderDashboard({ ...dashboard, done: { ...dashboard.done, issues, totalIssues: 2 }, boardFilters: { repositories: [], q: "login", state: null } });
+    const panel = html.slice(html.indexOf('id="stage-info-done"'), html.indexOf("</dialog>", html.indexOf('id="stage-info-done"')));
+    expect(panel).toContain("<strong>#61</strong> Login page");
+    expect(panel).not.toContain("#62");
+  });
+
+  test("under a station: working cards, then three blocked and three waiting chips, the rest counted; its dialog lists them all by state", () => {
+    const at = (boardState: NonNullable<IssueCardViewModel["boardState"]>, id: string, extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({ ...backlogIssue, id, number: Number(id), title: `Item ${id}`, boardState, ...extra });
+    const dependency = { id: "dep", repository: "sample", number: 1080, title: "Dep", url: null, satisfied: false };
+    const ci = { id: "ci", label: "CI", state: "running" as const, symbol: "●", stateWord: "running", progress: "9/14", detail: "", url: null, observedAt: "2026-12-30T10:00:00Z", reference: null, entries: [] };
+    const issues = [
+      at("working", "1", { working: true }), at("working", "2", { working: true }), at("working", "3", { working: true }),
+      ...["11", "12", "13", "14"].map((id) => at("blocked", id, { dependencies: [dependency] })),
+      at("waiting", "21", { waiting: { kind: "waiting", reason: "Waiting for CI", since: "2026-12-30T10:00:00Z", nextCheckAt: null, deadline: null }, indicators: [ci] }),
+      ...["22", "23", "24", "25"].map((id) => at("waiting", id)),
+      at("needs-you", "31"),
+    ];
+    const html = renderDashboard({
+      ...dashboard,
+      repositories: [{ ...dashboard.repositories[0]!, id: "sample" }, { ...dashboard.repositories[0]!, id: "other" }],
+      activeWork: { ...dashboard.activeWork, runs: [{ ...dashboard.activeWork.runs[0]!, issueId: "1", agent: "Kaveh", startedAt: "2026-12-30T09:00:00Z" }] },
+      backlog: [],
+      stages: [{ ...dashboard.stages[0]!, id: "stage:build", name: "Build", issues, totalIssues: issues.length }],
+    });
+    const items = html.slice(html.indexOf('<div class="station-items">'), html.indexOf("</div></li>", html.indexOf('<div class="station-items">')));
+    const dialog = html.slice(html.indexOf('id="stage-info-stage-build"'), html.indexOf("</dialog>", html.indexOf('id="stage-info-stage-build"')));
+
+    // More than two working cards stand in two columns; a card shows the agent, the time and, with several repositories, its repository.
+    expect(items).toContain('<ol class="work-cards work-cards--two">');
+    expect(items).toContain('<span class="work-badge" aria-hidden="true">K</span><strong class="chip-number">1</strong><time class="work-time" datetime="2026-12-30T09:00:00Z" data-relative-time="true">…</time>');
+    expect(items).toContain('data-sentence="Kaveh" data-sentence-since="2026-12-30T09:00:00Z"');
+    expect(items).toContain('<span class="work-repository">sample</span>');
+    // Three blocked chips, then the rest as a count that opens the dialog.
+    expect(items.match(/class="issue chip chip--blocked/g)).toHaveLength(3);
+    expect(items).toContain('aria-label="1 more blocked at Build">+1 blocked</button>');
+    // Three waiting chips, CI first with its progress, then thin lines for the rest.
+    expect(items.match(/class="issue chip chip--waiting/g)).toHaveLength(3);
+    expect(items).toContain('class="issue chip chip--waiting chip--ci repo-color-1" data-issue-id="21"');
+    expect(items).toContain('<span class="chip-reason">9/14</span>');
+    expect(items).toContain('<span class="station-more-lines" aria-hidden="true"><i></i><i></i></span>+2</button>');
+    // An item that needs you is not drawn under the track.
+    expect(items).not.toContain('data-issue-id="31"');
+    // The dialog lists every item, grouped by state, each a link to its page.
+    expect(dialog).toContain('<section class="station-group" aria-label="Needs you"><h3>Needs you <span>1</span></h3>');
+    expect(dialog).toContain('<h3>Working <span>3</span></h3>');
+    expect(dialog).toContain('<h3>Blocked <span>4</span></h3>');
+    expect(dialog).toContain('<h3>Waiting <span>5</span></h3>');
+    expect(dialog).toContain('<a class="station-panel-link" href="/issues/sample/14"><strong>#14</strong> Item 14</a>');
   });
 });

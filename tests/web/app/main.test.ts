@@ -235,7 +235,21 @@ async function signIn(page: Page, url: string) {
   await page.locator('input[name="username"]').fill("operator");
   await page.locator('input[name="password"]').fill(password);
   await Promise.all([page.waitForURL((url) => url.pathname === "/"), page.locator('button[type="submit"]').click()]);
-  await page.locator(".issue-title, .family-title").filter({ hasText: "Before" }).first().waitFor();
+  // The board holds Before, under the track or, while it needs the reader, in Needs you.
+  await page.locator('[data-item-title="Before"], .parent-chip, .needs-you-item').first().waitFor({ state: "attached" });
+}
+
+/** Where the board shows the item titled Before: its card under the track, its parent chip, or its row in Needs you. */
+function beforeOnBoard(page: Page) {
+  return page.locator('article.issue[data-item-title="Before"] .card-open, .parent-chip:has(.parent-chip-title:text-is("Before")), .needs-you-item:has(h3:text("Before")) .needs-you-action').first();
+}
+
+/** Opens Before from the board: a card's first click chooses it and the second opens it; a chip or a row opens at once. */
+async function openBefore(page: Page) {
+  const target = beforeOnBoard(page);
+  await target.waitFor();
+  if (await target.evaluate((element) => element.matches(".card-open"))) await target.dblclick();
+  else await target.click();
 }
 
 const option = (id: string, label: string, kind: "retry-now" | "return" | "pause", recommended: boolean) => ({
@@ -265,7 +279,7 @@ describe("dashboard application", () => {
 
       app.rename("After");
 
-      await page.locator(".issue-title", { hasText: "After" }).waitFor();
+      await page.locator('article.issue[data-item-title="After"], .parent-chip:has(.parent-chip-title:text-is("After"))').first().waitFor({ state: "attached" });
       expect(requests).toEqual([]);
       expect(await page.locator("[data-app-skeleton]").count()).toBe(0);
     } finally {
@@ -280,7 +294,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage();
       await signIn(page, app.url);
 
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
 
       await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/issues/sample/20");
@@ -300,7 +314,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, app.url);
 
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       const itemPage = page.locator("dialog.item-page[open]");
       await itemPage.locator(".details-header h2", { hasText: "Before" }).waitFor();
       // The page starts right below the header, also when the header grows while it is open, and fills the width.
@@ -323,7 +337,7 @@ describe("dashboard application", () => {
       await page.waitForFunction(() => document.querySelector("main.dashboard > [inert]") === null, undefined, { timeout: 3000 });
 
       // The header stays in reach while an item is open: its navigation leaves the item for another view.
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       await itemPage.waitFor();
       await page.locator(".app-nav-link", { hasText: "History" }).click();
       await page.waitForURL((url) => url.pathname === "/recent");
@@ -475,7 +489,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
       await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       const track = page.locator("dialog.item-page[open] [data-item-track]");
       await track.locator("[data-item-return]").waitFor();
 
@@ -494,9 +508,7 @@ describe("dashboard application", () => {
   const criterionRow = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
   async function openDetails(page: Page, app: { url: string }) {
     await signIn(page, app.url);
-    const family = page.locator(".family-details").first();
-    if (await family.count() > 0) await family.click();
-    else await page.locator(".issue-title", { hasText: "Before" }).click();
+    await openBefore(page);
     await page.locator("dialog[open] .details-header h2").waitFor();
   }
   const section = (page: Page, key: string) => page.locator(`dialog[open] [data-summary-section="${key}"]`);
@@ -548,7 +560,7 @@ describe("dashboard application", () => {
         await control(page).click();
         await page.keyboard.press("Escape");
         await page.waitForURL((url) => url.pathname === "/");
-        await page.locator(".issue-title", { hasText: "Before" }).click();
+        await openBefore(page);
         await page.locator("dialog[open] .details-header h2").waitFor();
         expect(await texts(page)).toEqual(all);
         expect(await control(page).getAttribute("aria-pressed")).toBe("false");
@@ -1003,7 +1015,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       await page.locator("dialog[open] .details-header h2").waitFor();
       await page.locator("dialog[open]", { hasText: "First criterion" }).waitFor();
       expect(await page.locator("dialog[open] [data-test-plan]").count()).toBe(0);
@@ -1021,7 +1033,7 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       expect(await page.title()).toBe("Board · Conveyor");
 
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       await page.locator("dialog[open]").waitFor();
       expect(await page.title()).toBe("#20 Before · Conveyor");
       await page.keyboard.press("Escape");
@@ -1306,7 +1318,7 @@ describe("dashboard application", () => {
       await page.goto(`${app.url}/issues/sample/7`);
 
       await page.locator("dialog[open] .details-header h2", { hasText: "Finished long ago" }).waitFor();
-      expect(await page.locator(".issue-title", { hasText: "Finished long ago" }).count()).toBe(0);
+      expect(await page.locator('.board article.issue[data-item-title="Finished long ago"]').count()).toBe(0);
     } finally {
       app.stop();
     }
@@ -1398,7 +1410,7 @@ describe("dashboard application", () => {
         const dialogs: string[] = [];
         page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
         await signIn(page, app.url);
-        await page.locator(".issue-title", { hasText: "Before" }).click();
+        await openBefore(page);
         await page.locator("dialog[open] [data-detail-tab='story']").click();
         const row = page.locator("dialog[open] [data-story-row='message']", { hasText: "quality failed" }).first();
         if (!(await row.locator("details").evaluate((element) => (element as HTMLDetailsElement).open))) await row.locator("summary").click();
@@ -1423,7 +1435,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       await page.locator("dialog[open] [data-detail-tab='story']").click();
 
       await page.locator("dialog[open] textarea[name='message']").fill("Use the existing helper.");
@@ -1449,7 +1461,7 @@ describe("dashboard application", () => {
       await page.route("**/api/issues/*/conversation", (route: Route) => route.request().method() === "POST"
         ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The service is restarting." }) })
         : route.fallback());
-      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await openBefore(page);
       const field = page.locator("dialog[open] textarea[name='message']");
       await field.fill("Use the existing helper.");
       await page.locator("dialog[open] .conversation-compose button[type='submit']").click();
@@ -1466,12 +1478,12 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await signIn(page, app.url);
-      await page.getByRole("button", { name: "About Implementation" }).first().click();
+      await page.locator('[data-station="stage:implementation"] .track-station-button').click();
       await page.waitForFunction(() => document.querySelector("#stage-info-stage-implementation")?.hasAttribute("open"));
 
       app.rename("After");
 
-      await page.locator(".issue-title", { hasText: "After" }).waitFor();
+      await page.locator('article.issue[data-item-title="After"], .parent-chip:has(.parent-chip-title:text-is("After"))').first().waitFor({ state: "attached" });
       expect(await page.locator("#stage-info-stage-implementation").getAttribute("open")).not.toBeNull();
     } finally {
       app.stop();
@@ -1574,7 +1586,7 @@ describe("dashboard application", () => {
 
       await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
       await page.locator("main [role='status'].status--loading", { hasText: "Loading Reports…" }).waitFor();
-      expect(await page.locator(".stage").count()).toBe(0);
+      expect(await page.locator(".track-station").count()).toBe(0);
 
       release();
       await page.locator("main", { hasText: "sample" }).first().waitFor();
@@ -1594,7 +1606,7 @@ describe("dashboard application", () => {
 
       await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
       await page.locator("main [role='alert']", { hasText: "Reports could not be loaded." }).waitFor();
-      expect(await page.locator(".stage").count()).toBe(0);
+      expect(await page.locator(".track-station").count()).toBe(0);
     } finally {
       app.stop();
     }

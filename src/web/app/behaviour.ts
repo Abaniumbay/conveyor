@@ -23,15 +23,6 @@ export const view = {
 const detailTab = (value: string | null): DetailTab =>
   value === "findings" || value === "activity" ? value : "story";
 
-const FOLDED_ROWS_KEY = "conveyor-folded-rows";
-const foldedRows = new Set<string>();
-try {
-  const stored: unknown = JSON.parse(localStorage.getItem(FOLDED_ROWS_KEY) ?? "[]");
-  if (Array.isArray(stored)) for (const id of stored) if (typeof id === "string") foldedRows.add(id);
-} catch {
-  // Storage can be unavailable (private windows); folds then last for the page.
-}
-
 const element = <T extends Element>(target: EventTarget | null, selector: string, type: new () => T): T | null => {
   if (!(target instanceof Element)) return null;
   const found = target.closest(selector);
@@ -81,19 +72,6 @@ function syncThemeControls(root: ParentNode): void {
       button.setAttribute("aria-pressed", button.getAttribute("data-theme-choice") === selected ? "true" : "false");
     }
   }
-}
-
-function setRowFolded(button: Element, folded: boolean): void {
-  const cells = document.getElementById(button.getAttribute("aria-controls") ?? "");
-  const rowBody = cells?.closest(".row-body");
-  rowBody?.toggleAttribute("data-folded", folded);
-  if (cells instanceof HTMLElement) cells.inert = folded;
-  button.setAttribute("aria-expanded", folded ? "false" : "true");
-  button.setAttribute("aria-label", `${folded ? "Unfold" : "Fold"} ${button.getAttribute("data-fold-label") ?? "this row"}`);
-}
-
-function applyRowFolds(root: ParentNode): void {
-  for (const button of root.querySelectorAll("[data-row-fold]")) setRowFolded(button, foldedRows.has(button.getAttribute("data-row-fold") ?? ""));
 }
 
 const narrow = () => window.matchMedia("(max-width: 760px)").matches;
@@ -151,9 +129,6 @@ function filtersFromUrl(): BoardFilters {
   };
 }
 
-const stationForCard = (card: Element): string | null =>
-  card.getAttribute("data-board-station") ?? card.closest("[data-board-filter-station]")?.getAttribute("data-board-filter-station") ?? null;
-
 function applyBoardFilters(root: ParentNode): void {
   const filter = root.querySelector("[data-board-filters]");
   const board = root.querySelector(".board");
@@ -177,31 +152,13 @@ function applyBoardFilters(root: ParentNode): void {
     holder.toggleAttribute("data-faded", faded);
     if (holder instanceof HTMLElement) holder.inert = faded;
   }
-  for (const row of board.querySelectorAll<HTMLElement>("[data-family-row]")) {
-    const rowCards = [...row.querySelectorAll<HTMLElement>("[data-filter-card]")];
-    row.hidden = rowCards.length > 0 && rowCards.every((card) => card.hidden);
-  }
-  const openCards = cards.filter((card) => stationForCard(card) !== "done");
-  const visibleOpen = openCards.filter((card) => !card.hidden);
-  // A family's finished children stand in its row; Done counts its own lane.
-  const doneCards = cards.filter((card) => stationForCard(card) === "done" && !card.closest("[data-family-row]"));
-  const byStation = new Map<string, number>();
-  const onTrack = new Map<string, number>();
-  for (const card of visibleOpen) {
-    const station = stationForCard(card) ?? "";
-    byStation.set(station, (byStation.get(station) ?? 0) + 1);
-    // The track counts an open parent only when it needs you, like its total.
-    if (!card.matches(".family-head") || card.getAttribute("data-board-state") === "needs-you") onTrack.set(station, (onTrack.get(station) ?? 0) + 1);
-  }
   const active = values.repositories.length > 0 || words.length > 0 || values.state !== null;
-  // Done holds the most recent finished items; a filter counts the ones loaded.
-  const doneShown = doneCards.filter((card) => !card.hidden).length;
-  for (const count of root.querySelectorAll("[data-board-station-count], [data-board-line-count]")) {
-    const station = count.getAttribute("data-board-station-count") ?? count.getAttribute("data-board-line-count");
-    const total = Number(count.getAttribute("data-board-total") ?? 0);
-    const value = station === "done" ? doneShown : (count.hasAttribute("data-board-line-count") ? onTrack : byStation).get(station ?? "") ?? 0;
-    count.textContent = active ? `${value} of ${total}` : String(total);
-    if (count.hasAttribute("data-board-station-count")) count.setAttribute("aria-label", `${active ? `${value} of ${total}` : total} issues`);
+  // The track counts what the filters leave at each station, Done aside.
+  let shown = 0;
+  let total = 0;
+  for (const count of board.querySelectorAll(".track-station:not([data-station='done']) [data-board-line-count]")) {
+    shown += Number(count.getAttribute("data-board-matching") ?? 0);
+    total += Number(count.getAttribute("data-board-total") ?? 0);
   }
   for (const input of filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")) {
     input.checked = repositories.has(input.value);
@@ -216,7 +173,7 @@ function applyBoardFilters(root: ParentNode): void {
     ...(values.state ? [filter.querySelector(`[data-state-filter="${values.state}"] span`)?.textContent?.trim() ?? values.state] : []),
   ];
   const summary = filter.querySelector("[data-filter-summary]");
-  if (summary) summary.textContent = `Showing ${visibleOpen.length} of ${openCards.length} active board items${labels.length ? ` · ${labels.join(", ")}` : ""}`;
+  if (summary) summary.textContent = `Showing ${shown} of ${total} active board items${labels.length ? ` · ${labels.join(", ")}` : ""}`;
   const sticky = root.querySelector("[data-sticky-filter-summary]");
   if (sticky instanceof HTMLElement) {
     const text = `Filters: ${labels.join(", ")}`;
@@ -244,8 +201,8 @@ function writeBoardFilters(root: ParentNode, next: BoardFilters, redraw: () => v
 function applyTrace(root: ParentNode): void {
   type Node = { element: Element; waits: string[]; parts: string[] };
   const nodes = new Map<string, Node>();
-  for (const element of root.querySelectorAll(".board article.issue[data-issue-id], .board [data-family-row]")) {
-    const id = element.getAttribute("data-family-row") ?? element.getAttribute("data-issue-id");
+  for (const element of root.querySelectorAll(".board article.issue[data-issue-id], .board [data-parent-chip]")) {
+    const id = element.getAttribute("data-parent-chip") ?? element.getAttribute("data-issue-id");
     const ids = (name: string) => (element.getAttribute(name) ?? "").split(" ").filter(Boolean);
     if (id && !nodes.has(id)) nodes.set(id, { element, waits: ids("data-waits"), parts: ids("data-parts") });
   }
@@ -271,44 +228,78 @@ function applyTrace(root: ParentNode): void {
   document.body.classList.toggle("tracing", focus !== null);
   for (const [id, node] of nodes) {
     const role = focus === null ? null : id === focus ? "focus" : upstream.has(id) ? "up" : downstream.has(id) ? "down" : null;
-    const holder = node.element.matches("[data-family-row]") ? node.element.querySelector(".family-head") : node.element.querySelector(".issue-kicker");
-    let tag = holder?.querySelector(":scope > .trace-role") ?? null;
-    if (!role) {
-      node.element.removeAttribute("data-trace-role");
-      tag?.remove();
-      continue;
-    }
-    node.element.setAttribute("data-trace-role", role);
-    if (!tag && holder) {
-      tag = document.createElement("span");
-      holder.append(tag);
-    }
-    if (tag) {
-      tag.className = `trace-role trace-role--${role}`;
-      tag.textContent = role === "focus" ? "Traced" : role === "up" ? "Holding it up" : "Waiting on it";
-    }
+    if (role) node.element.setAttribute("data-trace-role", role);
+    else node.element.removeAttribute("data-trace-role");
   }
   for (const chip of root.querySelectorAll("[data-trace]")) chip.setAttribute("aria-pressed", focus !== null && chip.getAttribute("data-trace") === focus ? "true" : "false");
-  // A trace opens the folded rows its chain runs through; once it clears, they fold again.
-  applyRowFolds(root);
-  if (focus !== null) {
-    for (const button of root.querySelectorAll("[data-row-fold]")) {
-      if (button.closest(".board-row")?.querySelector("[data-trace-role]")) setRowFolded(button, false);
+  fillSelectionBar(root, focus === null ? null : nodes.get(focus)?.element ?? null);
+}
+
+/** The bar at the foot of the board: the chosen item's number and title, what happens to it now, its parent and its actions. */
+function fillSelectionBar(root: ParentNode, card: Element | null): void {
+  const bar = root.querySelector("[data-selection-bar]");
+  if (!(bar instanceof HTMLElement)) return;
+  for (const selected of root.querySelectorAll(".board .is-chosen")) if (selected !== card) selected.classList.remove("is-chosen");
+  bar.hidden = card === null || !card.matches(".station-items .issue");
+  if (bar.hidden || !card) {
+    delete bar.dataset.selected;
+    return;
+  }
+  card.classList.add("is-chosen");
+  fillSelectionText(bar, card);
+  // A new choice resets the buttons; the same one keeps what a pending pause or resume wrote on them.
+  const fresh = bar.dataset.selected !== (card.getAttribute("data-issue-id") ?? "");
+  bar.dataset.selected = card.getAttribute("data-issue-id") ?? "";
+  fillSelectionActions(bar, card, fresh);
+}
+
+/** Writes the chosen card's number, title, sentence and parent into the selection bar. */
+function fillSelectionText(bar: HTMLElement, card: Element): void {
+  const data = (name: string) => card.getAttribute(name) ?? "";
+  const part = (name: string) => bar.querySelector<HTMLElement>(`[data-selection-${name}]`);
+  const number = part("number");
+  if (number) number.textContent = `#${data("data-number")}`;
+  for (const name of ["title", "open"]) part(name)?.setAttribute("href", data("data-item-href"));
+  const title = part("title");
+  if (title) title.textContent = data("data-item-title");
+  const sentence = part("sentence");
+  if (sentence) {
+    sentence.replaceChildren(data("data-sentence"));
+    const since = data("data-sentence-since");
+    const next = data("data-sentence-next");
+    if (since) sentence.append(", ", Object.assign(document.createElement("time"), { dateTime: since, textContent: formatElapsed((Date.now() - new Date(since).getTime()) / 1000) }));
+    if (next) sentence.append(", next check ", Object.assign(document.createElement("time"), { dateTime: next, textContent: formatClock(next) }));
+  }
+  const parent = part("parent");
+  if (parent) {
+    parent.hidden = !data("data-parent-href");
+    parent.setAttribute("href", data("data-parent-href") || "/board");
+    parent.textContent = data("data-parent-label");
+  }
+}
+
+/** Shows Pause or Resume when the chosen card offers it; a fresh choice resets their text and state. */
+function fillSelectionActions(bar: HTMLElement, card: Element, fresh: boolean): void {
+  for (const [name, attribute, label] of [["pause", "data-pause-url", "Pause"], ["resume", "data-resume-url", "Resume"]] as const) {
+    const button = bar.querySelector(`[data-selection-${name}]`);
+    if (!(button instanceof HTMLButtonElement)) continue;
+    button.hidden = !card.hasAttribute(attribute);
+    button.setAttribute(attribute, card.getAttribute(attribute) ?? "");
+    if (fresh) {
+      button.disabled = false;
+      button.removeAttribute("aria-busy");
+      button.textContent = label;
     }
   }
-  const banner = root.querySelector("[data-trace-banner]");
-  if (!(banner instanceof HTMLElement)) return;
-  banner.hidden = focus === null;
-  const text = banner.querySelector("[data-trace-text]");
-  const focusNode = focus === null ? undefined : nodes.get(focus);
-  if (!text || focus === null || !focusNode) return;
-  const numbers = (ids: Iterable<string>) => [...ids].map((id) => Number(nodes.get(id)?.element.getAttribute("data-number")) || 0).sort((a, b) => a - b).map((number) => `#${number}`).join(", ");
-  const directDown = [...nodes].filter(([, node]) => node.waits.includes(focus)).map(([id]) => id);
-  const directUp = [...focusNode.waits, ...focusNode.parts].filter((id) => nodes.has(id));
-  const state = (focusNode.element.getAttribute("data-state-word") ?? "").toLowerCase();
-  const held = directDown.length === 0 ? "" : `${directDown.length} ${directDown.length === 1 ? "waits on it" : "wait on it"} directly (${numbers(directDown)})${downstream.size > directDown.length ? `, ${downstream.size} in all` : ""}`;
-  const holding = directUp.length === 0 ? "It waits on nothing." : `It waits on ${numbers(directUp)}${upstream.size > directUp.length ? `, ${upstream.size} in all.` : "."}`;
-  text.textContent = `#${focusNode.element.getAttribute("data-number") ?? ""}${state ? ` (${state})` : ""}: ${held ? `${held}. ` : "Nothing waits on it. "}${holding}`;
+}
+
+/** Chooses a card or chip under the track on its first click; returns false when it was chosen already, so the click opens it. */
+function selectOnBoard(root: ParentNode, card: Element): boolean {
+  const id = card.getAttribute("data-issue-id");
+  if (!id || !card.matches(".station-items .issue") || view.trace === id) return false;
+  view.trace = id;
+  applyTrace(root);
+  return true;
 }
 
 let observedSticky: { element: Element; observer: ResizeObserver } | null = null;
@@ -475,23 +466,27 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
     const bounds = element.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < window.innerHeight && bounds.right > 0 && bounds.left < window.innerWidth;
   };
-  const middle = window.innerHeight / 2;
+  // Stations stand side by side, so the card read is the one nearest the centre of the screen in both directions.
+  const distance = (element: Element) => {
+    const bounds = element.getBoundingClientRect();
+    return Math.hypot(bounds.top - window.innerHeight / 2, bounds.left + bounds.width / 2 - window.innerWidth / 2);
+  };
   const issue = [...(board ?? root).querySelectorAll<HTMLElement>("article.issue[data-issue-id]")].filter(inView)
-    .sort((left, right) => Math.abs(left.getBoundingClientRect().top - middle) - Math.abs(right.getBoundingClientRect().top - middle))[0];
+    .sort((left, right) => distance(left) - distance(right))[0];
   const boardBounds = board?.getBoundingClientRect();
-  const mostInView = board && boardBounds ? [...board.querySelectorAll("[data-station-cell]")]
+  const mostInView = board && boardBounds ? [...board.querySelectorAll("[data-station]")]
     .map((stage) => {
       const bounds = stage.getBoundingClientRect();
       return { stage, overlap: Math.max(0, Math.min(bounds.right, boardBounds.right) - Math.max(bounds.left, boardBounds.left)) };
     })
     .sort((left, right) => right.overlap - left.overlap)[0]?.stage : undefined;
-  const stage = issue?.closest("[data-station-cell]") ?? mostInView;
+  const stage = issue?.closest("[data-station]") ?? mostInView;
   return {
-    scrollX: board?.scrollLeft ?? 0,
+    scrollX: board?.querySelector(".track")?.scrollLeft ?? 0,
     boardY: board?.scrollTop ?? 0,
     scrollY: window.scrollY,
     issue: issue ? { id: issue.dataset.issueId ?? "", top: issue.getBoundingClientRect().top } : null,
-    stage: stage ? { id: stage.getAttribute("data-station-cell") ?? "", left: stage.getBoundingClientRect().left } : null,
+    stage: stage ? { id: stage.getAttribute("data-station") ?? "", left: stage.getBoundingClientRect().left } : null,
   };
 }
 
@@ -514,10 +509,11 @@ export function restoreReadingPosition(root: ParentNode, position: ReadingPositi
     if (Math.abs(window.scrollY - position.scrollY) >= 1) window.scrollTo(0, clampScroll(position.scrollY, documentScrollMaximum()));
     if (board && Math.abs(board.scrollTop - position.boardY) >= 1) board.scrollTop = clampScroll(position.boardY, board.scrollHeight - board.clientHeight);
   }
-  if (!board) return;
-  const stage = position.stage ? board.querySelector(`[data-station-cell="${CSS.escape(position.stage.id)}"]`) : null;
-  const drift = stage && position.stage ? stage.getBoundingClientRect().left - position.stage.left : board.scrollLeft - position.scrollX;
-  if (Math.abs(drift) >= 1) board.scrollLeft = clampScroll(board.scrollLeft + (stage ? drift : -drift), board.scrollWidth - board.clientWidth);
+  const track = board?.querySelector<HTMLElement>(".track");
+  if (!track) return;
+  const stage = position.stage ? track.querySelector(`[data-station="${CSS.escape(position.stage.id)}"]`) : null;
+  const drift = stage && position.stage ? stage.getBoundingClientRect().left - position.stage.left : track.scrollLeft - position.scrollX;
+  if (Math.abs(drift) >= 1) track.scrollLeft = clampScroll(track.scrollLeft + (stage ? drift : -drift), track.scrollWidth - track.clientWidth);
 }
 
 /** What every redraw re-applies; `agentId` names the Team profile the address opens. */
@@ -525,7 +521,6 @@ export function afterRender(root: ParentNode, agentId: string | null = null): vo
   localizeTimes(root);
   updateQuotaCountdowns(root);
   syncThemeControls(root);
-  applyRowFolds(root);
   applyFoldSections(root);
   applyBoardFilters(root);
   applyTrace(root);
@@ -1024,7 +1019,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       applyTrace(root);
       return;
     }
-    if (target.closest("[data-trace-clear]")) {
+    if (target.closest("[data-trace-clear], [data-selection-close]")) {
       view.trace = null;
       applyTrace(root);
       return;
@@ -1037,18 +1032,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       document.documentElement.dataset[entry.dataset] = open ? "open" : "closed";
       try { localStorage.setItem(entry.storage, open ? "open" : "closed"); } catch { /* Kept for the page. */ }
       applyFoldSections(root);
-      return;
-    }
-    const fold = element(target, "[data-row-fold]", HTMLButtonElement);
-    if (fold) {
-      const row = fold.getAttribute("data-row-fold");
-      if (row) {
-        if (foldedRows.has(row)) foldedRows.delete(row);
-        else foldedRows.add(row);
-        try { localStorage.setItem(FOLDED_ROWS_KEY, JSON.stringify([...foldedRows])); } catch { /* Kept for the page. */ }
-        applyRowFolds(root);
-        if (view.trace !== null) applyTrace(root);
-      }
       return;
     }
     const retry = element(target, "[data-retry-card]", HTMLButtonElement);
@@ -1138,15 +1121,9 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       redraw();
       return;
     }
-    // A family row's header opens its parent, which has no card of its own.
-    const family = target.closest(".family-details") ? target.closest("[data-family-row]") : null;
-    if (family) {
-      const repository = family.querySelector(".family-head")?.getAttribute("data-board-repository") ?? "";
-      const number = family.getAttribute("data-number") ?? "";
-      if (repository && number) openItem(repository, number, redraw);
-      return;
-    }
     const card = target.closest(".issue[data-issue-id]");
+    // The first choice of a card under the track selects it; choosing it again opens it.
+    if (card && selectOnBoard(root, card)) return;
     if (card) {
       const repository = card.getAttribute("data-board-repository") ?? "";
       const number = card.getAttribute("data-number") ?? "";
