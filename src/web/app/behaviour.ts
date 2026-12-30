@@ -476,14 +476,19 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
   };
 }
 
+/** The item's card under the wide track or its row on a phone, whichever is drawn. */
+function drawnItem(root: ParentNode, id: string): Element | null {
+  const escaped = CSS.escape(id);
+  return [...root.querySelectorAll(`article.issue[data-issue-id="${escaped}"], [data-phone-row="${escaped}"]`)].find((element) => element.getClientRects().length > 0) ?? null;
+}
+
 /**
  * Undoes only what a redraw moved: a scroller is written only when the reader's card or station
  * shifted, and then by that distance, so a scroll or fling in progress is never reset.
  */
 export function restoreReadingPosition(root: ParentNode, position: ReadingPosition): void {
   const board = root.querySelector<HTMLElement>(".board");
-  const id = position.issue ? CSS.escape(position.issue.id) : null;
-  const issue = id ? [...root.querySelectorAll(`article.issue[data-issue-id="${id}"], [data-phone-row="${id}"]`)].find((element) => element.getClientRects().length > 0) ?? null : null;
+  const issue = position.issue ? drawnItem(root, position.issue.id) : null;
   if (issue && position.issue) {
     const shift = issue.getBoundingClientRect().top - position.issue.top;
     if (Math.abs(shift) >= 1) {
