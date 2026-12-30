@@ -805,6 +805,37 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("AC-37.1 item details with a 500-character unbroken note and a long path do not scroll sideways at 360 px", async () => {
+    const note = { id: "n1", kind: "decision" as const, text: "W".repeat(500), paths: [`src/${"deeply-nested-directory/".repeat(8)}file.ts`], author: "kaveh", stage: "implementation", createdAt: "2026-10-03T10:00:00.000Z" };
+    const app = startApp({ issue: { notes: [note] } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20`);
+      const section = page.locator("dialog[open] [data-summary-section='notes']");
+      await section.waitFor();
+      await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
+      if (!(await section.evaluate((element) => (element as HTMLDetailsElement).open))) await section.locator("summary").first().click();
+      const text = section.locator(".note-text");
+      await text.waitFor();
+      expect(await text.textContent()).toBe("W".repeat(500));
+      const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] *")]
+        .some((element) => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX === "visible" && element.getBoundingClientRect().right > window.innerWidth + 1));
+      expect(overflow).toBe(false);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+      for (const selector of [".note", ".note-text", ".note-paths li"]) {
+        const box = await section.locator(selector).first().boundingBox();
+        expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+        // The content wraps inside its own box instead of spilling out of it.
+        expect(await section.locator(selector).first().evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+      }
+      expect(await page.locator("dialog[open] [data-detail-panel='summary']").evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
   test("a superuser drains a worker and resumes it at 360 px, and the list follows without a reload", async () => {
     const app = startApp({ workers: true });
     try {

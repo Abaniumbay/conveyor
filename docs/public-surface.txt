@@ -566,6 +566,7 @@ event item.discovered
 event item.enrolled
 event item.fenced
 event item.metadataChanged
+event item.noteAdded
 event item.offboarded
 event item.optionChosen
 event item.promoted
@@ -716,6 +717,9 @@ event-field indicator.cleared indicatorId
 event-field item.discovered number
 event-field item.enrolled generation
 event-field item.fenced epoch
+event-field item.noteAdded kind
+event-field item.noteAdded noteId
+event-field item.noteAdded stage
 event-field item.offboarded status
 event-field item.optionChosen kind
 event-field item.optionChosen stopId
@@ -933,6 +937,7 @@ task ci.settled
 task ci.start
 task conversation.get
 task item.addFollowUp
+task item.addNote
 task item.childrenValid
 task item.comment
 task item.createChild
@@ -943,6 +948,7 @@ task item.get
 task item.guidance
 task item.issueClosed
 task item.labelsValid
+task item.listNotes
 task item.listOpen
 task item.load
 task item.refinementComplete
@@ -1092,6 +1098,9 @@ task-input ci.getLogs checkName
 task-input ci.getLogs lines
 task-input conversation.get limit
 task-input item.addFollowUp note
+task-input item.addNote kind
+task-input item.addNote paths
+task-input item.addNote text
 task-input item.comment markdown
 task-input item.createChild acceptanceCriteria
 task-input item.createChild acceptanceCriteria[].completed

@@ -251,3 +251,46 @@ describe("handover", () => {
     }
   });
 });
+
+describe("handover notes", () => {
+  const add = (store: ConveyorStore, issueId: string, text: string, paths: string[] = []) =>
+    store.notes().add(issueId, { kind: "decision", text, paths, author: "kaveh", stage: "implementation", runId: "run-1" }, "2026-10-03T10:00:00.000Z");
+
+  test("AC-24.1 an item with notes carries one notes part with the count and the reading tool", async () => {
+    const w = await setup({ ci: "none" });
+    for (const text of ["a", "b", "c"]) add(w.store, "i1", text);
+    const handover = await w.build();
+    expect(handover.notes).toMatchObject({ count: 3, tool: "item.listNotes" });
+    expect(JSON.stringify(handover).split("item.listNotes").length - 1).toBeGreaterThanOrEqual(1);
+    expect(Object.keys(handover).filter((key) => key === "notes")).toHaveLength(1);
+  });
+
+  test("AC-24.2 one note gives count 1", async () => {
+    const w = await setup({ ci: "none" });
+    add(w.store, "i1", "only");
+    expect((await w.build()).notes).toMatchObject({ count: 1, tool: "item.listNotes" });
+  });
+
+  test("AC-25.1 the handover never contains a note's text or paths", async () => {
+    const w = await setup({ ci: "none" });
+    add(w.store, "i1", "MARK-TEXT-9f1", ["src/MARK-PATH-9f1.ts"]);
+    const serialised = JSON.stringify(await w.build());
+    expect(serialised).not.toContain("MARK-TEXT-9f1");
+    expect(serialised).not.toContain("MARK-PATH-9f1");
+  });
+
+  test("AC-26.1 without notes the handover has nothing about them", async () => {
+    const w = await setup({ ci: "none" });
+    const handover = await w.build();
+    expect("notes" in handover).toBe(false);
+    expect(JSON.stringify(handover)).not.toContain("listNotes");
+  });
+
+  test("AC-26.2 another item's notes do not appear", async () => {
+    const w = await setup({ ci: "none" });
+    w.store.upsertIssue({ id: "i2", repositoryId: "repo", sourceNumber: 8, sourceUrl: "https://x/8", title: "T", body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
+    add(w.store, "i2", "elsewhere");
+    const handover = await w.build();
+    expect("notes" in handover).toBe(false);
+  });
+});

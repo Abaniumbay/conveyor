@@ -446,6 +446,7 @@ export class DashboardViews {
         manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNames),
         csrfToken,
         ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
+        notes: this.#store.notes().list(issue.id),
         stage: issue.projectedStage,
         stageBadge: stageBadgeFor(issue, state),
         searchActors: issue.projectedStage
@@ -1245,6 +1246,7 @@ export class DashboardViews {
       manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken,
       ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
+      notes: this.#store.notes().list(issue.id),
       stage: issue.projectedStage,
       stageBadge,
       searchActors: issue.projectedStage ? actorsForStage(issue.projectedStage) : [],
