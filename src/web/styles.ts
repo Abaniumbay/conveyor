@@ -250,4 +250,64 @@ html{scrollbar-gutter:stable}
 @starting-style{.stage-dialog[open],.full-result[open]{opacity:0;scale:.96}.stage-dialog[open]::backdrop,.full-result[open]::backdrop{opacity:0}}
 }
 @media(max-width:760px){.filter-search{flex-basis:100%}.filter-menu,.filter-select{flex:1 1 0;min-width:0}.filter-menu>summary{min-height:2.75rem}.filter-select{min-height:2.75rem}.filter-select select{min-width:0;max-width:none;width:100%}.filter-menu>summary b{max-width:none;flex:1}.filter-menu-panel{min-width:min(15rem,calc(100vw - 1rem))}}
+@property --card-spin{syntax:"<angle>";inherits:false;initial-value:0deg}
+.issue--progress,.issue--glow-running{position:relative}
+/* The fill sits behind the card's content: the card isolates its own stacking, so a negative layer stays above its background. */
+.issue--progress{isolation:isolate}
+.issue-progress{position:absolute;top:0;bottom:0;left:0;z-index:-1;width:var(--progress);overflow:hidden;background:color-mix(in srgb,var(--run) 11%,transparent)}
+.issue-progress::before{content:"";position:absolute;right:0;bottom:0;left:0;height:4px;background:var(--run);box-shadow:0 0 8px var(--run-glow)}
+.issue-progress::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 35%,color-mix(in srgb,var(--run) 24%,transparent) 50%,transparent 65%);background-size:250% 100%;opacity:0}
+@keyframes progress-sheen{from{background-position:130% 0}to{background-position:-30% 0}}
+.issue.issue--glow-you,.issue.issue--glow-you:hover{border-top-color:var(--signal);border-right-color:var(--signal);border-bottom-color:var(--signal);box-shadow:0 0 0 1px var(--signal),0 0 14px color-mix(in srgb,var(--signal) 45%,transparent)}
+.issue.issue--glow-running{box-shadow:0 0 0 1px var(--run)}
+.issue--glow-running::before{content:"";position:absolute;inset:0;z-index:0;padding:3px;border-radius:inherit;background:conic-gradient(from var(--card-spin),transparent 0 52%,color-mix(in srgb,var(--run) 25%,transparent) 70%,var(--run) 96%,transparent 100%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);pointer-events:none;opacity:0}
+/* One stripe and one gap fill half a 20px tile's diagonal, so the tiles meet seamlessly and a 20px drift loops. */
+.issue--paused::after{background-image:repeating-linear-gradient(135deg,color-mix(in srgb,var(--steel) 34%,transparent) 0 25%,color-mix(in srgb,var(--steel) 14%,transparent) 25% 50%);background-size:20px 20px}
+@keyframes card-spin{to{--card-spin:360deg}}
+@keyframes card-call{0%,100%{box-shadow:0 0 0 1px var(--signal),0 0 5px color-mix(in srgb,var(--signal) 25%,transparent)}50%{box-shadow:0 0 0 1px var(--signal),0 0 22px 3px color-mix(in srgb,var(--signal) 60%,transparent)}}
+@keyframes paused-drift{to{background-position:20px 20px}}
+@media(prefers-reduced-motion:no-preference){
+.issue.issue--glow-running,.issue.issue--glow-running:hover{animation:none;border-top-color:var(--line);border-right-color:var(--line);border-bottom-color:var(--line);box-shadow:0 0 10px var(--run-glow)}
+.issue--glow-running::before{opacity:1;animation:card-spin 3.2s linear infinite}
+.issue.issue--glow-you{animation:card-call 1.8s ease-in-out infinite}
+.issue--paused::after{animation:paused-drift 1.6s linear infinite}
+.issue-progress{transition:width .8s ease-out}
+.issue-progress::after{opacity:1;animation:progress-sheen 2.6s ease-in-out infinite}
+}
+/* Blocked cards: a badge that beats and a stronger red glow. */
+.issue-blocked-badge{display:inline-flex;flex:none;align-items:center;padding:.05rem .45rem;border-radius:999px;background:var(--stop);color:var(--panel);font-size:.75rem;font-weight:700;line-height:1.25;white-space:nowrap;box-shadow:0 0 0 0 color-mix(in srgb,var(--stop) 55%,transparent)}
+.issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-color:var(--stop);box-shadow:0 0 0 1px var(--stop),0 0 14px color-mix(in srgb,var(--stop) 40%,transparent)}
+@keyframes blocked-beat{0%,100%{scale:1;box-shadow:0 0 0 0 color-mix(in srgb,var(--stop) 55%,transparent)}50%{scale:1.14;box-shadow:0 0 0 5px color-mix(in srgb,var(--stop) 0%,transparent)}}
+@keyframes card-alarm{0%,100%{box-shadow:0 0 0 1px var(--stop),0 0 6px color-mix(in srgb,var(--stop) 30%,transparent)}50%{box-shadow:0 0 0 2px var(--stop),0 0 24px 2px color-mix(in srgb,var(--stop) 50%,transparent)}}
+/* The card hover card, floating above the board. */
+.card-tip-float{position:fixed;z-index:70;width:min(20rem,calc(100vw - 1rem));pointer-events:none;animation:card-tip-in .14s ease-out}
+.card-tip{display:grid;gap:.5rem;padding:.7rem .8rem;border:1px solid var(--line);border-top:3px solid var(--tip-tone,var(--line));border-radius:8px;background:var(--panel);box-shadow:var(--popover-shadow);color:var(--ink);font-size:var(--text-sm);line-height:1.35}
+.card-tip[hidden]{display:none}
+.card-tip--working{--tip-tone:var(--run)}.card-tip--waiting{--tip-tone:var(--wait)}.card-tip--attention{--tip-tone:var(--stop)}
+.card-tip p{margin:0}
+.card-tip-head{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap}
+.card-tip-state{font-weight:700}
+.card-tip-head time{margin-left:auto;color:var(--steel);font-variant-numeric:tabular-nums}
+.card-tip-stage{padding:.02rem .4rem;border:1px solid var(--line);border-radius:999px;color:var(--steel);font-size:.75rem}
+.card-tip-title{font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.card-tip-why{padding:.4rem .5rem;border-radius:6px;background:color-mix(in srgb,var(--tip-tone,var(--line)) 12%,transparent);color:var(--ink)}
+.card-tip-progress{display:grid;gap:.3rem}
+.card-tip-progress p{display:flex;align-items:baseline;gap:.5rem}
+.card-tip-progress strong{font-size:1.25rem;font-variant-numeric:tabular-nums;color:var(--ink)}
+.card-tip-progress p span{color:var(--ink)}
+.card-tip-bar{position:relative;height:6px;overflow:hidden;border-radius:999px;background:color-mix(in srgb,var(--run) 15%,transparent)}
+.card-tip-bar::before{content:"";position:absolute;inset:0 auto 0 0;width:var(--progress);border-radius:inherit;background:var(--run);box-shadow:0 0 8px var(--run-glow)}
+.card-tip-progress .card-tip-now{display:block;color:var(--ink)}
+.card-tip-now span{margin-right:.4rem;color:var(--steel);font-size:.75rem;font-weight:700;text-transform:none}
+.card-tip-facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.35rem .75rem;margin:0;padding-top:.45rem;border-top:1px solid var(--line)}
+.card-tip-facts div{min-width:0}
+.card-tip-facts dt{color:var(--steel);font-size:.75rem}
+.card-tip-facts dd{margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.card-tip-hint{color:var(--steel);font-size:.75rem}
+@keyframes card-tip-in{from{opacity:0;translate:0 .2rem}}
+@media(prefers-reduced-motion:no-preference){
+.issue-blocked-badge{animation:blocked-beat 1.2s ease-in-out infinite}
+.issue.issue--glow-attention{animation:card-alarm 1.2s ease-in-out infinite}
+}
+@media(prefers-reduced-motion:reduce){.card-tip-float{animation:none}}
 `;

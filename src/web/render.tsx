@@ -437,32 +437,76 @@ function waitingStateWord(kind: "waiting" | "queued"): string {
   return kind === "queued" ? "Queued" : "Waiting";
 }
 
-function TodoProgress({ issue }: { issue: IssueCardViewModel }) {
+/** How far an item's work is: its todos while they are open, else its criteria with linked tests. */
+interface CardProgress {
+  percent: number;
+  /** What was done, as a count: "3 of 6 todos finished". */
+  counts: string;
+  /** The todo in progress, or null. */
+  current: string | null;
+  label: string;
+}
+
+function cardProgress(issue: IssueCardViewModel): CardProgress | null {
   const todos = issue.todos;
-  const evidence = issue.evidence;
   // Todo progress shows while work is open, and at 100% while the item is being worked; a closed-out list stays in the item's details.
   if (todos && (todos.current || (issue.working && todos.skipped === 0))) {
-    const label = `${todos.finished} of ${todos.total} todos finished, ${todos.percent}% of the work`;
-    return (
-      <div class="todo-progress" aria-label={`Todo progress for #${issue.number}: ${label}`}>
-        <meter min={0} max={100} value={todos.percent} aria-hidden="true" />
-        <span class="todo-progress-count">{todos.finished}/{todos.total}</span>
-        <span class="todo-progress-percent">{todos.percent}%</span>
-        {todos.current && <span class="todo-progress-current" title={todos.current}>{todos.current}</span>}
-      </div>
-    );
+    const counts = `${todos.finished} of ${todos.total} todos finished`;
+    return { percent: todos.percent, counts, current: todos.current, label: `${counts} · ${todos.percent}%${todos.current ? ` · Now: ${todos.current}` : ""}` };
   }
-  if (!todos && evidence) {
-    return (
-      <div class="todo-progress todo-progress--evidence" aria-label={`Progress for #${issue.number}: ${evidence.linked} of ${evidence.total} criteria with linked tests, ${evidence.percent}%`}>
-        <meter min={0} max={100} value={evidence.percent} aria-hidden="true" />
-        <span class="todo-progress-count">{evidence.linked}/{evidence.total}</span>
-        <span class="todo-progress-percent">{evidence.percent}%</span>
-        <span class="todo-progress-label">criteria with linked tests</span>
-      </div>
-    );
+  if (!todos && issue.evidence) {
+    const evidence = issue.evidence;
+    const counts = `${evidence.linked} of ${evidence.total} criteria with linked tests`;
+    return { percent: evidence.percent, counts, current: null, label: `${counts} · ${evidence.percent}%` };
   }
   return null;
+}
+
+/** The card's progress as a fill behind it and a bar along its bottom edge; the numbers are in its hover card and the item's details. */
+function TodoProgress({ progress }: { progress: CardProgress }) {
+  return <span class="issue-progress" role="img" aria-label={`Progress: ${progress.label}`} />;
+}
+
+/** Why the card is where it is, in a line: what it waits for, or what stopped it. */
+function cardWhy(issue: IssueCardViewModel): string | null {
+  if (issue.waiting) return issue.waiting.reason;
+  return boardState(issue) === "attention" ? issue.reason ?? issue.activity : null;
+}
+
+/**
+ * The card's hover card: kept hidden in the card and shown, filled again after every redraw, by the
+ * browser application, so it stays open while the item's progress changes under it.
+ */
+function CardTip({ issue, progress, stageLabel, agent }: { issue: IssueCardViewModel; progress: CardProgress | null; stageLabel: string | null; agent: string | null }) {
+  const why = cardWhy(issue);
+  return (
+    <div class={`card-tip card-tip--${boardState(issue)}`} data-card-tip hidden>
+      <p class="card-tip-head">
+        <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
+        <span class="card-tip-state">{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</span>
+        {stageLabel && <span class="card-tip-stage">{stageLabel}</span>}
+        {issue.stateChangedAt && <RelativeTime value={issue.stateChangedAt} />}
+      </p>
+      <p class="card-tip-title">#{issue.number} {issue.title}</p>
+      {why && <p class="card-tip-why">{why}</p>}
+      {progress && (
+        <div class="card-tip-progress" style={`--progress:${progress.percent}%`}>
+          <p><strong>{progress.percent}%</strong><span>{progress.counts}</span></p>
+          <span class="card-tip-bar" />
+          {progress.current && <p class="card-tip-now"><span>Now</span>{progress.current}</p>}
+        </div>
+      )}
+      {(agent || issue.machine || issue.duration || issue.cost) && (
+        <dl class="card-tip-facts">
+          {agent && <div><dt>Agent</dt><dd>{agent}</dd></div>}
+          {issue.machine && <div><dt>Runs on</dt><dd>{issue.machine}</dd></div>}
+          {issue.duration && <div><dt>Time</dt><dd>{issue.duration}</dd></div>}
+          {issue.cost && <div><dt>Usage</dt><dd>{issue.cost}</dd></div>}
+        </dl>
+      )}
+      <p class="card-tip-hint">Click for details and actions</p>
+    </div>
+  );
 }
 
 function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewModel; gates: NonNullable<IssueCardViewModel["manualGates"]>; canManage: boolean }) {
@@ -732,12 +776,11 @@ function boardFilterState(issue: IssueCardViewModel): BoardState {
   return boardState(issue);
 }
 
-function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, thread = false }: { issue: IssueCardViewModel; actors?: StageColumnViewModel["actors"]; canManage?: boolean; stageLabel?: string | null; thread?: boolean }) {
+function IssueCard({ issue, actors = [], stageLabel = null, thread = false }: { issue: IssueCardViewModel; actors?: StageColumnViewModel["actors"]; stageLabel?: string | null; thread?: boolean }) {
   const dialogId = `issue-${issue.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${issue.number}`;
   const rollup = issue.children.length > 0;
-  const glowClass = issue.needsAttention
-    ? " issue--glow-attention"
-    : issue.working ? " issue--glow-running" : "";
+  const glowClass = cardGlow(issue);
+  const progress = cardProgress(issue);
   const statusContext = issue.waiting
     ? null
     : issue.working && actors[0]
@@ -749,7 +792,8 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
   const filterState = boardFilterState(issue);
   return (
     <article
-      class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""}${issue.promoted ? " issue--promoted" : ""} repo-color-${issue.repositoryColor}`}
+      class={`issue issue--${issue.tone}${issue.working ? " issue--working" : ""}${glowClass}${rollup ? " issue--rollup" : ""}${issue.paused ? " issue--paused" : ""}${issue.promoted ? " issue--promoted" : ""}${progress ? " issue--progress" : ""} repo-color-${issue.repositoryColor}`}
+      style={progress ? `--progress:${progress.percent}%` : undefined}
       data-issue-id={issue.id}
       data-dialog-open={dialogId}
       data-number={issue.number}
@@ -760,7 +804,7 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
       data-board-repository={issue.repository}
       data-board-state={filterState}
     >
-      <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{issue.promoted && <span class="repository-pause-badge issue-promoted-badge">Promoted</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
+      <p class="issue-kicker"><RepositoryBadge repository={issue.repository} /><span class="issue-number">#{issue.number}</span>{issue.repositoryPaused && <span class="repository-pause-badge">Repository paused</span>}{issue.paused && <span class="repository-pause-badge issue-paused-badge">Paused</span>}{issue.promoted && <span class="repository-pause-badge issue-promoted-badge">Promoted</span>}{boardState(issue) === "attention" && <span class="issue-blocked-badge">Blocked</span>}{stageLabel && <span class="issue-stage">{stageLabel}</span>}</p>
       {thread && <FamilyThread issue={issue} />}
       <h3 class="issue-title"><button type="button" class="card-open" aria-haspopup="dialog">{issue.title}</button></h3>
       <p class="issue-status">
@@ -770,16 +814,13 @@ function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, t
         {!issue.waiting && issue.stateChangedAt && <> · <RelativeTime value={issue.stateChangedAt} /></>}
         {issue.noSplit && <> · <span>No split</span></>}
       </p>
-      {canManage && issue.retryable && <button type="button" class="issue-retry action-button action-button--secondary" data-retry-card data-retry-url={`/api/issues/${encodeURIComponent(issue.id)}/retry`}>Retry</button>}
-      {canManage && issue.pausable && <button type="button" class="issue-retry action-button action-button--secondary" data-pause-card data-pause-url={`/api/issues/${encodeURIComponent(issue.id)}/pause`}>Pause</button>}
-      {canManage && issue.resumable && <button type="button" class="issue-retry action-button action-button--secondary" data-resume-card data-resume-url={`/api/issues/${encodeURIComponent(issue.id)}/resume`}>Resume</button>}
-      {canManage && issue.resumableRollup && <button type="button" class="issue-retry action-button action-button--secondary" data-resume-rollup-card data-resume-rollup-url={`/api/issues/${encodeURIComponent(issue.id)}/resume-waiting`}>Resume waiting for children</button>}
       {issue.machine && <p class="issue-machine" title={issue.machine}>Runs on <strong>{issue.machine}</strong></p>}
       {issue.waiting && <WaitingLine issue={issue} className="issue-waiting" />}
       <RelationshipSummary issue={issue} />
       <IndicatorChips issue={issue} />
-      <TodoProgress issue={issue} />
       {rollup && <p class="rollup-summary">{partsSummary(issue)}</p>}
+      {progress && <TodoProgress progress={progress} />}
+      <CardTip issue={issue} progress={progress} stageLabel={stageLabel} agent={issue.working ? actors[0]?.name ?? null : null} />
     </article>
   );
 }
@@ -1009,7 +1050,7 @@ function FoldButton({ target, label }: { target: string; label: string }) {
 }
 
 /** One open parent: its header (the parent itself) and its children, each in its own station's column. */
-function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel; stations: readonly Station[]; canManage: boolean }) {
+function FamilyRow({ parent, stations }: { parent: IssueCardViewModel; stations: readonly Station[] }) {
   const rowId = `family-${parent.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
   const dialogId = `issue-${parent.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${parent.number}`;
   const done = parent.children.filter((child) => child.satisfied);
@@ -1038,7 +1079,7 @@ function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel
           const cards = station.kind === "done" ? [] : station.issues.filter((issue) => issue.parent?.id === parent.id && !doneIds.has(issue.id));
           return (
           <div class="board-cell" data-board-filter-station={station.id} key={station.id}>
-              {cards.length > 0 && <ol class="issue-list">{cards.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} canManage={canManage} stageLabel={station.name} /></li>)}</ol>}
+              {cards.length > 0 && <ol class="issue-list">{cards.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} stageLabel={station.name} /></li>)}</ol>}
               {station.kind === "done" && done.length > 0 && (
                 <ol class="issue-list">{done.map((child) => (
                   <li key={child.id}>
@@ -1064,7 +1105,7 @@ function BacklogCell({ issues, model, canManage, thread }: { issues: readonly Is
     <ol class="issue-list" data-backlog-list>
       {issues.map((issue, index) => (
         <li class="backlog-row" key={issue.id} data-backlog-id={issue.id} draggable>
-          <IssueCard issue={issue} canManage={canManage} thread={thread(issue)} />
+          <IssueCard issue={issue} thread={thread(issue)} />
           {canManage && <div class="reorder" role="group" aria-label={`Reorder issue #${issue.number}`}>
             {(["up", "down"] as const).map((direction) => {
               const disabled = direction === "up" ? index === 0 : index === issues.length - 1;
@@ -1183,7 +1224,7 @@ function Board({ model }: { model: DashboardViewModel }) {
       <div class="board-track" style={style}>
         <div class="board-columns" aria-hidden="true">{stations.map((station) => <span class="board-column" data-board-filter-station={station.id} key={station.id} />)}</div>
         <div class="board-head">{stations.map((station) => <StationHeading station={station} key={station.id} />)}</div>
-        {openParents.map((parent) => <FamilyRow parent={parent} stations={stations} canManage={canManage} key={parent.id} />)}
+        {openParents.map((parent) => <FamilyRow parent={parent} stations={stations} key={parent.id} />)}
         <section class={`board-row other-row${openParents.length === 0 ? " other-row--alone" : ""}`} aria-label="Items without a parent">
           {openParents.length > 0 && (
             <div class="row-band">
@@ -1205,7 +1246,7 @@ function Board({ model }: { model: DashboardViewModel }) {
                   <p class="board-cell-label"><span>{station.icon && <span class="stage-emoji" aria-hidden="true">{station.icon} </span>}{station.name}</span><StationInfoButton station={station} /><span class="count" data-board-station-count={station.id} data-board-total={station.count}>{station.count}</span></p>
                   {station.kind === "backlog"
                     ? issues.length > 0 && <BacklogCell issues={issues} model={model} canManage={canManage} thread={thread} />
-                    : issues.length > 0 && <ol class="issue-list">{issues.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} canManage={canManage} thread={thread(issue)} /></li>)}</ol>}
+                    : issues.length > 0 && <ol class="issue-list">{issues.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} thread={thread(issue)} /></li>)}</ol>}
                   {station.kind === "stage" && station.column && <Pagination column={station.column} view="board" />}
                   {done && remaining > 0 && (
                     <form class="load-more" method="get" action="/board">
@@ -1635,6 +1676,14 @@ function needsYouReason(issue: IssueCardViewModel): string | null {
   return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
 }
 
+/** A card's light: a call for a person breathes, a stop glows red, and work has a light running round the card. */
+function cardGlow(issue: IssueCardViewModel): string {
+  if (waitsForPerson(issue)) return " issue--glow-you";
+  const state = boardState(issue);
+  if (state === "attention") return " issue--glow-attention";
+  return state === "working" ? " issue--glow-running" : "";
+}
+
 /** The andon of an item's board state. */
 function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
   return BOARD_SIGNALS[boardState(issue)];
@@ -1972,7 +2021,7 @@ function Attention({ model }: { model: DashboardViewModel }) {
     <section class="panel" aria-labelledby="attention-heading">
       <header class="section-heading"><div><h2 id="attention-heading">Label problems</h2><p>These enrolled issues have a missing, unknown, or conflicting stage label.</p></div><span class="count" aria-label={`${column.totalIssues} issues`}>{column.totalIssues}</span></header>
       {column.issues.length > 0
-        ? <ol class="attention-grid">{column.issues.map((issue) => <li key={issue.id}><IssueCard issue={issue} canManage={canManageDashboard(model)} /></li>)}</ol>
+        ? <ol class="attention-grid">{column.issues.map((issue) => <li key={issue.id}><IssueCard issue={issue} /></li>)}</ol>
         : <p class="empty">No label inconsistencies</p>}
       <Pagination column={column} view="attention" />
     </section>

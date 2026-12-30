@@ -994,7 +994,7 @@ describe("renderDashboard", () => {
     }
   });
 
-  test("shows retry controls on stopped retryable cards and their details only", () => {
+  test("shows retry controls in a stopped retryable item's details, never on its card", () => {
     const stopped = { ...backlogIssue, id: "stopped", state: "blocked", retryable: true, retryTargetStage: "implementation" };
     const html = renderDashboard({
       ...dashboard,
@@ -1002,10 +1002,9 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [stopped] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/>Retry</g)).toHaveLength(2);
-    expect(html).toContain('data-retry-card');
+    expect(html.match(/>Retry</g)).toHaveLength(1);
+    expect(html).not.toContain('data-retry-card');
     expect(html).toContain('data-retry-form');
-    expect(html).toContain('class="issue-retry action-button action-button--secondary" data-retry-card');
     expect(html).toContain('class="action-button action-button--secondary" data-retry-submit="true">Retry</button>');
     expect(html).toContain("Retry will return this item to implementation.");
     expect(html).toContain('maxlength="4000"');
@@ -1020,15 +1019,15 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [stoppedParent] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/Resume waiting for children/g)).toHaveLength(2);
-    expect(html).toContain('data-resume-rollup-card');
+    expect(html.match(/Resume waiting for children/g)).toHaveLength(1);
+    expect(html).not.toContain('data-resume-rollup-card');
     expect(html).toContain('data-resume-rollup-form');
     expect(html).toContain('Children can keep running while this parent waits.');
     expect(html).not.toContain('data-retry-card');
     expect(html).not.toContain('data-retry-form');
   });
 
-  test("offers Pause on a running card and the item page, and a paused card carries its badge and class", () => {
+  test("offers Pause in a running item's details but not on its card, and a paused card carries its badge and class", () => {
     const running = { ...backlogIssue, id: "running-1", pausable: true };
     const paused = { ...backlogIssue, id: "paused-1", paused: true, resumable: true, labels: [] };
     const html = renderDashboard({
@@ -1036,8 +1035,8 @@ describe("renderDashboard", () => {
       selectedIssue: running,
       stages: [{ ...dashboard.stages[0]!, issues: [running] }],
     });
-    expect(html.match(/>Pause</g)).toHaveLength(2);
-    expect(html).toContain('data-pause-card');
+    expect(html.match(/>Pause</g)).toHaveLength(1);
+    expect(html).not.toContain('data-pause-card');
     expect(html).toContain('data-pause-form');
     expect(html).toContain('/api/issues/running-1/pause');
     expect(html).not.toContain('issue--paused repo-color');
@@ -1046,8 +1045,8 @@ describe("renderDashboard", () => {
       selectedIssue: paused,
       stages: [{ ...dashboard.stages[0]!, issues: [paused] }],
     });
-    expect(pausedHtml).not.toContain('data-pause-card');
-    expect(pausedHtml).toContain('data-resume-card');
+    expect(pausedHtml).not.toContain('data-resume-card');
+    expect(pausedHtml).toContain('data-resume-form');
     expect(pausedHtml).toContain('issue--paused repo-color');
     expect(pausedHtml).toContain('issue-paused-badge">Paused<');
     const userHtml = renderDashboard({
@@ -1094,8 +1093,7 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [{ ...paused, resumable: false, labels: ["conveyor"] }] }],
     });
 
-    expect(superuserHtml.match(/>Resume</g)).toHaveLength(2);
-    expect(superuserHtml).toContain('data-resume-card');
+    expect(superuserHtml.match(/>Resume</g)).toHaveLength(1);
     expect(superuserHtml).toContain('data-resume-form');
     expect(userHtml).not.toContain('data-resume-card');
     expect(userHtml).not.toContain('data-resume-form');
@@ -1117,10 +1115,8 @@ describe("renderDashboard", () => {
       },
     };
     const html = renderDashboard({ ...dashboard, selectedIssue: working, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [backlogIssue] });
-    expect(html).toContain('aria-label="Todo progress for #77: 2 of 4 todos finished, 50% of the work"');
-    expect(html).toContain('<meter min="0" max="100" value="50"');
-    expect(html).toContain('<span class="todo-progress-count">2/4</span>');
-    expect(html).toContain('<span class="todo-progress-percent">50%</span>');
+    expect(html).toContain('style="--progress:50%"');
+    expect(html).toContain('<span class="issue-progress" role="img" aria-label="Progress: 2 of 4 todos finished · 50% · Now: Tenant &lt;b>settings&lt;/b> endpoint"');
     expect(html).toContain('class="todo todo--skipped"');
     expect(html).toContain("Skipped · ");
     expect(html).toContain("1 of 4 done, 1 skipped");
@@ -1129,7 +1125,7 @@ describe("renderDashboard", () => {
     expect(html).toContain('class="todo todo--done"');
     expect(html).toContain('class="todo todo--in_progress"');
     expect(html).toContain('<span class="todo-note">admin auth first</span>');
-    expect(html.match(/class="todo-progress"/g)).toHaveLength(1);
+    expect(html.match(/class="issue-progress"/g)).toHaveLength(1);
     expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
   });
 
@@ -1139,16 +1135,18 @@ describe("renderDashboard", () => {
     });
     const cardHtml = (issue: IssueCardViewModel) => {
       const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
-      const start = html.indexOf('<div class="todo-progress');
-      return start < 0 ? "" : html.slice(start, html.indexOf("</div>", start));
+      // The card's opening tag (its fill and tooltip) and its progress bar.
+      const start = html.indexOf('<span class="issue-progress"');
+      if (start < 0) return "";
+      const article = html.lastIndexOf("<article", start);
+      return html.slice(article, html.indexOf(">", article) + 1) + html.slice(start, html.indexOf("</span>", start));
     };
     const card = (over: Partial<IssueCardViewModel>): IssueCardViewModel => ({ ...backlogIssue, id: "c", number: 90, working: true, stage: "implementation", ...over });
 
-    test("AC-11.1: the meter fill is the weighted ratio, not finished over total", () => {
+    test("AC-11.1: the card's fill is the weighted ratio, not finished over total", () => {
       const fill = (percent: number) => {
         const block = cardHtml(card({ todos: todosOf({ percent }) }));
-        const match = /<meter min="(\d+)" max="(\d+)" value="(\d+)"/.exec(block)!;
-        return Number(match[3]) / Number(match[2]);
+        return Number(/--progress:(\d+)%/.exec(block)![1]) / 100;
       };
       expect(fill(30)).toBe(0.3);
       expect(fill(70)).toBe(0.7);
@@ -1156,26 +1154,23 @@ describe("renderDashboard", () => {
 
     test("AC-12.1: the unweighted count stays next to the weighted percentage", () => {
       const block = cardHtml(card({ todos: todosOf({ finished: 1, total: 3, percent: 71 }) }));
-      expect(block).toContain('<span class="todo-progress-count">1/3</span>');
-      expect(block).toContain("71%");
-      expect(block).toContain("1 of 3 todos finished");
+      expect(block).toContain("1 of 3 todos finished · 71%");
     });
 
-    test("AC-13.1: the current todo is shown, escaped, in the same block as the percentage", () => {
+    test("AC-13.1: the current todo is in the progress label, escaped, beside the percentage", () => {
       const block = cardHtml(card({ todos: todosOf({ current: "Tenant <b>settings</b> endpoint", percent: 42 }) }));
-      expect(block).toContain('<span class="todo-progress-current" title="Tenant &lt;b>settings&lt;/b> endpoint">Tenant &lt;b>settings&lt;/b> endpoint</span>');
-      expect(block).toContain("42%");
+      expect(block).toContain('aria-label="Progress: 1 of 2 todos finished · 42% · Now: Tenant &lt;b>settings&lt;/b> endpoint"');
       expect(block).not.toContain("<b>settings</b>");
     });
 
     test("AC-14.2: a working card with every todo done shows 100%", () => {
       const block = cardHtml(card({ todos: todosOf({ finished: 2, percent: 100, current: null, items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }] }) }));
-      expect(block).toContain("100%");
-      expect(block).toContain('max="100" value="100"');
-      expect(block).not.toContain("todo-progress-current");
+      expect(block).toContain("--progress:100%");
+      expect(block).toContain("2 of 2 todos finished · 100%");
+      expect(block).not.toContain("Now:");
     });
 
-    test("AC-14.3: a closed-out list on a card that is not working shows no meter", () => {
+    test("AC-14.3: a closed-out list on a card that is not working shows no progress", () => {
       for (const stage of ["review", "merge", "done"]) {
         const closed = todosOf({ finished: 1, skipped: 1, total: 1, percent: 100, current: null, items: [{ id: "t1", text: "Closed", status: "skipped", note: "n" }] });
         expect(cardHtml(card({ stage, working: false, todos: closed }))).toBe("");
@@ -1190,15 +1185,36 @@ describe("renderDashboard", () => {
 
     test("AC-21.1: evidence progress is labelled as criteria with linked tests, not as todos", () => {
       const block = cardHtml(card({ todos: null, evidence: { linked: 2, total: 5, percent: 40 } }));
-      expect(block).toContain("criteria with linked tests");
-      expect(block).toContain('<span class="todo-progress-count">2/5</span>');
-      expect(block).toContain("40%");
-      expect(block).toContain('aria-label="Progress for #90: 2 of 5 criteria with linked tests, 40%"');
+      expect(block).toContain("--progress:40%");
+      expect(block).toContain('aria-label="Progress: 2 of 5 criteria with linked tests · 40%"');
       expect(block).not.toContain("todos finished");
-      expect(block).not.toContain("todo-progress-current");
+      expect(block).not.toContain("Now:");
     });
 
-    test("AC-25.1: no evidence means no meter at all", () => {
+    test("a blocked card carries a Blocked badge, and a working or waiting card does not", () => {
+      const render = (issue: IssueCardViewModel) => renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [] });
+      expect(render(card({ working: false, needsAttention: true, state: "blocked", tone: "danger" }))).toContain('<span class="issue-blocked-badge">Blocked</span>');
+      expect(render(card({}))).not.toContain('class="issue-blocked-badge"');
+      expect(render(card({ working: false, waiting: { kind: "waiting", reason: "Waiting for a free agent slot", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } }))).not.toContain('class="issue-blocked-badge"');
+    });
+
+    test("the card's hover card holds its state, why it waits, its progress and its facts, as text", () => {
+      const working = card({ todos: todosOf({ current: "Tenant <b>settings</b> endpoint", percent: 42 }), machine: "worker-1", duration: "14m", cost: "$1.20" });
+      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [] });
+      const tip = html.slice(html.indexOf('<div class="card-tip'), html.indexOf("Click for details and actions"));
+      expect(tip).toContain('data-card-tip="true" hidden');
+      expect(tip).toContain("<strong>42%</strong><span>1 of 2 todos finished</span>");
+      expect(tip).toContain("<span>Now</span>Tenant &lt;b>settings&lt;/b> endpoint");
+      expect(tip).not.toContain("<b>settings</b>");
+      expect(tip).toContain("<dt>Runs on</dt><dd>worker-1</dd>");
+      expect(tip).toContain("<dt>Time</dt><dd>14m</dd>");
+      expect(tip).toContain("<dt>Usage</dt><dd>$1.20</dd>");
+      const waiting = card({ working: false, waiting: { kind: "waiting", reason: "Blocked by #12", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } });
+      const waitingHtml = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [waiting] }], backlog: [] });
+      expect(waitingHtml).toContain('<p class="card-tip-why">Blocked by #12</p>');
+    });
+
+    test("AC-25.1: no evidence means no progress at all", () => {
       expect(cardHtml(card({ todos: null, evidence: null }))).toBe("");
       expect(cardHtml(card({ todos: null }))).toBe("");
     });

@@ -1865,7 +1865,7 @@ describe("Implementation progress", () => {
   const todoCard = { working: true, todos };
   const evidenceCard = { working: true, todos: null, evidence: { linked: 12345, total: 23456, percent: 52 } };
   const pageOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  const progressRight = (page: Page) => page.evaluate(() => Math.max(...[...document.querySelectorAll(".todo-progress")].map((element) => element.getBoundingClientRect().right)));
+  const progressRight = (page: Page) => page.evaluate(() => Math.max(...[...document.querySelectorAll(".issue-progress")].map((element) => element.getBoundingClientRect().right)));
 
   test("AC-44.1: at 360 px a todo card and an evidence card add no horizontal scroll", async () => {
     browser = await chromium.launch();
@@ -1875,7 +1875,7 @@ describe("Implementation progress", () => {
         const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
         await signIn(page, app.url);
         await page.goto(app.url);
-        await page.locator(".todo-progress").first().waitFor();
+        await page.locator(".issue-progress").first().waitFor({ state: "attached" });
         expect(Math.max(0, await pageOverflow(page))).toBe(0);
         expect(await progressRight(page)).toBeLessThanOrEqual(360);
         await page.close();
@@ -1913,20 +1913,23 @@ describe("Implementation progress", () => {
     browser = await chromium.launch();
     const inks: string[] = [];
     for (const colorScheme of ["light", "dark"] as const) {
-      for (const [overrides, selectors] of [[todoCard, [".todo-progress-count", ".todo-progress-percent"]], [evidenceCard, [".todo-progress-count", ".todo-progress-percent", ".todo-progress-label"]]] as const) {
+      // The progress text is in the card's hover card.
+      for (const overrides of [todoCard, evidenceCard]) {
+        const selectors = [".card-tip-progress strong", ".card-tip-progress p span"];
         const app = startApp({ issue: overrides });
         try {
           const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme });
           await signIn(page, app.url);
           await page.goto(app.url);
-          await page.locator(".todo-progress").first().waitFor();
+          await page.locator("article.issue--progress").first().hover();
+          await page.locator("#card-tip-float").waitFor();
           const colors = await page.evaluate((names) => {
             const probe = document.createElement("span");
             probe.style.color = "var(--ink)";
             document.body.append(probe);
             const ink = getComputedStyle(probe).color;
             probe.remove();
-            return { ink, text: names.map((name) => [name, getComputedStyle(document.querySelector(`.todo-progress ${name}`)!).color]) };
+            return { ink, text: names.map((name) => [name, getComputedStyle(document.querySelector(`#card-tip-float ${name}`)!).color]) };
           }, [...selectors]);
           for (const [name, color] of colors.text) expect({ colorScheme, name, color }).toEqual({ colorScheme, name, color: colors.ink });
           inks.push(`${colorScheme}:${colors.ink}`);

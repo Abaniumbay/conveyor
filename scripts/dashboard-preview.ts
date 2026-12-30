@@ -246,6 +246,15 @@ function dashboard(): DashboardViewModel {
 
 function serve(): void {
   const feed = new DashboardFeed({ build: () => normalizeDashboard(dashboard()), settleMs: 5, maxWaitMs: 20 });
+  // Work moves on: every few seconds each working item finishes a todo, and a finished list starts again, so the board is seen live.
+  setInterval(() => {
+    for (const item of items) {
+      if (!item.working || !item.todos) continue;
+      const next = item.todos.finished >= item.todos.total ? 0 : item.todos.finished + 1;
+      item.todos = todos(next, item.todos.total, next < item.todos.total ? `Step ${next + 1}` : "Final check");
+    }
+    feed.invalidate();
+  }, 4_000);
   const auth = createWebAuth({ passwordHash: hashPassword(PASSWORD, { salt: "0123456789abcdef" }), sessionSecret: "preview-session-secret-that-is-long-enough", secureCookies: false });
   const ok = () => ({});
   const { commands } = fakeCommandBus({

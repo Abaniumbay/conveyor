@@ -7,7 +7,7 @@ import { serverStatusHasPressure, serverStatusMetrics } from "../server-status";
 import { updateQuotaWindow, quotaCountdown } from "../../usage/quota-time";
 import type { DetailTab } from "../render";
 import { dashboardPath, isItemPath, itemTabOf } from "./derive";
-import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
+import { formatBytes, formatClock, formatDateTime, formatElapsed, formatSince } from "./format";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
@@ -44,9 +44,14 @@ function localizeTimes(root: ParentNode): void {
     time.textContent = formatDateTime(time.getAttribute("datetime"));
   }
   for (const time of root.querySelectorAll("time[data-local-clock][datetime]")) time.textContent = formatClock(time.getAttribute("datetime"));
+  updateRelativeTimes(root);
+}
+
+/** Times since a change, to the second; they tick every second. */
+function updateRelativeTimes(root: ParentNode): void {
   for (const time of root.querySelectorAll("time[data-relative-time][datetime]")) {
     const changedAt = new Date(time.getAttribute("datetime") ?? "").getTime();
-    if (!Number.isNaN(changedAt)) time.textContent = formatElapsed((Date.now() - changedAt) / 1000);
+    if (!Number.isNaN(changedAt)) time.textContent = formatSince((Date.now() - changedAt) / 1000);
   }
 }
 
@@ -240,6 +245,63 @@ function applyBoardFilters(root: ParentNode): void {
 }
 
 /** Escape with no dialog open ends a trace, or else lets go of the station chosen on the line (but not while typing or choosing). */
+// The card hover card. A card keeps its own hidden; one floating copy in the page body shows it, so
+// the board's scrolling cannot clip it, and every redraw fills it again from the card, so it stays
+// open while the item changes under the pointer.
+let tipCardId: string | null = null;
+
+function hideCardTip(): void {
+  tipCardId = null;
+  document.getElementById("card-tip-float")?.remove();
+}
+
+function placeCardTip(tip: HTMLElement, card: Element): void {
+  const box = card.getBoundingClientRect();
+  const gap = 10;
+  const width = tip.offsetWidth;
+  const left = box.right + gap + width <= window.innerWidth - 8 ? box.right + gap : box.left - gap - width >= 8 ? box.left - gap - width : Math.max(8, window.innerWidth - width - 8);
+  const top = Math.min(Math.max(8, box.top), Math.max(8, window.innerHeight - tip.offsetHeight - 8));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function refreshCardTip(root: ParentNode): void {
+  if (tipCardId === null) return;
+  const card = root.querySelector(`article[data-issue-id="${CSS.escape(tipCardId)}"]`);
+  const source = card?.querySelector("[data-card-tip]");
+  if (!card || !(source instanceof HTMLElement)) return hideCardTip();
+  let tip = document.getElementById("card-tip-float");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "card-tip-float";
+    tip.className = "card-tip-float";
+    tip.setAttribute("aria-hidden", "true");
+    document.body.append(tip);
+  }
+  const copy = source.cloneNode(true);
+  if (copy instanceof HTMLElement) copy.hidden = false;
+  tip.replaceChildren(copy);
+  placeCardTip(tip, card);
+}
+
+function bindCardTips(root: HTMLElement): void {
+  root.addEventListener("pointerover", (event) => {
+    if (event.pointerType !== "mouse") return;
+    const card = element(event.target, "article.issue[data-filter-card]", HTMLElement);
+    const id = card?.getAttribute("data-issue-id") ?? null;
+    if (id === null || id === tipCardId) return;
+    tipCardId = id;
+    refreshCardTip(root);
+  });
+  root.addEventListener("pointerout", (event) => {
+    const card = element(event.target, "article.issue[data-filter-card]", HTMLElement);
+    if (card && !(event.relatedTarget instanceof Node && card.contains(event.relatedTarget))) hideCardTip();
+  });
+  root.addEventListener("click", hideCardTip);
+  // A scroll moves the card under the pointer; the hover card follows it.
+  window.addEventListener("scroll", () => refreshCardTip(root), { capture: true, passive: true });
+}
+
 function letGoOnEscape(root: ParentNode, target: EventTarget | null, redraw: () => void): void {
   if (view.trace !== null) {
     view.trace = null;
@@ -503,6 +565,7 @@ export function afterRender(root: ParentNode, agentId: string | null = null): vo
   applyTrace(root);
   syncStickyHeight(root);
   syncDialog(root, agentId);
+  refreshCardTip(root);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -867,20 +930,6 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
   return false;
 }
 
-async function cardAction(button: HTMLButtonElement, url: string, done: string, failed: string, csrfToken: string): Promise<void> {
-  if (button.disabled) return;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  try {
-    await post(url, new URLSearchParams({ note: "", csrf: csrfToken }));
-    button.textContent = done;
-  } catch {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    button.textContent = failed;
-  }
-}
-
 // Backlog ordering: drag a row or use its arrows. The row moves at once, the position is saved in
 // the background, and a failed save puts it back. Redraws wait while rows are moving.
 function showBacklogError(list: Element, message: string): void {
@@ -984,26 +1033,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
         applyRowFolds(root);
         if (view.trace !== null) applyTrace(root);
       }
-      return;
-    }
-    const retry = element(target, "[data-retry-card]", HTMLButtonElement);
-    if (retry) {
-      void cardAction(retry, retry.getAttribute("data-retry-url") ?? "", "Retry accepted", "Retry failed · try again", csrf());
-      return;
-    }
-    const pauseItem = element(target, "[data-pause-card]", HTMLButtonElement);
-    if (pauseItem) {
-      void cardAction(pauseItem, pauseItem.getAttribute("data-pause-url") ?? "", "Item paused", "Pause failed · try again", csrf());
-      return;
-    }
-    const resumeItem = element(target, "[data-resume-card]", HTMLButtonElement);
-    if (resumeItem) {
-      void cardAction(resumeItem, resumeItem.getAttribute("data-resume-url") ?? "", "Item resumed", "Resume failed · try again", csrf());
-      return;
-    }
-    const resume = element(target, "[data-resume-rollup-card]", HTMLButtonElement);
-    if (resume) {
-      void cardAction(resume, resume.getAttribute("data-resume-rollup-url") ?? "", "Waiting resumed", "Resume failed · try again", csrf());
       return;
     }
     const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
@@ -1141,6 +1170,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   root.addEventListener("pointerleave", (event) => {
     if (event.target instanceof Element && event.target.matches(".line-station")) event.target.removeAttribute("data-tip-dismissed");
   }, true);
+  bindCardTips(root);
 
   root.addEventListener("toggle", (event) => {
     const opened = event.target;
@@ -1319,6 +1349,8 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     localizeTimes(root);
     updateQuotaCountdowns(root);
   }, 60_000);
+  // The whole document, so the floating hover card's time ticks too.
+  setInterval(() => updateRelativeTimes(document), 1_000);
   // Rows animate only after the first state is drawn, so loading the page does not replay a fold.
   requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("board-motion")));
 }

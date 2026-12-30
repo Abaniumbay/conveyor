@@ -4082,8 +4082,8 @@ describe("implementation progress on the card", () => {
     const card = w.card("item");
     expect(card.todos).toMatchObject({ percent: 33, finished: 1, total: 3 });
     const html = renderDashboard(w.module.views.dashboard("csrf"));
-    const block = html.slice(html.indexOf('class="todo-progress"'));
-    expect(block.slice(0, block.indexOf("</div>"))).toContain("33%");
+    const block = html.slice(html.indexOf('class="issue-progress"'));
+    expect(block.slice(0, block.indexOf("</span>"))).toContain("33%");
     w.store.close();
   });
 

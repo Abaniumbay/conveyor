@@ -327,41 +327,37 @@ describe("dashboard live refresh position", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(page, server.port);
 
-      const resume = page.locator("[data-resume-card]");
+      // Actions live in the item's details, never on the card, so a tap on the board cannot press one by accident.
+      expect(await page.locator('article[data-issue-id="paused-refinement"] button.action-button').count()).toBe(0);
+      await page.locator('article[data-issue-id="paused-refinement"] .card-open').click();
+      const resume = page.locator('dialog[data-issue-id="paused-refinement"] [data-resume-submit]');
       await resume.waitFor();
       expect(await resume.isVisible()).toBe(true);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
       await resume.click();
-      await page.waitForFunction(() => document.querySelector("[data-resume-card]")?.textContent === "Item resumed");
+      await page.waitForFunction(() => document.querySelector("[data-resume-status]")?.textContent === "Item resumed. It will begin or queue shortly.");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     } finally {
       server.stop(true);
     }
   }, 30_000);
 
-  test("pauses a running item from its card and its inspector through the CSRF-checked endpoint", async () => {
+  test("pauses a running item from its inspector through the CSRF-checked endpoint", async () => {
     const running = { ...issue("running-1", 61, "A running item"), pausable: true };
     const server = startDashboard({ dashboard: () => dashboard("pausable", [running]), revision: () => "pausable" });
     try {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 900, height: 700 }, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      const card = page.locator("[data-pause-card]");
-      await card.waitFor();
-      const request = page.waitForRequest((candidate) => candidate.url().endsWith("/api/issues/running-1/pause"));
-      const response = page.waitForResponse((candidate) => candidate.url().endsWith("/api/issues/running-1/pause"));
-      await card.click();
-      expect((await request).method()).toBe("POST");
-      expect((await response).status()).toBe(202);
-      await page.waitForFunction(() => document.querySelector("[data-pause-card]")?.textContent === "Item paused");
-
       await page.locator('article[data-issue-id="running-1"] .card-open').click();
       const form = page.locator('dialog[data-issue-id="running-1"] [data-pause-form]');
       await form.waitFor();
-      const second = page.waitForResponse((candidate) => candidate.url().endsWith("/api/issues/running-1/pause"));
+      const request = page.waitForRequest((candidate) => candidate.url().endsWith("/api/issues/running-1/pause"));
+      const response = page.waitForResponse((candidate) => candidate.url().endsWith("/api/issues/running-1/pause"));
       await form.locator("[data-pause-submit]").click();
-      expect((await second).status()).toBe(202);
+      expect((await request).method()).toBe("POST");
+      expect((await response).status()).toBe(202);
       await page.waitForFunction(() => document.querySelector("[data-pause-status]")?.textContent === "Item paused.");
     } finally {
       server.stop(true);
@@ -2262,6 +2258,39 @@ describe("dashboard live refresh position", () => {
       await page.reload();
       await page.locator("main.dashboard").waitFor();
       expect((await sectionState(page, "needs-you")).expanded).toBe("true");
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("a card's hover card opens beside it, stays open through a live update with the new progress, and closes when the pointer leaves", async () => {
+    let revision = "tip";
+    let finished = 1;
+    const working = (): IssueCardViewModel => ({
+      ...issue("card-1", 3, "Card"),
+      working: true,
+      todos: { finished, total: 4, percent: finished * 25, skipped: 0, current: "Next step", items: [] },
+    });
+    const server = startDashboard({ dashboard: () => dashboard(revision, [working()]), revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      const card = page.locator('article.issue[data-issue-id="card-1"]');
+      await card.hover();
+      const tip = page.locator("#card-tip-float");
+      await tip.waitFor();
+      expect(await tip.textContent()).toContain("1 of 4 todos finished");
+      const box = (await tip.boundingBox())!;
+      expect(box.x >= 0 && box.x + box.width <= 1280 && box.y >= 0 && box.y + box.height <= 900).toBe(true);
+
+      finished = 2;
+      revision = "tip-2";
+      await page.waitForFunction(() => document.querySelector("#card-tip-float")?.textContent?.includes("2 of 4 todos finished"));
+      expect(await tip.isVisible()).toBe(true);
+
+      await page.mouse.move(2, 2);
+      await tip.waitFor({ state: "detached" });
     } finally {
       server.stop(true);
     }
