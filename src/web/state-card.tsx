@@ -273,7 +273,7 @@ function QuestionCard({ id, question, canManage, csrfToken }: { id: string; ques
 }
 
 /** The approval's headline names what it lets the item do. */
-function approvalHeadline(issue: IssueCardViewModel, approval: NonNullable<IssueCardViewModel["approval"]>): string {
+export function approvalHeadline(issue: Pick<IssueCardViewModel, "stage" | "stageBadge">, approval: NonNullable<IssueCardViewModel["approval"]>): string {
   if (approval.kind === "protected-paths") return "Approve protected files";
   const stage = approval.stageId === issue.stage && issue.stageBadge ? issue.stageBadge.name : humanize(approval.stageId);
   return approval.kind === "entry" ? `Approve to start ${stage}` : `Approve to leave ${stage}`;

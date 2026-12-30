@@ -8,7 +8,7 @@ import type { ConveyorConfig } from "../../src/config/load";
 import { fallbackSentence, type RecordedExplanation } from "../../src/core/stop-explanation";
 import { ConveyorStore } from "../../src/db/store";
 import { dashboardViews } from "../support/dashboard";
-import { renderDashboard } from "../support/render-dashboard";
+import { renderDashboard, renderLiveBoard } from "../support/render-dashboard";
 import { UNDO_STOP_EXPLANATIONS } from "../support/schema-rollback";
 
 const directories: string[] = [];
@@ -136,32 +136,26 @@ describe("a stop's explanation on the dashboard", () => {
     store.close();
   });
 
-  test("AC-2.1 and AC-9.1: Needs you shows the sentence, not the reason; View full result still opens the whole reason", async () => {
+  test("AC-2.1 and AC-9.1: Needs you shows no reason and the page shows the sentence; Full result still opens the whole reason", async () => {
     const { store, add, transition, views, page, needsYou } = await world();
     const stopId = transition("item", "stopped", REASON);
     store.stopExplanations().record("item", stopId, V);
     add("plain", "Plain stop", "blocked");
     transition("plain", "stopped", "Other reason first line\nsecond");
     const model = views.dashboard("csrf");
-    const cards = model.needsYou;
-    const first = cards.find((card) => card.id === "item")!;
-    const second = cards.find((card) => card.id === "plain")!;
+    const first = model.needsYou.find((card) => card.id === "item")!;
     expect(first.stopExplanation?.whatHappened).toBe(V.whatHappened);
     expect(first.reason).toBe(REASON);
-    const fullList = needsYou(renderDashboard(model));
-    // The card text is the sentence; the technical reason is only in the dialog its "View full result" button opens.
-    const list = fullList.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
-    expect(list).toContain(V.whatHappened);
-    expect(list).not.toContain("Required check failed");
-    expect(list).toContain(fallbackSentence("blocked"));
-    expect(list).not.toContain("Other reason first line");
-    for (const [id, last] of [["item", "second line of the log"], ["plain", "second"]] as const) {
-      const target = `needs-you-result-${id}`;
-      expect(fullList).toContain(`data-full-result-open="${target}"`);
-      const dialog = fullList.slice(fullList.indexOf(`<dialog class="full-result" id="${target}"`));
-      expect(dialog.slice(0, dialog.indexOf("</dialog>"))).toContain(last);
-    }
-    expect(fullList.slice(fullList.indexOf('id="needs-you-result-item"'))).toContain(LONG_FIRST_LINE);
+    // The cards show neither the technical reason nor the full result: both are on the item's page.
+    const cards = needsYou(renderLiveBoard(model));
+    for (const id of ["item", "plain"]) expect(cards).toContain(`data-needs-you-entry="${id}"`);
+    expect(cards).not.toContain("Required check failed");
+    expect(cards).not.toContain("Other reason first line");
+    expect(cards).not.toContain("data-full-result-open");
+    const withoutDialogs = (html: string) => html.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
+    expect(withoutDialogs(page("item"))).toContain(V.whatHappened);
+    expect(withoutDialogs(page("item"))).not.toContain("Required check failed");
+    expect(withoutDialogs(page("plain"))).toContain(fallbackSentence("blocked"));
     for (const id of ["item", "plain"]) {
       const html = page(id);
       expect(html).toContain("data-full-result-open");

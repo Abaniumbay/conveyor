@@ -8,7 +8,8 @@ export function stationDialogId(stationId: string): string {
   return `stage-info-${stationId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
 
-function itemHref(issue: Pick<IssueCardViewModel, "repository" | "number">): string {
+/** The address of an item's page. */
+export function itemHref(issue: Pick<IssueCardViewModel, "repository" | "number">): string {
   return `/issues/${encodeURIComponent(issue.repository)}/${issue.number}`;
 }
 

@@ -309,7 +309,7 @@ const REQUIRED_TITLES: Record<string, RegExp[]> = {
     /^AC-1\.1: \$\{engine\}: a removal that never answers counts as done/, /^AC-1\.2: a removal that never answers, with an inspection that reaches its deadline/,
     /^AC-1\.2: a removal that never answers, with an inspection that says the container exists/, /^AC-1\.2: a removal that never answers, with an inspection the engine refuses/,
   ],
-  "web/refresh-position.test.ts": [/^while an answer is held at the server its button shows that it is sending/, /^when the held answer completes the board refreshes in place/],
+  "web/refresh-position.test.ts": [/^while an answer is held at the server its button shows that it is sending/, /^when the held answer completes the item.s page refreshes in place/],
 };
 const SPLIT_FILES = Object.keys(REQUIRED_TITLES);
 const OLD_TITLES = [

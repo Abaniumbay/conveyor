@@ -1,5 +1,6 @@
 // Builds the board's view model from the live model, in the browser.
 
+import type { ExplanationOption } from "../../core/stop-explanation";
 import type { DashboardItem, DashboardModel } from "../model";
 import type { ActiveRunViewModel, DashboardAccountViewModel, DashboardViewModel, ItemState, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
@@ -197,6 +198,64 @@ export function selectionSentence(
   if (reason.kind === "repository-paused") return { text: "Repository paused" };
   if (issue.waiting?.kind === "waiting") return issue.waiting.nextCheckAt ? { text: issue.waiting.reason, nextCheckAt: issue.waiting.nextCheckAt } : { text: issue.waiting.reason };
   return { text: "Queued" };
+}
+
+/** What a Needs you card asks of the owner, by the first rule of section 4.4 that applies. */
+export type NeedsYouKind = "question" | "approval" | "follow-up" | "retry-planned" | "stopped-parent" | "stopped" | "source-late";
+
+type NeedsYouIssue = Pick<IssueCardViewModel, "id" | "approval" | "manualGates" | "stopExplanation" | "resumableRollup" | "retryable" | "awaitingSource">;
+
+export function needsYouKind(issue: NeedsYouIssue, hasQuestion: boolean): NeedsYouKind {
+  if (hasQuestion) return "question";
+  if (issue.approval) return "approval";
+  if (issue.manualGates?.some((gate) => gate.kind === "follow-up" && gate.waiting)) return "follow-up";
+  if (issue.stopExplanation?.retryAt) return "retry-planned";
+  if (issue.resumableRollup) return "stopped-parent";
+  if (!issue.stopExplanation && !issue.retryable && issue.awaitingSource) return "source-late";
+  return "stopped";
+}
+
+// Inside a station: approvals, stopped items, follow-ups, questions, then the rest in board order.
+const NEEDS_YOU_RANK: Record<NeedsYouKind, number> = { approval: 0, "retry-planned": 1, "stopped-parent": 1, stopped: 1, "follow-up": 2, question: 3, "source-late": 4 };
+
+/** Each station's items that need the owner, in the order its card pages through them; stations without any are left out. */
+export function needsYouStations<T extends NeedsYouIssue & Pick<IssueCardViewModel, "boardState">, Q extends Pick<QuestionViewModel, "issueId">>(
+  stations: readonly { id: string; issues: readonly T[] }[],
+  questions: readonly Q[],
+): { station: string; entries: { kind: NeedsYouKind; issue: T; question: Q | null }[] }[] {
+  return stations.flatMap(({ id, issues }) => {
+    const entries = issues.filter((issue) => issue.boardState === "needs-you").map((issue) => {
+      const question = questions.find((candidate) => candidate.issueId === issue.id) ?? null;
+      return { kind: needsYouKind(issue, question !== null), issue, question };
+    }).sort((left, right) => NEEDS_YOU_RANK[left.kind] - NEEDS_YOU_RANK[right.kind]);
+    return entries.length > 0 ? [{ station: id, entries }] : [];
+  });
+}
+
+/** The short label of a stop option for a button, from its kind: recorded labels can be long. */
+export function optionShortLabel(option: Pick<ExplanationOption, "kind" | "label" | "delayMinutes" | "stage">, stageName: (id: string) => string): string {
+  if (option.kind === "retry-now") return "Retry";
+  if (option.kind === "retry-later") return option.delayMinutes === null ? "Retry later" : `Retry in ${option.delayMinutes} min`;
+  if (option.kind === "return") return option.stage ? `To ${stageName(option.stage)}` : "Return";
+  return "Pause";
+}
+
+/**
+ * Where the Needs you cards stand above the track, in pixels: each centred above its station's centre and moved
+ * sideways only as far as it takes to keep a gap of 0.8% to its neighbours and to stay inside the track. A card is
+ * at most 18% of the track wide, narrower when the cards would not fit side by side.
+ */
+export function needsYouPlacement(centres: readonly number[], width: number): { lefts: number[]; cardWidth: number } {
+  const gap = width * 0.008;
+  const count = centres.length;
+  const cardWidth = count === 0 ? 0 : Math.min(width * 0.18, (width - (count - 1) * gap) / count);
+  const lefts = centres.map((centre) => Math.min(Math.max(centre - cardWidth / 2, 0), width - cardWidth));
+  for (let index = 1; index < count; index += 1) lefts[index] = Math.max(lefts[index]!, lefts[index - 1]! + cardWidth + gap);
+  for (let index = count - 1; index >= 0; index -= 1) {
+    const limit = index === count - 1 ? width - cardWidth : lefts[index + 1]! - cardWidth - gap;
+    lefts[index] = Math.min(lefts[index]!, limit);
+  }
+  return { lefts, cardWidth };
 }
 
 /** The board's filters as the address gives them, and the state counts they leave. */

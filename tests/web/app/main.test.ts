@@ -236,12 +236,12 @@ async function signIn(page: Page, url: string) {
   await page.locator('input[name="password"]').fill(password);
   await Promise.all([page.waitForURL((url) => url.pathname === "/"), page.locator('button[type="submit"]').click()]);
   // The board holds Before, under the track or, while it needs the reader, in Needs you.
-  await page.locator('[data-item-title="Before"], .parent-chip, .needs-you-item').first().waitFor({ state: "attached" });
+  await page.locator('[data-item-title="Before"], .parent-chip, .needs-you-entry').first().waitFor({ state: "attached" });
 }
 
-/** Where the board shows the item titled Before: its card under the track, its parent chip, or its row in Needs you. */
+/** Where the board shows the item titled Before: its card under the track, its parent chip, or its Needs you card. */
 function beforeOnBoard(page: Page) {
-  return page.locator('article.issue[data-item-title="Before"] .card-open, .parent-chip:has(.parent-chip-title:text-is("Before")), .needs-you-item:has(h3:text("Before")) .needs-you-action').first();
+  return page.locator('article.issue[data-item-title="Before"] .card-open, .parent-chip:has(.parent-chip-title:text-is("Before")), .needs-you-entry:has(.needs-you-title:text-is("Before")) a[href^="/issues/"]').first();
 }
 
 /** Opens Before from the board: a card's first click chooses it and the second opens it; a chip or a row opens at once. */

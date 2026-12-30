@@ -934,10 +934,8 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
       await expectDocumentToFitPhoneViewport(page, name, width);
       await expectNonScrollerContentToFitPhoneViewport(page, name, width);
       if (name === "board") {
-        for (const section of ["needs-you", "filters"]) {
-          const toggle = page.locator(`[data-fold-toggle="${section}"]`);
-          if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-        }
+        const toggle = page.locator('[data-fold-toggle="filters"]');
+        if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
         await page.locator("[data-repository-menu] > summary").click();
         await expectReachableElement(page.locator(".setup-menu > summary"), "Setup navigation");
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);

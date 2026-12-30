@@ -147,13 +147,19 @@ const ACCOUNTS = {
 } as const;
 
 /** The board page as `who` sees it now, with the item page open when `selected`. */
+/** The board as the browser draws it from the live model; with `selected`, the item's page as the server draws it. */
 function page(service: ConveyorService, who: keyof typeof ACCOUNTS = "admin", selected = false) {
   const model: DashboardViewModel = { ...dashboardViews(service).dashboard("csrf", { ...SELECTION, issueId: selected ? "issue" : null }), account: ACCOUNTS[who] };
-  return { model, html: renderDashboard(model) };
+  if (selected) return { model, html: renderDashboard(model) };
+  const live = boardViewModel({ model: normalizeDashboard(model), account: ACCOUNTS[who], csrfToken: model.csrfToken, selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")) });
+  return { model, html: renderDashboard({ ...live, account: ACCOUNTS[who] }) };
 }
-const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
-const rowsOf = (html: string) => needsYouOf(html).split("<li ").slice(1).map((row) => `<li ${row}`);
-const approvalRows = (html: string) => rowsOf(html).filter((row) => row.includes("needs-you-item--approval"));
+const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you'), html.indexOf("</section>", html.indexOf('<section class="needs-you')));
+/** The entries of the Needs you cards above the track. */
+const rowsOf = (html: string) => needsYouOf(html).split("<article ").slice(1).map((row) => `<article ${row.slice(0, row.indexOf("</article>"))}`);
+const approvalRows = (html: string) => rowsOf(html).filter((row) => row.includes("needs-you-entry--approval"));
+/** The approval banner of the item's page. */
+const bannerIn = (service: ConveyorService, who: keyof typeof ACCOUNTS = "admin") => bannerOf(page(service, who, true).html);
 const bannerOf = (html: string) => {
   const start = html.indexOf("data-approval-banner");
   return start < 0 ? "" : html.slice(start, html.indexOf("</section>", start));
@@ -161,7 +167,7 @@ const bannerOf = (html: string) => {
 const textOf = (html: string) => html.replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").replaceAll("&#39;", "'");
 /** The hidden fields of the form in `html`. */
 const fieldsOf = (html: string) => {
-  const form = html.slice(html.indexOf('<form method="post" action="/manual-gates/approve"'));
+  const form = html.slice(html.lastIndexOf("<form", html.indexOf('action="/manual-gates/approve"')));
   const fields: Record<string, string> = {};
   for (const match of form.slice(0, form.indexOf("</form>")).matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)) fields[match[1]!] = match[2]!;
   return fields;
@@ -176,27 +182,28 @@ async function protectedWorld(paths = ["quality/rules.yml"], options: Options = 
 }
 
 describe("a waiting protected-paths gate", () => {
-  test("is one Approval needed row with the reason, only the matched files and the change link, never the stopped row", async () => {
+  test("is one approval card, never a stop, and the item's page gives the reason, only the matched files and the change link", async () => {
     const w = await protectedWorld(["src/a.ts", ".github/workflows/ci.yml", "quality/rules.yml", "bunfig.toml", "README.md"]);
     const { html } = page(w.service);
     const rows = rowsOf(html);
     expect(rows).toHaveLength(1);
     expect(needsYouOf(html)).toContain('data-count="1"');
-    expect(rows[0]).toContain("needs-you-item--approval");
-    expect(rows[0]).not.toContain("andon--stop");
-    const text = textOf(rows[0]!);
-    expect(text).toContain("Approval needed");
+    expect(rows[0]).toContain("needs-you-entry--approval");
+    expect(rows[0]).toContain(">Approve protected files</h3>");
+    const banner = bannerIn(w.service);
+    const text = textOf(banner);
+    expect(text).toContain("Approve protected files");
     expect(text).toMatch(/modifies protected files/);
     for (const path of [".github/workflows/ci.yml", "quality/rules.yml", "bunfig.toml"]) expect(text).toContain(path);
     expect(text).not.toContain("src/a.ts");
     expect(text).not.toContain("README.md");
-    expect(rows[0]).toContain(`<a href="${PR_URL}"`);
+    expect(banner).toContain(`<a href="${PR_URL}"`);
     await w.service.close();
   });
 
   test("shows its matched paths as text, never as HTML", async () => {
     const w = await protectedWorld(["quality/<script>alert(1)</script>.yml"]);
-    const row = approvalRows(page(w.service).html)[0]!;
+    const row = bannerIn(w.service);
     expect(row).toContain("quality/&lt;script>alert(1)&lt;/script>.yml");
     expect(row).not.toContain("<script>alert(1)</script>");
     await w.service.close();
@@ -207,7 +214,7 @@ describe("a waiting protected-paths gate", () => {
     w.host.head = H2;
     w.host.paths = ["bunfig.toml"];
     await w.execute();
-    const text = textOf(approvalRows(page(w.service).html)[0]!);
+    const text = textOf(bannerIn(w.service));
     expect(text).toContain("bunfig.toml");
     expect(text).not.toContain("quality/rules.yml");
     await w.service.close();
@@ -217,26 +224,21 @@ describe("a waiting protected-paths gate", () => {
     const w = await setup();
     w.host.paths = ["quality/rules.yml"];
     expect(rowsOf(page(w.service).html)).toEqual([]);
-    expect(page(w.service).html).toContain("No items need your attention right now.");
+    expect(page(w.service).html).toContain("Nothing needs you");
     await w.execute();
     expect(approvalRows(page(w.service).html)).toHaveLength(1);
     w.service.approveManualGate("issue", w.stageId, "protectedPaths", ACCOUNTS.admin, H1);
     await w.service.eventsSettled();
     await w.execute();
     expect(w.cursor()).toBeNull();
-    expect(page(w.service).html).toContain("No items need your attention right now.");
+    expect(page(w.service).html).toContain("Nothing needs you");
     expect(page(w.service).html).toContain('data-count="0"');
     await w.service.close();
   });
 
   test("the board keeps the item in Needs you, not under the track, and its station's panel lists it as needing you", async () => {
     const w = await protectedWorld();
-    const { model } = page(w.service);
-    const live = boardViewModel({
-      model: normalizeDashboard(model), account: ACCOUNTS.admin, csrfToken: model.csrfToken,
-      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
-    });
-    const drawn = renderDashboard({ ...live, account: ACCOUNTS.admin });
+    const { model, html: drawn } = page(w.service);
     expect(approvalRows(drawn)).toHaveLength(1);
     expect(drawn).not.toMatch(/<article[^>]*data-issue-id="issue"/);
     const panel = drawn.slice(drawn.indexOf('<section class="station-group" aria-label="Needs you"'));
@@ -245,17 +247,19 @@ describe("a waiting protected-paths gate", () => {
     await w.service.close();
   });
 
-  test("a user who is not a superuser sees the reason and files and no Approve button", async () => {
+  test("a user who is not a superuser sees the card and the reason and files, and no Approve button", async () => {
     const w = await protectedWorld();
     const row = approvalRows(page(w.service, "reader").html)[0]!;
-    expect(textOf(row)).toMatch(/modifies protected files/);
-    expect(textOf(row)).toContain("quality/rules.yml");
-    expect(textOf(row)).toMatch(/a superuser must approve/i);
+    expect(textOf(row)).toContain("A superuser must decide");
     expect(row).not.toContain("/manual-gates/approve");
+    const banner = textOf(bannerIn(w.service, "reader"));
+    expect(banner).toMatch(/modifies protected files/);
+    expect(banner).toContain("quality/rules.yml");
+    expect(banner).toMatch(/a superuser must approve/i);
     await w.service.close();
   });
 
-  test("Approve on the row records the receipt for the head shown and the item leaves the gate", async () => {
+  test("Approve on the card records the receipt for the head shown and the item leaves the gate", async () => {
     const w = await protectedWorld();
     const fields = fieldsOf(approvalRows(page(w.service).html)[0]!);
     expect(fields).toMatchObject({ issueId: "issue", stageId: "review", gateId: "protectedPaths", headSha: H1 });
@@ -270,13 +274,10 @@ describe("a waiting protected-paths gate", () => {
     await w.service.close();
   });
 
-  test("the banner shows the same reason, files and link as the row, and its Approve records the approval", async () => {
+  test("the banner shows the reason, files and link, and its Approve records the approval", async () => {
     const w = await protectedWorld(["quality/rules.yml", "bunfig.toml", ".github/workflows/ci.yml"]);
-    const { html } = page(w.service, "admin", true);
-    const banner = bannerOf(html);
-    const row = approvalRows(html)[0]!;
-    const reason = (part: string) => /data-approval-reason[^>]*>([^<]*)</.exec(part)![1];
-    expect(reason(banner)).toBe(reason(row));
+    const banner = bannerIn(w.service);
+    expect(/data-approval-reason[^>]*>([^<]*)</.exec(banner)?.[1]).toMatch(/modifies protected files/);
     for (const path of ["quality/rules.yml", "bunfig.toml", ".github/workflows/ci.yml"]) expect(banner).toContain(path);
     expect(banner).toContain(`<a href="${PR_URL}"`);
     expect(banner).toContain("action-button--primary");
@@ -300,7 +301,7 @@ describe("a waiting protected-paths gate", () => {
     await w.service.close();
   });
 
-  test("a stale row is refused with a plain message and records nothing for either head", async () => {
+  test("a stale card is refused with a plain message and records nothing for either head", async () => {
     const w = await protectedWorld();
     const stale = fieldsOf(approvalRows(page(w.service).html)[0]!);
     w.host.head = H2;
@@ -320,14 +321,14 @@ describe("a waiting protected-paths gate", () => {
     await w.service.close();
   });
 
-  test("an item that stopped in needs-input with the gate still parked is one stopped row", async () => {
+  test("an item that stopped in needs-input with the gate still parked is one stopped card", async () => {
     const w = await protectedWorld();
     w.store.setIssueProjection("issue", { stage: "review", state: "needs-input", warning: null });
     const { html, model } = page(w.service);
     const section = needsYouOf(html);
     expect(rowsOf(html)).toHaveLength(1);
-    expect(section).toContain("andon--stop");
-    expect(section).not.toContain("Approval needed");
+    expect(section).toContain("needs-you-entry--stopped");
+    expect(section).not.toContain("needs-you-entry--approval");
     expect(section).toContain('data-count="1"');
     expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
     await w.service.close();
@@ -335,17 +336,12 @@ describe("a waiting protected-paths gate", () => {
 });
 
 describe("the live model", () => {
-  test("keeps every approval field, so the browser draws the same row as the server", async () => {
+  test("keeps every approval field, so the browser has what the server knows", async () => {
     const w = await protectedWorld(["quality/rules.yml", "bunfig.toml"]);
-    const { model, html } = page(w.service);
-    const live = boardViewModel({
-      model: normalizeDashboard(model), account: ACCOUNTS.admin, csrfToken: model.csrfToken,
-      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
-    });
-    const drawn = renderDashboard({ ...live, account: ACCOUNTS.admin });
-    const row = approvalRows(html)[0]!;
-    expect(row).toContain("bunfig.toml");
-    expect(approvalRows(drawn)).toEqual([row]);
+    const { model } = page(w.service);
+    const approval = model.needsYou[0]!.approval;
+    expect(approval?.paths).toEqual(["quality/rules.yml", "bunfig.toml"]);
+    expect(normalizeDashboard(model).items[model.needsYou[0]!.id]?.approval).toEqual(approval);
     await w.service.close();
   });
 });
@@ -358,8 +354,8 @@ describe("a waiting configured manual gate", () => {
     const { html } = page(w.service);
     const rows = approvalRows(html);
     expect(rows).toHaveLength(1);
-    const text = textOf(rows[0]!);
-    expect(text).toContain("Approval needed");
+    expect(rows[0]).toContain(">Approve to leave Security review</h3>");
+    const text = textOf(bannerIn(w.service));
     expect(text).toContain("requires a person's approval before the item leaves Security review");
     expect(text).not.toContain("review · ciGate");
     expect(text).not.toContain("Configured manual requirement");
@@ -379,7 +375,8 @@ describe("a waiting configured manual gate", () => {
     const { html, model } = page(w.service);
     const column = model.stages.find((stage) => stage.id === "stage:code-review" || stage.id === "code-review")!;
     expect(column.name).toBe("Code Review");
-    expect(textOf(approvalRows(html)[0]!)).toContain("before the item leaves Code Review");
+    expect(approvalRows(html)[0]).toContain(">Approve to leave Code Review</h3>");
+    expect(textOf(bannerIn(w.service))).toContain("before the item leaves Code Review");
     await w.service.close();
   });
 });
@@ -391,12 +388,14 @@ describe("a waiting entry approval", () => {
     expect(w.cursor()).toMatchObject({ list: "actions", taskInstanceId: ENTRY_APPROVAL_TASK_ID, state: "pending", wakeAt: null });
     const rows = approvalRows(page(w.service).html);
     expect(rows).toHaveLength(1);
-    const text = textOf(rows[0]!);
+    expect(rows[0]).toContain(">Approve to start Build</h3>");
+    const banner = bannerIn(w.service);
+    const text = textOf(banner);
     expect(text).toContain("requires a person's approval before work starts in Build");
     expect(text).not.toContain("Entry approval");
     expect(text).not.toContain("Configured entry approval");
-    expect(rows[0]).not.toContain('href="https://');
-    expect(rows[0]).not.toContain('href=""');
+    expect(banner).not.toContain('href="https://');
+    expect(banner).not.toContain('href=""');
     const fields = fieldsOf(rows[0]!);
     expect(fields.gateId).toBe(ENTRY_APPROVAL_TASK_ID);
     expect((await w.post(fields)).status).toBe(200);
@@ -419,15 +418,12 @@ describe("a waiting board approval", () => {
       const cursor = w.store.executions().getCursor("issue");
       return cursor?.taskInstanceId === "board-approval" && cursor.state === "pending" && cursor.wakeAt === null;
     });
-    const view = (who: keyof typeof ACCOUNTS = "admin") => {
-      const model: DashboardViewModel = { ...dashboardViews(w.service).dashboard("csrf", SELECTION), account: ACCOUNTS[who] };
-      return { model, html: renderDashboard(model) };
-    };
+    const view = () => page(w.service);
     const { html, model } = view();
     const rows = approvalRows(html);
     expect(rows).toHaveLength(1);
     const column = model.stages.find((stage) => stage.id === "stage:review" || stage.id === "review")!;
-    const text = textOf(rows[0]!);
+    const text = textOf(bannerIn(w.service));
     expect(text).toContain(`approval label requires a person's approval before it leaves ${column.name}`);
     const fields = fieldsOf(rows[0]!);
     expect(fields.gateId).toBeUndefined();

@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { ConveyorService } from "../../../src/app/service";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
-import { renderDashboard } from "../../support/render-dashboard";
+import { renderDashboard, renderLiveBoard } from "../../support/render-dashboard";
 import { configSchema } from "../../../src/config/schema";
 import { createWebHandler } from "../../../src/web/server";
 import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
@@ -94,6 +94,7 @@ function dashboardResumeConfig(root: string): ConveyorConfig {
     plans: [],
   } satisfies ConveyorConfig;
 }
+
 
 describe("ConveyorService dashboard", () => {
   test("exposes an ordinary drain and a typed upgrade target, then clears them when admission resumes", async () => {
@@ -2407,9 +2408,9 @@ describe("ConveyorService dashboard", () => {
     expect(dashboard.needsYou.filter((issue) => issue.id === "closed-needs-input")).toHaveLength(1);
     expect(filtered.needsYou).toEqual(dashboard.needsYou);
     expect(filtered.questions).toEqual(dashboard.questions);
-    const html = renderDashboard(dashboard);
-    expect(html).toContain('Needs you <span data-needs-you-count="true">(6)</span>');
-    expect(html).toContain('<a class="needs-you-action action-button action-button--secondary" href="/issues/repo/1">Open</a>');
+    const html = renderLiveBoard(dashboard);
+    expect(html).toContain('<h2 class="sr-only" id="needs-you-heading">Needs you (6)</h2>');
+    expect(html).toContain('<a class="needs-you-second" href="/issues/repo/1">More</a>');
     store.close();
   });
 
@@ -3767,9 +3768,11 @@ describe("items that wait too long for their source in Needs you", () => {
     const service = new ConveyorService(config, store, {} as never);
     const { views, feed } = dashboardOf(service);
     const needsYou = () => views.dashboard("csrf").needsYou.map((issue) => issue.id);
+    /** The Needs you cards of the board the browser draws. */
     const section = () => {
-      const html = renderDashboard(views.dashboard("csrf"));
-      const start = html.indexOf('<section class="needs-you"');
+      const model = views.dashboard("csrf");
+      const html = renderLiveBoard(model);
+      const start = html.indexOf('<section class="needs-you');
       expect(start).toBeGreaterThan(-1);
       return html.slice(start, html.indexOf("</section>", start));
     };
@@ -3782,10 +3785,11 @@ describe("items that wait too long for their source in Needs you", () => {
     expect(w.needsYou()).toEqual(["waiting"]);
     const section = w.section();
     expect(section).toContain('data-count="1"');
-    expect(section).toContain("(1)");
-    expect(section).toContain("#1 Title of waiting");
-    expect(section).toMatch(new RegExp(`<p>Waiting for the source to show stage implementation since <time datetime="${since}"[^>]*>[^<]*</time></p>`, "i"));
-    expect(section).not.toContain("No items need your attention");
+    expect(section).toContain("Needs you (1)");
+    expect(section).toContain('title="#1 Title of waiting"');
+    expect(section).toMatch(/>Implementation is not visible at the source yet<\/h3>/i);
+    expect(section).toContain(`Since <time datetime="${since}"`);
+    expect(section).not.toContain("Nothing needs you");
     // The board's card and the item opened on its own agree that it needs a person.
     const card = w.views.dashboard("csrf").stages.flatMap((stage) => stage.issues).find((issue) => issue.id === "waiting");
     expect(card).toMatchObject({ state: "active", needsAttention: true, awaitingSource: { stage: "implementation", since } });
@@ -3801,13 +3805,14 @@ describe("items that wait too long for their source in Needs you", () => {
     expect(w.needsYou().sort()).toEqual(["both", "stopped"]);
     const section = w.section();
     expect(section).toContain('data-count="2"');
-    expect(section).toContain("(2)");
-    expect(section.match(/Title of both/g)).toHaveLength(1);
-    expect(section.match(/Title of stopped/g)).toHaveLength(1);
+    expect(section).toContain("Needs you (2)");
+    expect(section.match(/data-needs-you-entry="both"/g)).toHaveLength(1);
+    expect(section.match(/data-needs-you-entry="stopped"/g)).toHaveLength(1);
     expect(section).not.toContain("Title of ready");
-    expect(section.match(/no blocking reason was recorded/g)).toHaveLength(2);
-    expect(section.match(/Waiting for the source to show stage/g)).toHaveLength(1);
-    expect(section).toContain(since);
+    // A stop comes first: the item that also waits for its source is a stopped card, and its page shows the wait.
+    expect(section.match(/needs-you-entry--stopped/g)).toHaveLength(2);
+    expect(section).not.toContain("needs-you-entry--source-late");
+    expect(w.views.issueDetails("csrf", "both")).toMatchObject({ awaitingSource: { stage: "implementation", since } });
     w.store.close();
   });
 
@@ -3826,8 +3831,8 @@ describe("items that wait too long for their source in Needs you", () => {
     w.add("short", 14);
     expect(w.needsYou()).toEqual([]);
     const section = w.section();
-    expect(section).toContain("(0)");
-    expect(section).toContain("No items need your attention right now.");
+    expect(section).toContain('data-count="0"');
+    expect(section).toContain("Nothing needs you");
     expect(section).not.toContain("Title of");
     w.store.close();
   });
@@ -4004,21 +4009,17 @@ describe("a stopped item that also has a waiting approval gate", () => {
   }
   const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
 
-  test.each(STOPPED)("%s is one stopped row with the stop marker, no Approval needed row, and a card that shows its state", async (state) => {
+  test.each(STOPPED)("%s is one stopped Needs you card, no approval card, and a card that shows its state", async (state) => {
     const { model, store } = await stoppedWorld(state);
-    const html = renderDashboard(model);
-    const section = needsYouOf(html);
-    expect(section).toContain('data-count="1"');
-    expect(section.match(/<li /g)).toHaveLength(1);
-    expect(section).toContain("andon--stop");
-    expect(section).not.toContain("needs-you-item--approval");
-    expect(section).not.toContain("Approval needed");
     expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
-    // On the board the browser draws, the item is not under the track: its station's panel lists it as needing you.
-    const live = renderDashboard(boardViewModel({
-      model: normalizeDashboard(model), account: { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" }, csrfToken: model.csrfToken,
-      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
-    }));
+    // On the board the browser draws, the item is one stopped Needs you card and not under the track: its station's
+    // panel lists it as needing you.
+    const live = renderLiveBoard(model);
+    const section = needsYouOf(live);
+    expect(section).toContain('data-count="1"');
+    expect(section.match(/<article /g)).toHaveLength(1);
+    expect(section).toContain("needs-you-entry--stopped");
+    expect(section).not.toContain("needs-you-entry--approval");
     expect(live).not.toMatch(/<article[^>]*data-issue-id="item"/);
     const panel = live.slice(live.indexOf('<section class="station-group" aria-label="Needs you"'));
     expect(panel.slice(0, panel.indexOf("</section>"))).toContain('href="/issues/repo/1"');
