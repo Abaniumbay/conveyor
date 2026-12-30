@@ -340,7 +340,7 @@ function dashboardPage(
   const rawQuery = url.searchParams.getAll("q");
   const q = rawQuery.length === 1 ? rawQuery[0]!.slice(0, 500) : "";
   const rawState = url.searchParams.getAll("state");
-  const state = rawState.length === 1 && ["needs-you", "running", "waiting"].includes(rawState[0]!) ? rawState[0]! : null;
+  const state = rawState.length === 1 && ["working", "waiting", "attention"].includes(rawState[0]!) ? rawState[0]! : null;
   const rawGraphStage = url.searchParams.getAll("stage");
   const graphStage = rawGraphStage.length === 1 && rawGraphStage[0]!.length > 0 && rawGraphStage[0]!.length <= 200
     ? rawGraphStage[0]!

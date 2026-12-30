@@ -33,6 +33,11 @@ import { collectSystemStatus } from "./system-status";
 
 const DASHBOARD_PAGE_SIZE = 20;
 /** The live model holds every current item and the most recent finished ones; older ones are paged. */
+/** The board's filters as the address chose them: repositories, search, state and the one station shown alone. */
+function boardFiltersOf(pagination: DashboardPageSelection, repositories: ReadonlySet<string>): NonNullable<DashboardViewModel["boardFilters"]> {
+  return { repositories: [...repositories], q: pagination.q ?? "", state: pagination.state ?? null, stage: pagination.graphStage ?? null };
+}
+
 export const DASHBOARD_SNAPSHOT_SELECTION: DashboardPageSelection = {
   view: "board", repositoryId: null, column: null, page: 1, doneLimit: 50, runId: null, issueId: null,
   repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null,
@@ -771,11 +776,7 @@ export class DashboardViews {
       revision: this.#dashboardRevision(repositorySummaries),
       view: pagination.view,
       repositoryId: pagination.repositoryId ?? null,
-      boardFilters: {
-        repositories: [...filterRepositories],
-        q: pagination.q ?? "",
-        state: pagination.state ?? null,
-      },
+      boardFilters: boardFiltersOf(pagination, filterRepositories),
       graphFilters: {
         repositories: [...graphFilterRepositories],
         stage: pagination.graphStage ?? null,

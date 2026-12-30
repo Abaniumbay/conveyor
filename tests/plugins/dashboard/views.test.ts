@@ -4016,11 +4016,11 @@ describe("a stopped item that also has a waiting approval gate", () => {
     expect(section).not.toContain("needs-you-item--approval");
     expect(section).not.toContain("Approval needed");
     expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
-    // As a board card the same item shows its stopped state, never the badge.
+    // As a board card the same item shows its state, never the badge: a question waits for a person, every other stop needs attention.
     const cardHtml = renderDashboard({ ...model, needsYou: [], stages: [{ ...model.stages[0]!, issues: [model.needsYou[0]!] }] });
     const start = cardHtml.indexOf('data-issue-id="item"');
     const card = cardHtml.slice(cardHtml.lastIndexOf("<article", start), cardHtml.indexOf("</article>", start));
-    expect(card).toContain("andon--stop");
+    expect(card).toContain(state === "needs-input" ? "andon--wait" : "andon--stop");
     expect(card).not.toContain("Approval needed");
     expect(card).toMatch(/data-state-word="(Blocked|Stopped|Error|Needs input|Needs intervention|Rejected)"/);
     store.close();

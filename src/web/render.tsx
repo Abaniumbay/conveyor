@@ -711,8 +711,25 @@ function boardSearchText(issue: IssueCardViewModel, actors: readonly StageActorV
     ...(issue.searchActors ?? actors).map((actor) => actor.name)].join(" ").toLocaleLowerCase();
 }
 
-function boardFilterState(issue: IssueCardViewModel): "needs-you" | "running" | "waiting" {
-  return issue.needsAttention ? "needs-you" : issue.working ? "running" : "waiting";
+/** The board's three states: an agent works on it, it waits for something healthy, or it needs attention. */
+export type BoardState = "working" | "waiting" | "attention";
+
+/** A question, an approval or follow-ups wait for a person: a healthy wait, not a stop. */
+function waitsForPerson(issue: IssueCardViewModel): boolean {
+  return issue.state === "needs-input" || Boolean(issue.approval) || Boolean(issue.manualGates?.some((gate) => gate.kind === "follow-up" && gate.waiting));
+}
+
+/** Needs attention only when it stopped and nothing Conveyor does will move it on; everything else that is not worked on waits. */
+export function boardState(issue: IssueCardViewModel): BoardState {
+  if (issue.needsAttention && !waitsForPerson(issue)) return "attention";
+  if (issue.working) return "working";
+  return "waiting";
+}
+
+const BOARD_SIGNALS = { working: "run", waiting: "wait", attention: "stop" } as const;
+
+function boardFilterState(issue: IssueCardViewModel): BoardState {
+  return boardState(issue);
 }
 
 function IssueCard({ issue, actors = [], canManage = false, stageLabel = null, thread = false }: { issue: IssueCardViewModel; actors?: StageColumnViewModel["actors"]; canManage?: boolean; stageLabel?: string | null; thread?: boolean }) {
@@ -819,6 +836,116 @@ function stationSlug(station: Station): string {
   return station.id.replace(/[^a-zA-Z0-9_-]/g, "-");
 }
 
+type StateCounts = Record<BoardState, number>;
+
+function stateCount(state: BoardState, count: number): string {
+  if (state !== "attention") return `${count} ${state}`;
+  return `${count} ${count === 1 ? "needs attention" : "need attention"}`;
+}
+
+const inboxIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 13h5l1.5 3h5L16 13h5" /><path d="M5.5 5h13L21 13v6H3v-6z" /></svg>;
+const flagIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4" /><path d="M5 4h11l-2 4 2 4H5" /></svg>;
+const STATION_ICONS: Record<Station["kind"], preact.JSX.Element | null> = { backlog: inboxIcon, stage: null, done: flagIcon };
+
+/** What the line's hover card says about one item: who works on it, what it waits for, or why it stopped. */
+function lineItemContext(issue: IssueCardViewModel, state: BoardState, actors: readonly StageActorViewModel[]): string | null {
+  if (state === "working") return actors[0]?.name ?? null;
+  if (state === "attention") return issue.stopHeadline ?? issue.reason;
+  if (issue.state === "needs-input") return "Question for you";
+  if (issue.approval) return "Approval for you";
+  return issue.waiting?.reason ?? (issue.paused ? "Paused" : null);
+}
+
+function stationCounts(station: Station): StateCounts {
+  const counts: StateCounts = { working: 0, waiting: 0, attention: 0 };
+  if (station.kind !== "done") for (const issue of station.issues) counts[boardState(issue)] += 1;
+  return counts;
+}
+
+/** A station's dot: red when items need attention, green while an agent works, plain when items only wait. */
+function stationTone(station: Station, counts: StateCounts): string {
+  if (counts.attention > 0) return "attention";
+  if (counts.working > 0) return "working";
+  return station.count > 0 ? "waiting" : "empty";
+}
+
+/** The hover card of a station: its counts by state, its team and its first items. */
+function LineTip({ station, counts, chosen, id }: { station: Station; counts: StateCounts; chosen: boolean; id: string }) {
+  const done = station.kind === "done";
+  const summary = done ? "Finished items" : (Object.keys(counts) as BoardState[]).filter((state) => counts[state] > 0).map((state) => stateCount(state, counts[state])).join(" · ");
+  const listed = station.issues.slice(0, 6);
+  return (
+    <div class="line-tip" role="tooltip" id={id}>
+      <p class="line-tip-head"><strong>{station.name}</strong> {station.count} {station.count === 1 ? "item" : "items"}</p>
+      {summary && <p class="line-tip-summary">{summary}</p>}
+      {station.actors.length > 0 && <p class="line-tip-team">{station.actors.map((actor) => actor.name).join(", ")}</p>}
+      {listed.length > 0 && <ul class="line-tip-items">{listed.map((issue) => {
+        const state = boardState(issue);
+        const context = done ? null : lineItemContext(issue, state, station.actors);
+        return (
+          <li key={issue.id}>
+            <span class={`andon andon--${done ? "run" : BOARD_SIGNALS[state]}`} />
+            <span class="line-tip-title"><b>#{issue.number}</b> {issue.title}</span>
+            {context && <small>{context}</small>}
+          </li>
+        );
+      })}</ul>}
+      {station.count > listed.length && <p class="line-tip-more">{station.count - listed.length} more</p>}
+      <p class="line-tip-hint">{chosen ? "Click to show every station" : `Click to show only ${station.name}`}</p>
+    </div>
+  );
+}
+
+/** One station on the line; `feedsWork` when the next station has an agent at work, so the gap into it moves. */
+function LineStation({ station, counts, chosen, feedsWork }: { station: Station; counts: StateCounts; chosen: boolean; feedsWork: boolean }) {
+  const tipId = `line-tip-${stationSlug(station)}`;
+  const classes = ["line-station", `line-station--${stationTone(station, counts)}`, `line-station--${station.kind}`];
+  // The station before a working one draws the gap into it, so that gap moves.
+  if (feedsWork) classes.push("line-station--belt-out");
+  if (counts.working > 0) classes.push("line-station--pulse");
+  return (
+    <li class={classes.join(" ")} data-line-station={station.id}>
+      <button type="button" class="line-station-button" data-line-stage={station.id} aria-pressed={chosen ? "true" : "false"} aria-describedby={tipId}>
+        <span class="line-station-name">{station.name}</span>
+        <span class="line-rail" aria-hidden="true"><span class="line-node">
+          {STATION_ICONS[station.kind]}
+          {counts.attention > 0 && <span class="line-alert">{counts.attention}</span>}
+        </span></span>
+        <strong class="line-station-count" data-board-line-count={station.id} data-board-total={station.count}>{station.count}</strong>
+      </button>
+      <LineTip station={station} counts={counts} chosen={chosen} id={tipId} />
+    </li>
+  );
+}
+
+/**
+ * The pipeline at a glance: Backlog, every stage and Done, each with how many items stand there. A station's
+ * dot says its state (red with a count when items need attention, beating while an agent works); hovering it
+ * lists its items, and choosing it shows that station alone on the board.
+ */
+function Line({ model }: { model: DashboardViewModel }) {
+  const stations = boardStations(model);
+  const chosen = model.boardFilters?.stage ?? null;
+  const tallies = stations.map(stationCounts);
+  return (
+    <nav class="line" aria-labelledby="line-heading">
+      <h2 id="line-heading">
+        <button type="button" class="line-toggle" data-line-toggle aria-expanded="true" aria-controls="line-stations">
+          The line
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
+        </button>
+      </h2>
+      <div class="line-body">
+      <ol id="line-stations">
+        {stations.map((station, index) => (
+          <LineStation key={station.id} station={station} counts={tallies[index]!} chosen={chosen === station.id} feedsWork={(tallies[index + 1]?.working ?? 0) > 0} />
+        ))}
+      </ol>
+      </div>
+    </nav>
+  );
+}
+
 /** Opens the stage's information dialog; usable from its heading and, on a phone, from its label in a row. */
 function StationInfoButton({ station }: { station: Station }) {
   return <button type="button" class="stage-info card-open" data-dialog-open={`stage-info-${stationSlug(station)}`} aria-haspopup="dialog" aria-label={`About ${station.name}`}>{infoIcon}</button>;
@@ -828,7 +955,7 @@ function StationInfoButton({ station }: { station: Station }) {
 function StationHeading({ station }: { station: Station }) {
   const headingId = `stage-${stationSlug(station)}`;
   return (
-    <section class={`stage${station.kind === "stage" ? "" : ` stage--${station.kind}`}`} id={stationId(station.id)} aria-labelledby={headingId} data-dialog-open={`stage-info-${stationSlug(station)}`}>
+    <section class={`stage${station.kind === "stage" ? "" : ` stage--${station.kind}`}`} id={stationId(station.id)} data-board-filter-station={station.id} aria-labelledby={headingId} data-dialog-open={`stage-info-${stationSlug(station)}`}>
       <header class="stage-heading">
         {station.icon && <span class="stage-emoji" aria-hidden="true">{station.icon}</span>}
         <h2 id={headingId}>{station.name}</h2>
@@ -954,68 +1081,70 @@ function BacklogCell({ issues, model, canManage, thread }: { issues: readonly Is
   );
 }
 
-/** Compact browser-first filters. The form remains a useful GET fallback when JavaScript is absent. */
-/** What a folded filters header says: how many filters are active and the search text. */
-function filtersSummary(filters: DashboardViewModel["boardFilters"]): string {
-  const q = filters?.q.trim() ?? "";
-  const active = (filters?.repositories.length ?? 0) + (filters?.state ? 1 : 0) + (q ? 1 : 0);
-  return `${active > 0 ? ` · ${active} active` : ""}${q ? ` · “${q}”` : ""}`;
-}
+const searchIcon = <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4.5 4.5" /></svg>;
+const chevronIcon = <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>;
 
+/** One row above the board: search, then the repositories, state and stage to show; each applies at once. */
 function BoardFilters({ model }: { model: DashboardViewModel }) {
-  const active = [
-    ...model.backlog,
-    ...model.stages.flatMap((stage) => stage.issues),
-  ];
-  const byRepository = new Map<string, { count: number; needsYou: number }>();
+  const stations = boardStations(model);
+  const active = stations.filter((station) => station.kind !== "done").flatMap((station) => station.issues);
+  const byRepository = new Map<string, { count: number; attention: number }>();
+  const byState: Record<BoardState, number> = { working: 0, waiting: 0, attention: 0 };
   for (const issue of active) {
-    const entry = byRepository.get(issue.repository) ?? { count: 0, needsYou: 0 };
+    const entry = byRepository.get(issue.repository) ?? { count: 0, attention: 0 };
     entry.count++;
-    if (issue.needsAttention) entry.needsYou++;
+    const state = boardState(issue);
+    if (state === "attention") entry.attention++;
+    byState[state]++;
     byRepository.set(issue.repository, entry);
   }
   const selected = new Set(model.boardFilters?.repositories ?? []);
   const q = model.boardFilters?.q ?? "";
   const state = model.boardFilters?.state ?? null;
+  const stage = model.boardFilters?.stage ?? null;
   const repositories = model.repositories.filter((repository) => byRepository.has(repository.id) || repository.health === "degraded");
   return (
-    <section class="board-filters" data-board-filters aria-labelledby="board-filters-heading">
-      <h2 id="board-filters-heading" class="board-filters-heading">
-        <button type="button" class="line-toggle" data-fold-toggle="filters" aria-expanded="true" aria-controls="board-filters-body">
-          <span>Search and filters<span data-filters-summary>{filtersSummary(model.boardFilters)}</span></span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2>
-      <div class="fold-body" id="board-filters-body"><div class="fold-inner">
+    <section class="board-filters" data-board-filters aria-label="Search and filters">
       <form method="get" action="/board" data-filter-form>
-        <label class="board-filter-search">Search board
-          <input type="search" name="q" value={q} placeholder="Search items" data-filter-search />
+        <label class="filter-search">{searchIcon}<span class="sr-only">Search the board</span>
+          <input type="search" name="q" value={q} placeholder="Search titles, numbers, labels, agents" data-filter-search />
         </label>
-        <button type="button" class="board-filter-more action-button action-button--secondary" data-filter-more aria-expanded="false">Filters <span data-filter-count>0</span></button>
-        <div class="board-filter-choices" data-filter-choices>
-          <fieldset><legend>Repositories</legend>
+        <details class="filter-menu" data-filter-menu>
+          <summary><span class="filter-label">Repository</span><b data-filter-repositories-label>{selected.size === 0 ? "All" : [...selected].join(", ")}</b>{chevronIcon}</summary>
+          <fieldset class="filter-menu-panel"><legend class="sr-only">Repositories</legend>
             {repositories.map((repository) => {
-              const counts = byRepository.get(repository.id) ?? { count: 0, needsYou: 0 };
-              const pressed = selected.has(repository.id);
-              return <span class="repository-filter" key={repository.id}>
-                <label>
-                  <input type="checkbox" name="repo" value={repository.id} data-filter-repository={repository.id} checked={pressed} />
-                  <i class={`repository-dot repo-color-${repository.color}`} aria-hidden="true" />{repository.id} {repository.pause && <span class="repository-pause-badge">Paused</span>}<b>{counts.count}</b>{counts.needsYou > 0 && <em>{counts.needsYou} needs you</em>}{repository.health === "degraded" && <strong aria-label="Degraded">!</strong>}
+              const counts = byRepository.get(repository.id) ?? { count: 0, attention: 0 };
+              return (
+                <label class="repository-filter" key={repository.id}>
+                  <input type="checkbox" name="repo" value={repository.id} data-filter-repository={repository.id} checked={selected.has(repository.id)} />
+                  <i class={`repository-dot repo-color-${repository.color}`} aria-hidden="true" />
+                  <span class="repository-filter-name">{repository.id}</span>
+                  {repository.pause && <span class="repository-pause-badge">Paused</span>}
+                  {counts.attention > 0 && <em title={`${counts.attention} need attention`}>{counts.attention}</em>}
+                  {repository.health === "degraded" && <strong aria-label="Degraded">!</strong>}
+                  <b>{counts.count}</b>
                 </label>
-              </span>;
+              );
             })}
-            <a href="/repositories" class="repository-filter-all">Show all</a>
+            <a href="/repositories" class="repository-filter-all">All repositories</a>
           </fieldset>
-          <fieldset><legend>State</legend>
-            {[['needs-you', 'Needs you'], ['running', 'Running'], ['waiting', 'Waiting / Queued']].map(([value, label]) =>
-              <label data-filter-state={value} key={value}><input type="radio" name="state" value={value} checked={state === value} />{label}</label>)}
-          </fieldset>
-        </div>
-        <button type="submit" class="board-filter-submit action-button action-button--secondary">Apply filters</button>
-        <button type="button" class="board-filter-clear action-button action-button--secondary" data-filter-clear hidden>Clear filters</button>
-        <p class="board-filter-summary" data-filter-summary aria-live="polite">Showing {active.length} of {active.length} active board items</p>
+        </details>
+        <label class="filter-select"><span class="filter-label">State</span>
+          <select name="state" data-filter-state-select>
+            <option value="" selected={state === null}>All</option>
+            {([["working", "Working"], ["waiting", "Waiting"], ["attention", "Needs attention"]] as const).map(([value, label]) =>
+              <option value={value} selected={state === value} key={value}>{label} ({byState[value]})</option>)}
+          </select>
+        </label>
+        <label class="filter-select"><span class="filter-label">Stage</span>
+          <select name="stage" data-filter-stage-select>
+            <option value="" selected={stage === null}>All</option>
+            {stations.map((station) => <option value={station.id} selected={stage === station.id} key={station.id}>{station.name} ({station.count})</option>)}
+          </select>
+        </label>
+        <button type="button" class="filter-clear action-button action-button--secondary" data-filter-clear hidden>Clear</button>
+        <p class="board-filter-summary" data-filter-summary aria-live="polite" />
       </form>
-      </div></div>
     </section>
   );
 }
@@ -1049,7 +1178,7 @@ function Board({ model }: { model: DashboardViewModel }) {
     </p>
     <section class="board board--rows" aria-label="Delivery board" data-done-total={model.done.totalIssues}>
       <div class="board-track" style={style}>
-        <div class="board-columns" aria-hidden="true">{stations.map((station) => <span class="board-column" key={station.id} />)}</div>
+        <div class="board-columns" aria-hidden="true">{stations.map((station) => <span class="board-column" data-board-filter-station={station.id} key={station.id} />)}</div>
         <div class="board-head">{stations.map((station) => <StationHeading station={station} key={station.id} />)}</div>
         {openParents.map((parent) => <FamilyRow parent={parent} stations={stations} canManage={canManage} key={parent.id} />)}
         <section class={`board-row other-row${openParents.length === 0 ? " other-row--alone" : ""}`} aria-label="Items without a parent">
@@ -1503,9 +1632,9 @@ function needsYouReason(issue: IssueCardViewModel): string | null {
   return issue.activity ?? `${issue.state.replaceAll("-", " ")} needs intervention`;
 }
 
-/** An item that only waits for a person's approval is waiting, not stopped. */
+/** The andon of an item's board state. */
 function issueSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
-  return issue.approval ? "wait" : stateSignal(issue);
+  return BOARD_SIGNALS[boardState(issue)];
 }
 
 function needsYouItems(model: DashboardViewModel) {
@@ -1844,61 +1973,6 @@ function Attention({ model }: { model: DashboardViewModel }) {
         : <p class="empty">No label inconsistencies</p>}
       <Pagination column={column} view="attention" />
     </section>
-  );
-}
-
-function stateSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
-  if (issue.needsAttention) return "stop";
-  if (issue.working) return "run";
-  if (issue.waiting) return "wait";
-  if (issue.tone === "success" || issue.tone === "muted") return "run";
-  if (issue.tone === "danger") return "stop";
-  return "wait";
-}
-
-function Line({ model }: { model: DashboardViewModel }) {
-  const stations = [
-    { id: "backlog", name: "Backlog", count: model.backlog.length, issues: model.backlog },
-    ...model.stages.map((stage) => ({ id: stage.id, name: stage.name, count: stage.totalIssues, issues: stage.issues })),
-    { id: "done", name: "Done", count: model.done.totalIssues, issues: model.done.issues },
-  ];
-  return (
-    <nav class="line" aria-labelledby="line-heading">
-      <h2 id="line-heading">
-        <button type="button" class="line-toggle" data-line-toggle aria-expanded="true" aria-controls="line-stations">
-          The line
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2>
-      <div class="line-body">
-      <ol id="line-stations">
-        {stations.map((station) => {
-          const signalCounts = station.issues.reduce<Record<"run" | "wait" | "stop", number>>((counts, issue) => {
-            counts[issueSignal(issue)] += 1;
-            return counts;
-          }, { run: 0, wait: 0, stop: 0 });
-          const signals = (["run", "wait", "stop"] as const).filter((signal) => signalCounts[signal] > 0);
-          const running = station.issues.some((issue) => issue.working);
-          return (
-            <li class={`line-station${running ? " line-station--running" : ""}`} key={station.id}>
-              <a href={`#${stationId(station.id)}`} data-station-link={station.id}>
-                <span class="line-station-name">{station.name}</span>
-                <span class="line-station-state">
-                  <strong data-board-line-count={station.id} data-board-total={station.count}>{station.count}</strong>
-                  <span class="andon-signals" aria-label={`${station.name} state signals`}>
-                    {signals.map((signal) => {
-                      const label = signal === "run" ? "running" : signal === "wait" ? "waiting" : "stopped";
-                      return <span class="andon-count" data-board-signal-count={signal} data-board-station={station.id} data-board-total={signalCounts[signal]} aria-label={`${signalCounts[signal]} ${label}`} key={signal}><i class={`andon andon--${signal}`} aria-hidden="true" /><small>{signalCounts[signal]}</small></span>;
-                    })}
-                  </span>
-                </span>
-              </a>
-            </li>
-          );
-        })}
-      </ol>
-      </div>
-    </nav>
   );
 }
 

@@ -257,7 +257,7 @@ export function boardViewModel(input: {
     revision: "",
     view: selection.view,
     repositoryId: selection.repositoryId,
-    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state },
+    boardFilters: { repositories: [...selection.repositoryIds], q: selection.q, state: selection.state, stage: selection.graphStage },
     graphFilters: {
       repositories: [...selection.repositoryIds],
       stage: selection.graphStage,

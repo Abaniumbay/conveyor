@@ -1393,11 +1393,12 @@ describe("renderDashboard", () => {
     expect(board).toContain('name="repo" value="active"');
     expect(filters).not.toContain('href="/repositories/');
     expect(filters).not.toContain("repository-filter-open");
-    expect(filters).toContain('class="board-filter-more action-button action-button--secondary"');
-    expect(filters).toContain('class="board-filter-submit action-button action-button--secondary">Apply filters</button>');
+    expect(filters).not.toContain("Apply filters");
+    expect(filters).toContain('<details class="filter-menu" data-filter-menu="true">');
     expect(board).toContain('name="q"');
-    expect(board).toContain('data-filter-state="needs-you"');
-    expect(board).toContain('href="/repositories" class="repository-filter-all">Show all</a>');
+    expect(filters).toMatch(/<option value="attention">Needs attention \(\d+\)<\/option>/);
+    expect(filters).toContain('<select name="stage" data-filter-stage-select="true">');
+    expect(board).toContain('href="/repositories" class="repository-filter-all">All repositories</a>');
     expect(board).toContain('name="repo" value="broken"');
     expect(board).not.toContain('name="repo" value="z-idle"');
     expect(board).not.toContain('name="repo" value="alpha-idle"');
@@ -1849,7 +1850,7 @@ describe("renderDashboard", () => {
     expect(html).toContain("next check");
     expect(html).toContain("gives up");
     expect(html).toContain('data-local-clock="true"');
-    expect(html).toContain('aria-label="1 waiting"');
+    expect(html).toMatch(/class="line-tip-summary">[^<]*1 waiting/);
     expect(html).toContain("Blocked by");
     expect(html).toContain("Required foundation");
     expect(html).toContain('<span class="relation-group relation-group--blocked">Waiting on</span><a class="dep-chip" href="/issues/foundation/39" title="Open foundation">#39</a>');
@@ -1912,9 +1913,9 @@ describe("renderDashboard", () => {
     expect(html).toContain("data-local-time");
     expect(html).toContain("page-loader");
     expect(html).toContain('<nav class="line" aria-labelledby="line-heading">');
-    expect(html).toContain('data-station-link="stage:build"');
-    expect(html).toContain('href="#station-stage-build"');
-    expect(html).toContain('class="line-station line-station--running"');
+    expect(html).toContain('data-line-stage="stage:build" aria-pressed="false"');
+    expect(html).toContain('<li class="line-station line-station--attention line-station--stage" data-line-station="stage:build">');
+    expect(html).toContain('<li class="line-station line-station--empty line-station--stage" data-line-station="stage:review">');
     expect(html).toContain("andon--run");
     expect(html).toContain('<time datetime="2026-09-29T11:30:00Z" data-relative-time="true" title="2026-09-29T11:30:00Z" aria-label="2026-09-29T11:30:00Z" tabindex="0">recently</time>');
     expect(html).toContain('class="stage" id="station-stage-review"');
@@ -3075,7 +3076,7 @@ describe("Approval needed", () => {
     }
   });
 
-  test("the board card shows an Approval needed badge, no stop marker, and still filters as Needs you", () => {
+  test("the board card shows an Approval needed badge, no stop marker, and filters as Waiting", () => {
     const card = (issue: IssueCardViewModel) => {
       const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], needsYou: [], questions: [] });
       const start = html.indexOf(`data-issue-id="${issue.id}"`);
@@ -3085,7 +3086,7 @@ describe("Approval needed", () => {
     const withApproval = card(approving("a", 1));
     expect(withApproval).toContain('class="approval-badge">Approval needed</span>');
     expect(withApproval).not.toContain("andon--stop");
-    expect(withApproval).toContain('data-board-state="needs-you"');
+    expect(withApproval).toContain('data-board-state="waiting"');
     expect(card(item("q", 2, { needsAttention: false, waiting: { kind: "queued", reason: "repo slots 1/1 busy" } as never }))).not.toContain("Approval needed");
     expect(card(item("g", 3, { needsAttention: false }))).not.toContain("Approval needed");
     const stopped = card(blocked);

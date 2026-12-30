@@ -601,7 +601,8 @@ export interface DashboardViewModel {
   revision: string;
   view: DashboardView;
   repositoryId: string | null;
-  boardFilters?: { repositories: readonly string[]; q: string; state: string | null };
+  /** `stage`: the station the board shows alone, chosen on the line or in the Stage filter. */
+  boardFilters?: { repositories: readonly string[]; q: string; state: string | null; stage?: string | null };
   graphFilters?: GraphFiltersViewModel;
   recent?: RecentActivityViewModel;
   /** Reconciled workflow items and their one-hop relationship context. */
