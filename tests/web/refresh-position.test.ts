@@ -1980,6 +1980,8 @@ describe("dashboard live refresh position", () => {
   }, 30_000);
   test("approving a manual gate shows that it is sending, then the open item refreshes in place", async () => {
     let finishApproval: (() => void) | undefined;
+    let approvalArrived: () => void = () => {};
+    const approvalRequested = new Promise<void>((resolve) => { approvalArrived = resolve; });
     let revision = "gate-1";
     let approved = false;
     let boardRequired = false;
@@ -1990,7 +1992,7 @@ describe("dashboard live refresh position", () => {
     };
     const server = startDashboard({
       dashboard: build, revision: () => revision,
-      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; }),
+      approveManualGate: () => new Promise<void>((resolve) => { finishApproval = () => { approved = true; revision = "gate-2"; resolve(); }; approvalArrived(); }),
       setBoardApprovalRequirement: (required) => { boardRequired = required; revision = `gate-switch-${String(required)}`; },
     });
     try {
@@ -2003,6 +2005,8 @@ describe("dashboard live refresh position", () => {
       await page.locator("dialog.issue-details[open] .manual-gate-approve").click();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open] .manual-gate-approve")?.textContent === "Approving…");
       expect(await page.locator("dialog.issue-details[open] .manual-gate-approve").isDisabled()).toBe(true);
+      // The button says Approving… before the request reaches the server; finish it only once it arrived.
+      await approvalRequested;
       finishApproval?.();
       await page.waitForFunction(() => document.querySelector("dialog.issue-details[open]")?.textContent?.includes("Approved by operator"));
       // Patched in place: the page was not reloaded and the dialog stayed open.
