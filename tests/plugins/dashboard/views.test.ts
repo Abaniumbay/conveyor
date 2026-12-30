@@ -5,7 +5,7 @@ import path from "node:path";
 
 import { ConveyorService } from "../../../src/app/service";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
-import { renderDashboard } from "../../support/render-dashboard";
+import { renderDashboard, renderLiveBoard } from "../../support/render-dashboard";
 import { configSchema } from "../../../src/config/schema";
 import { createWebHandler } from "../../../src/web/server";
 import { WORKER_PROTOCOL_VERSION } from "../../../src/worker/protocol";
@@ -25,7 +25,7 @@ import { dashboardOf, dashboardViews, webDependenciesOf } from "../../support/da
 import { pluginContext, PluginRegistry } from "../../../src/core/plugins";
 import { PLUGINS } from "../../../src/plugins";
 import { until as waitUntil, advance, advanceUntil, afterReactions } from "../../support/wait";
-import type { DashboardViewModel, SystemStatusViewModel } from "../../../src/web/types";
+import type { SystemStatusViewModel } from "../../../src/web/types";
 
 const temporaryDirectories: string[] = [];
 
@@ -95,14 +95,6 @@ function dashboardResumeConfig(root: string): ConveyorConfig {
   } satisfies ConveyorConfig;
 }
 
-
-/** The board the browser draws from the live model of `model`, for a superuser. */
-function liveBoard(model: DashboardViewModel): string {
-  return renderDashboard(boardViewModel({
-    model: normalizeDashboard(model), account: { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" }, csrfToken: model.csrfToken,
-    selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
-  }));
-}
 
 describe("ConveyorService dashboard", () => {
   test("exposes an ordinary drain and a typed upgrade target, then clears them when admission resumes", async () => {
@@ -2416,7 +2408,7 @@ describe("ConveyorService dashboard", () => {
     expect(dashboard.needsYou.filter((issue) => issue.id === "closed-needs-input")).toHaveLength(1);
     expect(filtered.needsYou).toEqual(dashboard.needsYou);
     expect(filtered.questions).toEqual(dashboard.questions);
-    const html = liveBoard(dashboard);
+    const html = renderLiveBoard(dashboard);
     expect(html).toContain('<h2 class="sr-only" id="needs-you-heading">Needs you (6)</h2>');
     expect(html).toContain('<a class="needs-you-second" href="/issues/repo/1">More</a>');
     store.close();
@@ -3779,7 +3771,7 @@ describe("items that wait too long for their source in Needs you", () => {
     /** The Needs you cards of the board the browser draws. */
     const section = () => {
       const model = views.dashboard("csrf");
-      const html = liveBoard(model);
+      const html = renderLiveBoard(model);
       const start = html.indexOf('<section class="needs-you');
       expect(start).toBeGreaterThan(-1);
       return html.slice(start, html.indexOf("</section>", start));
@@ -4022,7 +4014,7 @@ describe("a stopped item that also has a waiting approval gate", () => {
     expect(model.needsYou.map((issue) => issue.approval ?? null)).toEqual([null]);
     // On the board the browser draws, the item is one stopped Needs you card and not under the track: its station's
     // panel lists it as needing you.
-    const live = liveBoard(model);
+    const live = renderLiveBoard(model);
     const section = needsYouOf(live);
     expect(section).toContain('data-count="1"');
     expect(section.match(/<article /g)).toHaveLength(1);

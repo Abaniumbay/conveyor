@@ -7,7 +7,7 @@ import path from "node:path";
 import { ConveyorService } from "../../src/app/service";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
-import { renderDashboard } from "../support/render-dashboard";
+import { renderDashboard, renderLiveBoard } from "../support/render-dashboard";
 import { dashboardViews } from "../support/dashboard";
 
 const directories: string[] = [];
@@ -46,17 +46,20 @@ async function stoppedItem() {
   return { service, store };
 }
 
-test("the Needs you list and the dashboard card show the reason", async () => {
+test("the Needs you card shows the item and its page says what happened", async () => {
   const { service, store } = await stoppedItem();
-  const model = dashboardViews(service).dashboard("csrf");
+  const views = dashboardViews(service);
+  const model = views.dashboard("csrf");
   expect(model.needsYou.map((card) => [card.number, card.reason])).toEqual([[1, REASON]]);
-  const html = renderDashboard(model);
+  const html = renderLiveBoard(model);
   const start = html.indexOf('<section class="needs-you"');
   expect(start).toBeGreaterThan(-1);
   const needsYou = html.slice(start, html.indexOf("</section>", start));
+  expect(needsYou).toContain('data-needs-you-entry="item"');
   expect(needsYou).toContain("Shipped but open");
-  // The list says what happened in plain words; the full reason stays on the card.
-  expect(needsYou).toContain(fallbackSentence("needs-intervention"));
+  // The card is headed by the stop's cause; the item's page says what happened in plain words.
+  const page = renderDashboard({ ...model, selectedIssue: views.issueDetails("csrf", "item")! });
+  expect(page.slice(page.indexOf("data-selected-issue"))).toContain(fallbackSentence("needs-intervention"));
   expect(model.needsYou[0]!.reason).toContain("close the issue as completed, or reopen the work");
   store.close();
 });
