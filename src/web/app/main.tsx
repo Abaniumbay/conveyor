@@ -9,6 +9,7 @@ import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
 import { boardSelectionFromUrl, boardViewModel, childrenPerStation, itemState, itemTabOf, runningWorkerJobs, storyFilterOf, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
+import { animateBoard } from "./motion";
 import { ItemTabsLive, ItemTrack } from "./details";
 import { LiveStore } from "./store";
 
@@ -299,6 +300,7 @@ function draw(): void {
   }
   afterRender(root!, selection.agentId);
   if (position) restoreReadingPosition(root!, position);
+  animateBoard(root!, model);
   showConnection(root!, state);
   // Page parts with their own scripts (browser push settings) bind to what was drawn.
   document.dispatchEvent(new CustomEvent("conveyor:dashboard-rendered"));

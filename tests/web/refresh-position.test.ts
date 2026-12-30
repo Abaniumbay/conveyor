@@ -2390,6 +2390,91 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("a live change that moves an item sends a dot along the phone's track, round the turn, and bumps the counts; nothing moves under reduced motion", async () => {
+    let revision = "motion-1";
+    const mover = issue("mover", 50, "Mover");
+    const server = startDashboard({
+      dashboard: () => revision === "motion-1"
+        ? dashboard(revision, [mover])
+        : { ...dashboard(revision, []), done: stage("done", "Done", [{ ...mover, state: "done" as const }]) },
+      revision: () => revision,
+    });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "no-preference" });
+      const still = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      await signIn(still, server.port);
+      // Backlog, Before, Reader and After in the first row; Done alone in the second, under After.
+      const centre = (id: string) => page.locator(`[data-phone-station="${id}"] .snake-dot`).evaluate((dot) => {
+        const track = dot.closest(".phone-track")!.getBoundingClientRect();
+        const box = dot.getBoundingClientRect();
+        return `translate(${Math.round((box.left + box.width / 2 - track.left) * 10) / 10}px, ${Math.round((box.top + box.height / 2 - track.top) * 10) / 10}px)`;
+      });
+      const from = await centre("stage:reader");
+      const to = await centre("done");
+      const readerCount = page.locator('[data-phone-station="stage:reader"] .snake-dot');
+      expect(await page.locator(".track-traveller").count()).toBe(0);
+
+      revision = "motion-2";
+      const traveller = page.locator(".phone-track .track-traveller");
+      await traveller.waitFor({ state: "attached" });
+      const path: string[] = await traveller.evaluate((element) => {
+        const effect = element.getAnimations()[0]?.effect;
+        return effect instanceof KeyframeEffect ? effect.getKeyframes().map((frame) => String(frame.transform)) : [];
+      });
+      expect(path[0]).toBe(from);
+      expect(path.at(-1)).toBe(to);
+      // Round the turn on the right: beyond After's centre on the way down.
+      const after = Number((await centre("stage:after")).match(/translate\(([\d.]+)px/)![1]);
+      expect(Math.max(...path.map((frame) => Number(frame.match(/translate\(([\d.]+)px/)![1])))).toBeGreaterThan(after + 20);
+      expect(await readerCount.evaluate((dot) => dot.getAnimations().length)).toBe(1);
+      expect(await page.locator('[data-state-count="waiting"]').evaluate((count) => count.getAnimations().length)).toBe(1);
+      // When it arrives it is gone.
+      await traveller.evaluate((element) => element.getAnimations()[0]!.finish());
+      await page.waitForFunction(() => document.querySelector(".track-traveller") === null);
+
+      await still.locator('[data-phone-station="done"] .snake-dot:text-is("1")').waitFor();
+      expect(await still.locator(".track-traveller").count()).toBe(0);
+      expect(await still.locator('[data-state-count="waiting"]').evaluate((count) => count.getAnimations().length)).toBe(0);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
+  test("on a phone dashes move into a station while a run works there, and a station that needs the reader breathes, both only without reduced motion", async () => {
+    const asked = { ...issue("asked", 52, "Asked"), state: "blocked" as const, blocked: true, needsAttention: true, tone: "danger" as const, reason: "Failed", stopHeadline: "Failed" };
+    const server = startDashboard({
+      dashboard: () => ({ ...dashboard("belts", [workingIssue("worked", 51, "Worked on")], [asked]), needsYou: [asked] }),
+      revision: () => "belts",
+    });
+    try {
+      browser = await chromium.launch({ headless: true });
+      for (const motion of ["no-preference", "reduce"] as const) {
+        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: motion });
+        await signIn(page, server.port);
+        const drawn = await page.evaluate(() => {
+          const station = (id: string) => document.querySelector(`[data-phone-station="${id}"]`)!.closest("li")!;
+          return {
+            into: getComputedStyle(station("stage:reader"), "::before").animationName,
+            from: getComputedStyle(station("stage:before"), "::after").animationName,
+            breathing: getComputedStyle(station("stage:before").querySelector(".snake-dot")!).animationName,
+          };
+        });
+        expect(drawn).toEqual(motion === "reduce"
+          ? { into: "none", from: "none", breathing: "none" }
+          : { into: "track-belt", from: "track-belt", breathing: "needs-you-breathe" });
+        await page.close();
+      }
+      const wide = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "no-preference" });
+      await signIn(wide, server.port);
+      expect(await wide.locator('[data-station="stage:before"] .track-dot').evaluate((dot) => getComputedStyle(dot).animationName)).toBe("needs-you-breathe");
+      expect(await wide.locator('[data-station="stage:reader"] .track-dot').evaluate((dot) => getComputedStyle(dot).animationName)).toBe("none");
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("on a phone the filters fold behind the search button, keep filtering while folded and keep the choice; a wide screen always shows them", async () => {
     let revision = "filters";
     let otherTitle = "Other";

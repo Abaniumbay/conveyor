@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockedBy, boardFilterMatch, needsYouKind, phoneBoardState, phoneDoneItems, phoneListItems, snakeRows, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { blockedBy, boardFilterMatch, itemStations, needsYouKind, phoneBoardState, phoneDoneItems, stationMoves, travelPath, phoneListItems, snakeRows, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { ExplanationOption, StopExplanationView } from "../../../src/core/stop-explanation";
 import type { ItemState, WorkerLoadViewModel } from "../../../src/web/types";
@@ -730,5 +730,57 @@ describe("the phone board", () => {
   test("Done's rows are its loaded finished items that the filters leave", () => {
     const view = { done: { issues: [item(7, { repository: "repo" }), item(8, { repository: "other" })] }, boardFilters: { repositories: ["repo"], q: "" } };
     expect(phoneDoneItems(view).map(({ issue, stationId }) => `${issue.number} ${stationId}`)).toEqual(["7 done"]);
+  });
+});
+
+describe("the board's motion", () => {
+  test("knows where each item on the track stands: Backlog, its stage or Done", () => {
+    const view = board([
+      item(1, { placement: "backlog" }),
+      item(2, { placement: "stage", column: "review" }),
+      item(3, { placement: "stage", column: "review", needsYou: true, needsAttention: true, state: "needs-intervention" }),
+    ]);
+    const stations = itemStations({ ...view, done: { issues: [{ id: "github:owner/repo#9" }] } });
+    expect(Object.fromEntries(stations)).toEqual({
+      "github:owner/repo#1": "backlog",
+      "github:owner/repo#2": "stage:review",
+      "github:owner/repo#3": "stage:review",
+      "github:owner/repo#9": "done",
+    });
+  });
+
+  test("leaves out an open parent, which does not stand on the track", () => {
+    const view = board([item(4, { placement: "stage", column: "review", children: [{ id: "github:owner/repo#5", repository: "repo", number: 5, title: "Child", url: null, satisfied: false }] })]);
+    expect(itemStations(view).has("github:owner/repo#4")).toBe(false);
+  });
+
+  test("an item moved when it stood at one station before and at another after; new and gone items did not move", () => {
+    const before = new Map([["a", "stage:review"], ["b", "backlog"], ["gone", "backlog"]]);
+    const after = new Map([["a", "done"], ["b", "backlog"], ["new", "backlog"]]);
+    expect(stationMoves(before, after)).toEqual([{ id: "a", from: "stage:review", to: "done" }]);
+  });
+
+  test("travels straight between stations in a row, each keyframe at its share of the distance", () => {
+    expect(travelPath([{ x: 10, y: 20 }, { x: 40, y: 20 }, { x: 110, y: 20 }], 200)).toEqual([
+      { transform: "translate(10px, 20px)", offset: 0 },
+      { transform: "translate(40px, 20px)", offset: 0.3 },
+      { transform: "translate(110px, 20px)", offset: 1 },
+    ]);
+  });
+
+  test("turns down between rows in a half circle on the side the line stands on", () => {
+    const right = travelPath([{ x: 300, y: 20 }, { x: 300, y: 100 }], 180);
+    expect(right.at(-1)).toEqual({ transform: "translate(300px, 100px)", offset: 1 });
+    // Halfway round the turn the dot is a radius beyond the stations, on the right.
+    expect(right[4]!.transform).toBe("translate(340px, 60px)");
+    expect(travelPath([{ x: 40, y: 20 }, { x: 40, y: 100 }], 180)[4]!.transform).toBe("translate(0px, 60px)");
+  });
+
+  test("turns up, travelling back, on the same side", () => {
+    expect(travelPath([{ x: 300, y: 100 }, { x: 300, y: 20 }], 180)[4]!.transform).toBe("translate(340px, 60px)");
+  });
+
+  test("a dot that does not travel has no keyframes", () => {
+    expect(travelPath([{ x: 10, y: 20 }], 200)).toEqual([]);
   });
 });

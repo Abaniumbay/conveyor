@@ -190,6 +190,60 @@ export function phoneDoneItems<T extends TrackCard>(view: { done: { issues: read
   return view.done.issues.filter(matches).map((issue) => ({ issue, stationId: "done", stationName: "Done" }));
 }
 
+type PlacedCard = TrackCard & { id: string };
+
+/** Where each item on the track stands: Backlog, its stage or Done, by item id. */
+export function itemStations(view: { backlog: readonly PlacedCard[]; stages: readonly { id: string; issues: readonly PlacedCard[] }[]; done: { issues: readonly { id: string }[] } }): Map<string, string> {
+  const stations = new Map<string, string>();
+  for (const station of [{ id: "backlog", issues: view.backlog }, ...view.stages]) {
+    for (const issue of station.issues) if (countedOnTrack(issue)) stations.set(issue.id, station.id);
+  }
+  for (const issue of view.done.issues) stations.set(issue.id, "done");
+  return stations;
+}
+
+/** The items that stood at one station before a change and at another after it. */
+export function stationMoves(before: ReadonlyMap<string, string>, after: ReadonlyMap<string, string>): { id: string; from: string; to: string }[] {
+  return [...after].flatMap(([id, to]) => {
+    const from = before.get(id);
+    return from !== undefined && from !== to ? [{ id, from, to }] : [];
+  });
+}
+
+/**
+ * The keyframes of a dot travelling along the line through the centres of consecutive stations, in the order
+ * travelled. Stations in one row are joined straight; between rows the line turns in a half circle on the side
+ * it stands on, as the phone's track draws it. Each keyframe's offset is its share of the distance.
+ */
+export function travelPath(centres: readonly { x: number; y: number }[], middle: number): { transform: string; offset: number }[] {
+  const points: { x: number; y: number }[] = centres.slice(0, 1);
+  for (let index = 1; index < centres.length; index += 1) {
+    const from = centres[index - 1]!;
+    const to = centres[index]!;
+    if (Math.abs(to.y - from.y) < 4) {
+      points.push(to);
+      continue;
+    }
+    const down = to.y > from.y;
+    const radius = Math.abs(to.y - from.y) / 2;
+    const start = down ? -Math.PI / 2 : Math.PI / 2;
+    // Turning down on the right runs clockwise, on the left anticlockwise; turning up the other way round.
+    const turn = (from.x > middle) === down ? 1 : -1;
+    for (let step = 1; step <= 8; step += 1) {
+      const angle = start + turn * Math.PI * (step / 8);
+      points.push({ x: from.x + radius * Math.cos(angle), y: (from.y + to.y) / 2 + radius * Math.sin(angle) });
+    }
+  }
+  const lengths = points.map((point, index) => index === 0 ? 0 : Math.hypot(point.x - points[index - 1]!.x, point.y - points[index - 1]!.y));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  if (total === 0) return [];
+  let travelled = 0;
+  return points.map((point, index) => {
+    travelled += lengths[index]!;
+    return { transform: `translate(${Math.round(point.x * 10) / 10}px, ${Math.round(point.y * 10) / 10}px)`, offset: Math.round((travelled / total) * 1000) / 1000 };
+  });
+}
+
 /** Why a waiting item waits, in the order its chips are drawn. */
 export type WaitKind = "paused" | "repository-paused" | "ci" | "wait" | "queued";
 const WAIT_ORDER: readonly WaitKind[] = ["paused", "repository-paused", "ci", "wait", "queued"];
