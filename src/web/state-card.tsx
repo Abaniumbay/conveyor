@@ -164,7 +164,29 @@ function WaitingCard({ issue, id }: { issue: IssueCardViewModel; id: string }) {
           {waiting.deadline && <div><dt>Gives up</dt><dd><LocalClock value={waiting.deadline} /></dd></div>}
         </dl>
       </div>
+      <RunningChecks issue={issue} />
     </section>
+  );
+}
+
+/** How a check's state is drawn as a block: like a todo, and any state not listed here as a failure. */
+const CHECK_BLOCKS: Record<string, string> = { passed: "done", running: "in_progress", queued: "pending", skipped: "skipped" };
+
+/** While checks run, one block per check of each running indicator, with its progress. */
+function RunningChecks({ issue }: { issue: IssueCardViewModel }) {
+  const running = issue.indicators.filter((indicator) => indicator.state === "running" && indicator.entries.length > 0);
+  if (running.length === 0) return null;
+  return (
+    <div class="state-card-side todo-progress">
+      {running.map((indicator) => (
+        <div key={indicator.id} data-state-checks={indicator.id}>
+          <p>{indicator.label} · {indicator.progress}</p>
+          <ol class="todo-blocks" aria-label={`${indicator.label}: ${indicator.detail}`}>
+            {indicator.entries.map((entry) => <li key={entry.name} class={`todo-block todo-block--${CHECK_BLOCKS[entry.state] ?? "failed"}`} title={`${entry.name}: ${entry.state}`} data-check-block={entry.state} />)}
+          </ol>
+        </div>
+      ))}
+    </div>
   );
 }
 
