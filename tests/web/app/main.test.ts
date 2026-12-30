@@ -278,11 +278,17 @@ describe("dashboard application", () => {
       await page.locator(".issue-title", { hasText: "Before" }).click();
       const itemPage = page.locator("dialog.item-page[open]");
       await itemPage.locator(".details-header h2", { hasText: "Before" }).waitFor();
-      // The page starts below the header and fills the width; nothing behind it takes a click.
-      const header = await page.locator(".dashboard-sticky").boundingBox();
-      const box = await itemPage.boundingBox();
-      expect(Math.round(box?.y ?? 0)).toBe(Math.round((header?.y ?? 0) + (header?.height ?? 0)));
-      expect(Math.round(box?.width ?? 0)).toBe(1280);
+      // The page starts right below the header, also when the header grows while it is open, and fills the width.
+      const pageMeetsHeader = () => page.waitForFunction(() => {
+        const header = document.querySelector(".dashboard-sticky")?.getBoundingClientRect();
+        const item = document.querySelector("dialog.item-page[open]")?.getBoundingClientRect();
+        return header !== undefined && item !== undefined && Math.abs(item.top - header.bottom) < 1;
+      }, undefined, { timeout: 3000 });
+      await pageMeetsHeader();
+      await page.addStyleTag({ content: ".dashboard-sticky{padding-bottom:24px}" });
+      await pageMeetsHeader();
+      expect(Math.round((await itemPage.boundingBox())?.width ?? 0)).toBe(1280);
+      // Nothing behind it takes a click.
       expect(await page.evaluate(() => document.querySelector("dialog.item-page")?.matches(":modal"))).toBe(false);
       expect(await page.locator("main.dashboard > [inert]").count()).toBeGreaterThan(0);
 

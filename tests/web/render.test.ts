@@ -1881,7 +1881,7 @@ describe("renderDashboard", () => {
     expect(html).toContain(".agent-panel{min-height:calc(100vh - 12rem);display:flex");
     expect(html).toContain("grid-template-columns:minmax(0,1fr) auto");
     // The item is a page under the header, not a side panel over the board.
-    expect(html).toContain(".issue-details.item-page{position:fixed;top:var(--dashboard-sticky-height);right:0;bottom:0;left:0");
+    expect(html).toContain(".issue-details.item-page{position:fixed;top:var(--dashboard-sticky-bottom,var(--dashboard-sticky-height));right:0;bottom:0;left:0");
     expect(html).toContain(".conversation-compose{display:grid;flex:0 0 auto");
     expect(html).toContain(".line ol{position:relative;display:grid}");
     expect(html).toContain(".issue-details.item-page{bottom:calc(72px + env(safe-area-inset-bottom))");

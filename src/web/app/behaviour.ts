@@ -334,12 +334,26 @@ function applyTrace(root: ParentNode): void {
   text.textContent = `#${focusNode.element.getAttribute("data-number") ?? ""}${state ? ` (${state})` : ""}: ${held ? `${held}. ` : "Nothing waits on it. "}${holding}`;
 }
 
+let observedSticky: { element: Element; observer: ResizeObserver } | null = null;
+
+function measureSticky(sticky: Element): void {
+  const dashboard = sticky.closest("main.dashboard");
+  if (!(dashboard instanceof HTMLElement)) return;
+  const box = sticky.getBoundingClientRect();
+  dashboard.style.setProperty("--dashboard-sticky-height", `${box.height}px`);
+  // The item page starts where the header ends on screen; the page behind it does not scroll while it is open.
+  dashboard.style.setProperty("--dashboard-sticky-bottom", `${Math.max(0, box.bottom)}px`);
+}
+
+/** Keeps `--dashboard-sticky-height` and `--dashboard-sticky-bottom` true to the header, also when it changes between redraws (a font that loads late). */
 function syncStickyHeight(root: ParentNode): void {
-  const dashboard = root.querySelector("main.dashboard");
-  const sticky = dashboard?.querySelector(".dashboard-sticky");
-  if (dashboard instanceof HTMLElement && sticky instanceof HTMLElement) {
-    dashboard.style.setProperty("--dashboard-sticky-height", `${sticky.getBoundingClientRect().height}px`);
-  }
+  const sticky = root.querySelector("main.dashboard .dashboard-sticky");
+  if (!sticky) return;
+  measureSticky(sticky);
+  if (observedSticky?.element === sticky) return;
+  observedSticky?.observer.disconnect();
+  observedSticky = { element: sticky, observer: new ResizeObserver(() => measureSticky(sticky)) };
+  observedSticky.observer.observe(sticky, { box: "border-box" });
 }
 
 /** Applies a theme button's choice, remembers it and closes the theme control. */
