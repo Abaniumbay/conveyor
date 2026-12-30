@@ -2263,6 +2263,35 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("a blocked card keeps its repository's colour on its left side and shows red on the other three", async () => {
+    const blocked: IssueCardViewModel = { ...issue("blocked-1", 7, "Blocked"), state: "blocked", tone: "danger", needsAttention: true, reason: "Tests failed" };
+    const server = startDashboard({ dashboard: () => dashboard("blocked", [blocked]), revision: () => "blocked" });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      const card = page.locator('article.issue[data-issue-id="blocked-1"]');
+      await card.waitFor();
+      const colours = await card.evaluate((element) => {
+        const probe = (value: string) => {
+          const span = document.createElement("span");
+          span.style.color = value;
+          document.body.append(span);
+          const colour = getComputedStyle(span).color;
+          span.remove();
+          return colour;
+        };
+        const style = getComputedStyle(element);
+        return { left: style.borderLeftColor, top: style.borderTopColor, repository: probe("var(--repo-1)"), stop: probe("var(--stop)") };
+      });
+      expect(await card.locator(".issue-blocked-badge").textContent()).toBe("Blocked");
+      expect(colours.left).toBe(colours.repository);
+      expect(colours.top).toBe(colours.stop);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("a card's hover card opens beside it, stays open through a live update with the new progress, and closes when the pointer leaves", async () => {
     let revision = "tip";
     let finished = 1;

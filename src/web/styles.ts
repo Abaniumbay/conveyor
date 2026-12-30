@@ -258,13 +258,14 @@ html{scrollbar-gutter:stable}
 .issue-progress::before{content:"";position:absolute;right:0;bottom:0;left:0;height:4px;background:var(--run);box-shadow:0 0 8px var(--run-glow)}
 .issue-progress::after{content:"";position:absolute;inset:0;background:linear-gradient(100deg,transparent 35%,color-mix(in srgb,var(--run) 24%,transparent) 50%,transparent 65%);background-size:250% 100%;opacity:0}
 @keyframes progress-sheen{from{background-position:130% 0}to{background-position:-30% 0}}
-.issue.issue--glow-you,.issue.issue--glow-you:hover{border-top-color:var(--signal);border-right-color:var(--signal);border-bottom-color:var(--signal);box-shadow:0 0 0 1px var(--signal),0 0 14px color-mix(in srgb,var(--signal) 45%,transparent)}
-.issue.issue--glow-running{box-shadow:0 0 0 1px var(--run)}
+/* A state colours the card's other three sides and its glow; the left side always keeps the repository's colour. */
+.issue.issue--glow-you,.issue.issue--glow-you:hover{border-top-color:var(--signal);border-right-color:var(--signal);border-bottom-color:var(--signal);box-shadow:0 0 14px color-mix(in srgb,var(--signal) 45%,transparent)}
+.issue.issue--glow-running{box-shadow:0 0 10px var(--run-glow)}
 .issue--glow-running::before{content:"";position:absolute;inset:0;z-index:0;padding:3px;border-radius:inherit;background:conic-gradient(from var(--card-spin),transparent 0 52%,color-mix(in srgb,var(--run) 25%,transparent) 70%,var(--run) 96%,transparent 100%);-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);pointer-events:none;opacity:0}
 /* One stripe and one gap fill half a 20px tile's diagonal, so the tiles meet seamlessly and a 20px drift loops. */
 .issue--paused::after{background-image:repeating-linear-gradient(135deg,color-mix(in srgb,var(--steel) 34%,transparent) 0 25%,color-mix(in srgb,var(--steel) 14%,transparent) 25% 50%);background-size:20px 20px}
 @keyframes card-spin{to{--card-spin:360deg}}
-@keyframes card-call{0%,100%{box-shadow:0 0 0 1px var(--signal),0 0 5px color-mix(in srgb,var(--signal) 25%,transparent)}50%{box-shadow:0 0 0 1px var(--signal),0 0 22px 3px color-mix(in srgb,var(--signal) 60%,transparent)}}
+@keyframes card-call{0%,100%{box-shadow:0 0 5px color-mix(in srgb,var(--signal) 25%,transparent)}50%{box-shadow:0 0 22px 3px color-mix(in srgb,var(--signal) 60%,transparent)}}
 @keyframes paused-drift{to{background-position:20px 20px}}
 @media(prefers-reduced-motion:no-preference){
 .issue.issue--glow-running,.issue.issue--glow-running:hover{animation:none;border-top-color:var(--line);border-right-color:var(--line);border-bottom-color:var(--line);box-shadow:0 0 10px var(--run-glow)}
@@ -276,9 +277,9 @@ html{scrollbar-gutter:stable}
 }
 /* Blocked cards: a badge that beats and a stronger red glow. */
 .issue-blocked-badge{display:inline-flex;flex:none;align-items:center;padding:.05rem .45rem;border-radius:999px;background:var(--stop);color:var(--panel);font-size:.75rem;font-weight:700;line-height:1.25;white-space:nowrap;box-shadow:0 0 0 0 color-mix(in srgb,var(--stop) 55%,transparent)}
-.issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-color:var(--stop);box-shadow:0 0 0 1px var(--stop),0 0 14px color-mix(in srgb,var(--stop) 40%,transparent)}
+.issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-top-color:var(--stop);border-right-color:var(--stop);border-bottom-color:var(--stop);box-shadow:0 0 14px color-mix(in srgb,var(--stop) 45%,transparent)}
 @keyframes blocked-beat{0%,100%{scale:1;box-shadow:0 0 0 0 color-mix(in srgb,var(--stop) 55%,transparent)}50%{scale:1.14;box-shadow:0 0 0 5px color-mix(in srgb,var(--stop) 0%,transparent)}}
-@keyframes card-alarm{0%,100%{box-shadow:0 0 0 1px var(--stop),0 0 6px color-mix(in srgb,var(--stop) 30%,transparent)}50%{box-shadow:0 0 0 2px var(--stop),0 0 24px 2px color-mix(in srgb,var(--stop) 50%,transparent)}}
+@keyframes card-alarm{0%,100%{box-shadow:0 0 6px color-mix(in srgb,var(--stop) 35%,transparent)}50%{box-shadow:0 0 26px 4px color-mix(in srgb,var(--stop) 60%,transparent)}}
 /* The card hover card, floating above the board. */
 .card-tip-float{position:fixed;z-index:70;width:min(20rem,calc(100vw - 1rem));pointer-events:none;animation:card-tip-in .14s ease-out}
 .card-tip{display:grid;gap:.5rem;padding:.7rem .8rem;border:1px solid var(--line);border-top:3px solid var(--tip-tone,var(--line));border-radius:8px;background:var(--panel);box-shadow:var(--popover-shadow);color:var(--ink);font-size:var(--text-sm);line-height:1.35}
