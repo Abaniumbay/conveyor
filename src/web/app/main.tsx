@@ -6,7 +6,7 @@ import { render } from "preact";
 import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
-import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
+import { afterRender, animateCardMoves, bindBoardBehaviour, captureCardPlaces, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
 import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
 import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
 import { LiveStore } from "./store";
@@ -253,6 +253,7 @@ function draw(): void {
   if (!bound) root!.replaceChildren();
   const address = location.pathname + location.search;
   const position = bound && address === drawnAddress ? captureReadingPosition(root!) : null;
+  const places = position ? captureCardPlaces(root!) : null;
   drawnAddress = address;
   render(<LiveDetailsContext.Provider value={liveDetails}><DashboardBody model={model} /></LiveDetailsContext.Provider>, root!);
   if (!bound) {
@@ -261,6 +262,7 @@ function draw(): void {
   }
   afterRender(root!, selection.agentId);
   if (position) restoreReadingPosition(root!, position);
+  if (places) animateCardMoves(root!, places);
   showConnection(root!, state);
   // Page parts with their own scripts (browser push settings) bind to what was drawn.
   document.dispatchEvent(new CustomEvent("conveyor:dashboard-rendered"));

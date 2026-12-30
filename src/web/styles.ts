@@ -275,6 +275,8 @@ html{scrollbar-gutter:stable}
 .issue-progress{transition:width .8s ease-out}
 .issue-progress::after{opacity:1;animation:progress-sheen 2.6s ease-in-out infinite}
 }
+/* Positioned, so a card that glides to a new place can pass over the others. */
+.board .issue{position:relative}
 /* Blocked cards: a badge that beats and a stronger red glow. */
 .issue-blocked-badge{display:inline-flex;flex:none;align-items:center;padding:.05rem .45rem;border-radius:999px;background:var(--stop);color:var(--panel);font-size:.75rem;font-weight:700;line-height:1.25;white-space:nowrap;box-shadow:0 0 0 0 color-mix(in srgb,var(--stop) 55%,transparent)}
 .issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-top-color:var(--stop);border-right-color:var(--stop);border-bottom-color:var(--stop);box-shadow:0 0 14px color-mix(in srgb,var(--stop) 45%,transparent)}

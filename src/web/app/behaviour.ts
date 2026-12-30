@@ -553,6 +553,52 @@ export function restoreReadingPosition(root: ParentNode, position: ReadingPositi
   if (Math.abs(drift) >= 1) board.scrollLeft = clampScroll(board.scrollLeft + (stage ? drift : -drift), board.scrollWidth - board.clientWidth);
 }
 
+// Cards glide to their new place when a live update moves them: to another column, or up or down
+// their column when their state changes. Where each card was is read before the redraw and each
+// card is animated from there after it; a card that was not there before fades in.
+const CARD = "article.issue[data-filter-card]";
+const CARD_MOVE = "card-move";
+
+/** Where each shown board card is, by item. */
+export type CardPlaces = Map<string, DOMRect>;
+
+export function captureCardPlaces(root: ParentNode): CardPlaces {
+  const places: CardPlaces = new Map();
+  for (const card of root.querySelectorAll(CARD)) {
+    const id = card.getAttribute("data-issue-id");
+    if (id && card.getClientRects().length > 0) places.set(id, card.getBoundingClientRect());
+  }
+  return places;
+}
+
+export function animateCardMoves(root: ParentNode, before: CardPlaces): void {
+  if (!document.body.classList.contains("board-motion") || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  for (const card of root.querySelectorAll(CARD)) {
+    const id = card.getAttribute("data-issue-id");
+    if (!(card instanceof HTMLElement) || !id || card.getClientRects().length === 0) continue;
+    // A move still running is replaced: its card was read where it was on the way.
+    for (const running of card.getAnimations()) if (running.id === CARD_MOVE) running.cancel();
+    const was = before.get(id);
+    const now = card.getBoundingClientRect();
+    if (!was) {
+      card.animate([{ opacity: 0, transform: "scale(.94)" }, { opacity: 1, transform: "none" }], { id: CARD_MOVE, duration: 360, easing: "ease-out" });
+      continue;
+    }
+    const dx = was.left - now.left;
+    const dy = was.top - now.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    // Lifted while it travels, so it passes over the cards it crosses.
+    card.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px)`, boxShadow: "var(--popover-shadow)", zIndex: 5 },
+        { transform: `translate(${dx * 0.5}px, ${dy * 0.5}px) scale(1.03)`, boxShadow: "var(--popover-shadow)", zIndex: 5, offset: 0.5 },
+        { transform: "none", zIndex: 5 },
+      ],
+      { id: CARD_MOVE, duration: 650, easing: "cubic-bezier(.22,.8,.24,1)" },
+    );
+  }
+}
+
 /** What every redraw re-applies; `agentId` names the Team profile the address opens. */
 export function afterRender(root: ParentNode, agentId: string | null = null): void {
   localizeTimes(root);

@@ -772,6 +772,19 @@ export function boardState(issue: IssueCardViewModel): BoardState {
 
 const BOARD_SIGNALS = { working: "run", waiting: "wait", attention: "stop" } as const;
 
+/** Where a card sits in its stage column: blocked first, then waiting for a person, worked on, other waits, and paused last. */
+function boardRank(issue: IssueCardViewModel): number {
+  if (issue.paused) return 4;
+  if (waitsForPerson(issue)) return 1;
+  const state = boardState(issue);
+  return state === "attention" ? 0 : state === "working" ? 2 : 3;
+}
+
+/** A stage column's cards in board order; within a group they keep the order they came in. Backlog and Done keep their own. */
+function inBoardOrder(station: Station, issues: readonly IssueCardViewModel[]): readonly IssueCardViewModel[] {
+  return station.kind === "stage" ? [...issues].sort((left, right) => boardRank(left) - boardRank(right)) : issues;
+}
+
 function boardFilterState(issue: IssueCardViewModel): BoardState {
   return boardState(issue);
 }
@@ -1076,7 +1089,7 @@ function FamilyRow({ parent, stations }: { parent: IssueCardViewModel; stations:
       <div class="row-body">
       <div class="board-cells" id={`${rowId}-cells`}>
         {stations.map((station) => {
-          const cards = station.kind === "done" ? [] : station.issues.filter((issue) => issue.parent?.id === parent.id && !doneIds.has(issue.id));
+          const cards = station.kind === "done" ? [] : inBoardOrder(station, station.issues.filter((issue) => issue.parent?.id === parent.id && !doneIds.has(issue.id)));
           return (
           <div class="board-cell" data-board-filter-station={station.id} key={station.id}>
               {cards.length > 0 && <ol class="issue-list">{cards.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} stageLabel={station.name} /></li>)}</ol>}
@@ -1237,7 +1250,7 @@ function Board({ model }: { model: DashboardViewModel }) {
           <div class="row-body">
           <div class="board-cells" id="board-other-cells">
             {stations.map((station) => {
-              const issues = elsewhere(station);
+              const issues = inBoardOrder(station, elsewhere(station));
               const done = station.kind === "done" ? model.done : null;
               const remaining = done ? done.totalIssues - done.issues.length : 0;
               const increment = Math.min(20, remaining);

@@ -212,6 +212,30 @@ const done = Array.from({ length: 24 }, (_, index) => {
 const onBoard = items.filter((item) => item.stage && item.state !== "done" && !backlog.some((entry) => entry.id === item.id));
 const needsYou = onBoard.filter((item) => item.needsAttention);
 
+// One item goes through the pipeline on a loop, so ordering and movement can be watched: it works,
+// asks a question, moves on, is blocked and unblocked, is paused and resumed, and starts again.
+type Turn = "working" | "question" | "blocked" | "paused";
+const TURNS: ReadonlyArray<readonly [string, Turn]> = [
+  ["refinement", "working"], ["refinement", "question"], ["refinement", "working"], ["planning", "working"],
+  ["implementation", "working"], ["implementation", "blocked"], ["implementation", "working"], ["implementation", "paused"],
+  ["implementation", "working"], ["review", "working"], ["ci-gate", "working"],
+];
+const CALM: Partial<IssueCardViewModel> = { working: false, paused: false, blocked: false, needsAttention: false, retryable: false, reason: null, stopHeadline: null, stopExplanation: null, pausable: true, resumable: false };
+const turnFields = (stage: string, turn: Turn): Partial<IssueCardViewModel> => ({
+  working: { working: true, state: "active", tone: "active", activity: `${stage} · running` },
+  question: { state: "needs-input", tone: "warning", blocked: true, needsAttention: true, pausable: false },
+  blocked: { state: "needs-intervention", tone: "danger", blocked: true, needsAttention: true, retryable: true, reason: "Tests failed: 2 of 40 failed in keys.test.ts", stopHeadline: "Tests failed: 2 of 40 failed in keys.test.ts" },
+  paused: { paused: true, state: "paused", tone: "warning", pausable: false, resumable: true, reason: "Paused by operator" },
+} satisfies Record<Turn, Partial<IssueCardViewModel>>)[turn];
+const traveller = card("api", "Rotate the signing keys", "refinement", { ...CALM, ...turnFields("refinement", "working") });
+onBoard.push(traveller);
+let turn = 0;
+function nextTurn(): void {
+  turn = (turn + 1) % TURNS.length;
+  const [stage, kind] = TURNS[turn]!;
+  Object.assign(traveller, CALM, turnFields(stage, kind), { stage, stateChangedAt: new Date().toISOString() });
+}
+
 function column(id: string, name: string, issues: IssueCardViewModel[], extra: Partial<StageColumnViewModel> = {}): StageColumnViewModel {
   return { id, name, actors: [], cost: null, totalIssues: issues.length, page: 1, totalPages: 1, issues, ...extra };
 }
@@ -255,6 +279,10 @@ function serve(): void {
     }
     feed.invalidate();
   }, 4_000);
+  setInterval(() => {
+    nextTurn();
+    feed.invalidate();
+  }, 5_000);
   const auth = createWebAuth({ passwordHash: hashPassword(PASSWORD, { salt: "0123456789abcdef" }), sessionSecret: "preview-session-secret-that-is-long-enough", secureCookies: false });
   const ok = () => ({});
   const { commands } = fakeCommandBus({

@@ -1129,6 +1129,22 @@ describe("renderDashboard", () => {
     expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
   });
 
+  test("a stage column puts blocked items first, then those waiting for a person, worked on, other waits, and paused last", () => {
+    const of = (id: string, over: Partial<IssueCardViewModel>): IssueCardViewModel => ({ ...backlogIssue, id, stage: "implementation", working: false, ...over });
+    const column = [
+      of("paused", { paused: true, state: "paused" }),
+      of("queued", { waiting: { kind: "waiting", reason: "Waiting for a free agent slot", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } }),
+      of("working", { working: true }),
+      of("question", { state: "needs-input", needsAttention: true }),
+      of("blocked", { state: "blocked", needsAttention: true, tone: "danger" }),
+      of("working-2", { working: true }),
+    ];
+    const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: column }], backlog: [] });
+    const ids = new Set(column.map((issue) => issue.id));
+    const order = [...html.matchAll(/<article[^>]*data-issue-id="([^"]+)"/g)].map((match) => match[1]).filter((id) => ids.has(id ?? ""));
+    expect(order).toEqual(["blocked", "question", "working", "working-2", "queued", "paused"]);
+  });
+
   describe("progress on the card", () => {
     const todosOf = (over: Partial<NonNullable<IssueCardViewModel["todos"]>>) => ({
       finished: 1, percent: 50, skipped: 0, total: 2, current: "Next", items: [{ id: "a", text: "A", status: "done" as const }, { id: "b", text: "Next", status: "in_progress" as const }], ...over,
