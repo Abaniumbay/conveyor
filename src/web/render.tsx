@@ -12,7 +12,7 @@ import { AppHeader, HarnessUsage } from "./header";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
-import { StateCard } from "./state-card";
+import { ApprovalBody, ChildrenCard, FollowUpDoneForm, QuestionAnswerForm, StateCard, waitingFollowUp, type StateCardLive } from "./state-card";
 import { EmptyItemTabs } from "./item-tabs";
 import { LocalClock, RelativeTime } from "./times";
 import type {
@@ -217,6 +217,8 @@ export interface LiveDetails {
   tabs: (id: string) => ComponentChildren;
   /** The item's own track, drawn under its header. */
   track?: ComponentChildren;
+  /** The agent's open question for the item and its run, which the state card shows. */
+  state?: StateCardLive;
 }
 
 export const LiveDetailsContext = createContext<((issue: IssueCardViewModel) => LiveDetails) | null>(null);
@@ -244,7 +246,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
     <dialog class="issue-details item-page" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
       <ItemHeader issue={issue} id={id} canManage={canManage} />
       {issue.approvalWarnings && issue.approvalWarnings.length > 0 && <ul class="issue-label-warnings" aria-label="Label warnings" data-approval-warnings>{issue.approvalWarnings.map((warning) => <li key={warning} class="issue-label-warning" role="alert">Warning: {warning}</li>)}</ul>}
-      {live?.track}<StateCard issue={issue} id={id} canManage={canManage} /><ApprovalBanner issue={issue} id={id} canManage={canManage} />
+      {live?.track}<StateCard issue={issue} id={id} canManage={canManage} {...(live?.state ? { live: live.state } : {})} /><ChildrenCard issue={issue} id={id} />
       <div class="item-body">
         <ItemTabs id={id} live={live} />
         <ItemFacts issue={issue} id={id} canManage={canManage} />
@@ -443,40 +445,6 @@ function ManualGatesSection({ issue, gates, canManage }: { issue: IssueCardViewM
 
 function ApprovalBadge({ issue }: { issue: IssueCardViewModel }) {
   return issue.approval ? <> · <span class="approval-badge">Approval needed</span></> : null;
-}
-
-function ApprovalBanner({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
-  if (!issue.approval) return null;
-  return (
-    <section class="approval-banner" aria-labelledby={`${id}-approval-title`} data-approval-banner>
-      <h3 id={`${id}-approval-title`}>Approval needed</h3>
-      <ApprovalBody issue={issue} approval={issue.approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
-    </section>
-  );
-}
-
-/** Why a person must approve, the matched files, the change request, and the Approve button (or who may press it). */
-function ApprovalBody({ issue, approval, canManage, csrfToken }: { issue: IssueCardViewModel; approval: NonNullable<IssueCardViewModel["approval"]>; canManage: boolean; csrfToken: string }) {
-  return (
-    <Fragment>
-      <span class="approval-reason" data-approval-reason>{approval.reason}</span>
-      {approval.paths.length > 0 && <ul class="approval-paths" aria-label="Protected files changed">{approval.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>}
-      {approval.changeUrl && <span class="approval-change"><a href={approval.changeUrl} target="_blank" rel="noopener noreferrer">Open the change request ↗</a></span>}
-      {canManage
-        ? <div class="manual-gate-actions approval-actions">
-          <form method="post" action="/manual-gates/approve" data-manual-gate-form>
-            <input type="hidden" name="csrf" value={csrfToken} />
-            <input type="hidden" name="issueId" value={issue.id} />
-            <input type="hidden" name="stageId" value={approval.stageId} />
-            {approval.gateId !== null && <input type="hidden" name="gateId" value={approval.gateId} />}
-            {approval.headSha !== undefined && <input type="hidden" name="headSha" value={approval.headSha} />}
-            <button type="submit" class="approval-approve action-button action-button--primary">Approve</button>
-          </form>
-          <p class="manual-gate-status" role="status" data-manual-gate-status />
-        </div>
-        : <span class="approval-notice">A superuser must approve this item.</span>}
-    </Fragment>
-  );
 }
 
 /** A criterion needs attention when it lacks reviewer approval, or (unless manual) a linked test. A planned case is not a linked test. */
@@ -1322,13 +1290,7 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
               <h3><RepositoryBadge repository={issue.repository} /> · #{issue.number} {issue.title}</h3>
               {gate.notes?.map((note) => <p key={note}>{note}</p>)}
             </div>
-            {canManage ? <form method="post" action="/manual-gates/approve" data-manual-gate-form>
-              <input type="hidden" name="csrf" value={model.csrfToken} />
-              <input type="hidden" name="issueId" value={issue.id} />
-              <input type="hidden" name="stageId" value={gate.stageId} />
-              {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
-              <button type="submit" class="manual-gate-approve action-button action-button--secondary">Done</button>
-            </form> : <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>}
+            {canManage ? <FollowUpDoneForm issueId={issue.id} gate={gate} csrfToken={model.csrfToken} /> : <a class="needs-you-action action-button action-button--secondary" href={issueHref(issue.repository, issue.number)}>Open</a>}
           </li>
         ))}
         {model.questions.map((question) => (
@@ -1338,23 +1300,7 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
               <h3><RepositoryBadge repository={question.repository} /> · #{question.issueNumber} {question.prompt}</h3>
               <p>{question.reason}</p>
             </div>
-            {canManage && question.answerError ? <p role="alert">{question.answerError}</p> : canManage && <form method="post" action={`/questions/${encodeURIComponent(question.id)}/answer`} data-answer-form>
-              <input type="hidden" name="csrf" value={model.csrfToken} />
-              <div class="question-answer-fields">
-                {question.options.length > 0 && <fieldset class="question-options">
-                  <legend>Choose an answer</legend>
-                  {question.options.map((option, optionIndex) => (
-                    <label class="option" key={option.id}>
-                      <input type="radio" name="answer" value={option.id} data-answer-choice required={!question.allowFreeText && optionIndex === 0} />
-                      <span class="option-copy"><span>{option.label}</span>{option.description !== undefined && <span class="option-description">{option.description}</span>}</span>
-                    </label>
-                  ))}
-                </fieldset>}
-                {question.allowFreeText && <label class="free-text">Or write your own answer<input name="freeText" data-answer-free-text /></label>}
-              </div>
-              <button class="answer-button action-button action-button--secondary" type="submit">Answer</button>
-              <p class="answer-status" role="status" data-answer-status />
-            </form>}
+            {canManage && <QuestionAnswerForm question={question} csrfToken={model.csrfToken} />}
           </li>
         ))}
       </ol>}
@@ -1380,7 +1326,7 @@ function needsYouItems(model: DashboardViewModel) {
   const approvals = model.needsYou.flatMap((issue) => issue.approval && !questionIssueIds.has(issue.id) ? [{ issue, approval: issue.approval }] : []);
   const approvalIssueIds = new Set(approvals.map(({ issue }) => issue.id));
   const followUps = model.needsYou.flatMap((issue) => {
-    const gate = issue.manualGates?.find((candidate) => candidate.kind === "follow-up" && candidate.waiting);
+    const gate = waitingFollowUp(issue);
     return gate ? [{ issue, gate }] : [];
   });
   const followUpIssueIds = new Set(followUps.map(({ issue }) => issue.id));

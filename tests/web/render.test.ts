@@ -1,11 +1,14 @@
 import type { StopExplanationView } from "../../src/core/stop-explanation";
 import { describe, expect, test } from "bun:test";
+import { h } from "preact";
+import renderToString from "preact-render-to-string";
 import { EMPTY_DELIVERY } from "../support/delivery-fixture";
 import { renderDashboard } from "../support/render-dashboard";
 import { viewTitle } from "../../src/web/render";
+import { StateCard, type StateCardLive } from "../../src/web/state-card";
 import { BUILD } from "../../src/version";
 import { dashboardCss, graphCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
-import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportViewModel } from "../../src/web/types";
+import type { ActiveRunViewModel, DashboardView, DashboardViewModel, IssueCardViewModel, IssueTodosViewModel, QuestionViewModel, ReportViewModel } from "../../src/web/types";
 
 /** The markup of one Summary section, from its opening <details> to the matching close (rows nest their own). */
 function sectionOf(html: string, key: string): string {
@@ -1825,7 +1828,7 @@ describe("renderDashboard", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
     expect(html).toContain('border-left:16px solid var(--repo-color,var(--line))');
-    expect(html).toContain(".state-card--stopped{border-color:var(--you);background:var(--you);color:var(--on-you)}");
+    expect(html).toContain(".state-card--stopped,.state-card--needs{border-color:var(--you);background:var(--you);color:var(--on-you)}");
     expect(html).toContain('color:var(--stop)');
     expect(html).toContain("Label problems");
     expect(html).toContain('Needs you <span data-needs-you-count="true">(2)</span>');
@@ -2983,7 +2986,9 @@ describe("Approval needed", () => {
     const selected = item("a", 1, { approval: approval("protected-paths"), activity: "review", stageBadge: { name: "Review", icon: null } });
     const html = renderIssueDetails(selected, true);
     const banner = html.slice(html.indexOf("data-approval-banner"), html.indexOf("</section>", html.indexOf("data-approval-banner")));
-    expect(banner).toContain("Approval needed");
+    expect(html).toContain('data-state-card="approval" data-approval-banner');
+    expect(banner).toContain(">Approve protected files</h3>");
+    expect(banner).toContain('<code class="approval-head"> a1a1a1</code>');
     expect(banner).toContain(approval("protected-paths").reason);
     expect(banner).toContain("quality/rules.yml");
     expect(banner).toContain("bunfig.toml");
@@ -2992,6 +2997,13 @@ describe("Approval needed", () => {
     expect(banner).toContain('name="headSha" value="a1a1a1"');
     expect(html.indexOf("data-approval-banner")).toBeGreaterThan(html.indexOf('class="details-header"'));
     expect(html.indexOf("data-approval-banner")).toBeLessThan(html.indexOf('class="item-body"'));
+  });
+
+  test("the approval card's headline names what the approval lets the item do", () => {
+    const headline = (kind: "entry" | "board" | "configured", over: Partial<IssueCardViewModel> = {}) => renderIssueDetails(item("a", 1, { approval: approval(kind), ...over }), true).match(/data-state-card="approval"[^]*?<h3[^>]*>([^<]*)<\/h3>/)?.[1];
+    expect(headline("entry")).toBe("Approve to start Review");
+    expect(headline("board", { stage: "review", stageBadge: { name: "Code review", icon: null } })).toBe("Approve to leave Code review");
+    expect(headline("configured")).toBe("Approve to leave Review");
   });
 
   test("a non-superuser's banner has the reason and the superuser notice and no Approve", () => {
@@ -3030,7 +3042,7 @@ describe("Approval needed", () => {
 
   test("the approval styles use only CSS variables for colour", () => {
     const rules = dashboardCss.split("}").filter((rule) => rule.includes("approval")).map((rule) => `${rule}}`);
-    for (const selector of ["needs-you-approval", "needs-you-item--approval", "approval-banner", "approval-badge"]) {
+    for (const selector of ["needs-you-approval", "needs-you-item--approval", "approval-reason", "approval-badge"]) {
       expect(rules.some((rule) => rule.includes(`.${selector}`))).toBe(true);
     }
     for (const rule of rules) {
@@ -3043,5 +3055,89 @@ describe("Approval needed", () => {
         }
       }
     }
+  });
+});
+
+const cardIssue = (over: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
+  ...parent, state: "active", blocked: false, reason: null, stopExplanation: null, waiting: null, working: false, paused: false, repositoryPaused: false,
+  dependencies: [], children: [], approval: null, manualGates: [], todos: null, activity: null, csrfToken: "csrf", ...over,
+});
+const cardQuestion: QuestionViewModel = {
+  id: "q-1", issueId: "parent", repository: "sample", repositoryColor: 1, issueNumber: 41, issueTitle: "Build", prompt: "Which layout should the page use?",
+  reason: "The issue names two layouts.", options: [{ id: "compact", label: "Compact", description: "One column" }, { id: "wide", label: "Wide" }], allowFreeText: true, answerError: null,
+};
+const cardRun = (over: Partial<ActiveRunViewModel> = {}): ActiveRunViewModel => ({
+  id: "run-1", issueId: "parent", repository: "sample", repositoryColor: 1, issueNumber: 41, issueTitle: "Build", stageId: "implementation", kind: "agent", startedAt: "2026-12-30T10:00:00Z", agent: "Kaveh", ...over,
+});
+const cardTodos = (statuses: readonly IssueTodosViewModel["items"][number]["status"][]): IssueTodosViewModel => ({
+  finished: statuses.filter((status) => status === "done").length, total: statuses.length, skipped: statuses.filter((status) => status === "skipped").length,
+  current: "Write the parser", items: statuses.map((status, index) => ({ id: `t${index}`, text: `Todo ${index}`, status })),
+});
+const renderCard = (issue: IssueCardViewModel, live: StateCardLive = {}, canManage = true) => renderToString(h(StateCard, { issue, id: "item", canManage, live }));
+const cardKind = (html: string) => html.match(/data-state-card="([^"]+)"/)?.[1] ?? null;
+
+describe("the item page's state cards for a person's decision, a run and a parent", () => {
+  test("an agent's question shows its prompt, reason and options, and an Answer form for a superuser", () => {
+    const html = renderCard(cardIssue({ blocked: true }), { question: cardQuestion });
+    expect(cardKind(html)).toBe("question");
+    expect(html).toContain(">Which layout should the page use?</h3>");
+    expect(html).toContain("The issue names two layouts.");
+    expect(html).toContain('action="/questions/q-1/answer"');
+    expect(html).toContain('<span class="option-description">One column</span>');
+    expect(html).toContain("data-answer-free-text");
+    expect(html).toContain(">Answer</button>");
+  });
+
+  test("a reader who is not a superuser sees the question without the form, and a recorded answer error replaces it", () => {
+    expect(renderCard(cardIssue(), { question: cardQuestion }, false)).not.toContain("<form");
+    const failed = renderCard(cardIssue(), { question: { ...cardQuestion, answerError: "The question has no valid choice." } });
+    expect(failed).toContain('<p role="alert">The question has no valid choice.</p>');
+    expect(failed).not.toContain("<form");
+  });
+
+  test("follow-ups show their notes and Done instead of a stop", () => {
+    const html = renderCard(cardIssue({ blocked: true, manualGates: [{ stageId: "cleanup", gateId: "follow-ups", kind: "follow-up", notes: ["Rotate the key", "Tell support"], required: true, waiting: true, approvedBy: null, approvedAt: null }] }));
+    expect(cardKind(html)).toBe("follow-up");
+    expect(html).toContain(">Follow-ups to do</h3>");
+    expect(html).toContain("<li>Rotate the key</li><li>Tell support</li>");
+    expect(html).toContain('<input type="hidden" name="gateId" value="follow-ups"/>');
+    expect(html).toContain(">Done</button>");
+  });
+
+  test("a running item names its agent, the time and the worker, and its current todo with a block per todo", () => {
+    const html = renderCard(cardIssue({ working: true, todos: cardTodos(["done", "done", "in_progress", "pending", "skipped"]) }), { run: cardRun({ machine: "worker-2" }) });
+    expect(cardKind(html)).toBe("working");
+    expect(html).toContain('<span class="state-card-badge" aria-hidden="true">K</span><strong>Kaveh</strong>');
+    expect(html).toContain('datetime="2026-12-30T10:00:00Z"');
+    expect(html).toContain(" · on worker-2");
+    expect(html).toContain(">Write the parser</h3>");
+    expect(html).toContain("<p>2 of 5 done, 1 skipped</p>");
+    expect([...html.matchAll(/data-todo-block="([a-z_]+)"/g)].map((match) => match[1])).toEqual(["done", "done", "in_progress", "pending", "skipped"]);
+  });
+
+  test("more than twenty todos make one bar, and a script step on the coordinator shows the gear and no machine", () => {
+    const html = renderCard(cardIssue({ working: true, activity: "Running tests", todos: cardTodos([...Array.from({ length: 15 }, () => "done" as const), ...Array.from({ length: 6 }, () => "pending" as const)]) }), { run: cardRun({ agent: null, machine: "coordinator" }) });
+    expect(html).toContain('<div class="todo-bar" role="img" aria-label="15 of 21 done"><span style="width:71%;"></span></div>');
+    expect(html).not.toContain("data-todo-block");
+    expect(html).toContain('<span class="state-card-badge" aria-hidden="true">⚙</span><strong>Conveyor</strong>');
+    expect(html).not.toContain(" · on ");
+  });
+
+  test("a running item without todos shows only what it does", () => {
+    const html = renderCard(cardIssue({ working: true, activity: "Reviewing the change" }), { run: cardRun() });
+    expect(html).toContain(">Reviewing the change</h3>");
+    expect(html).not.toContain("data-todo-progress");
+  });
+
+  test("a parent lists its children with how many are done, after its stop card when it is stopped, and none once done", () => {
+    const child = (number: number, over: Partial<IssueCardViewModel["children"][number]> = {}) => ({ id: `c${number}`, repository: "sample", number, title: `Part ${number}`, url: null, satisfied: false, ...over });
+    const children = [child(51, { satisfied: true, station: { index: 4, count: 4, name: "Done" } }), child(52, { signal: "stop" as const, state: "Blocked", station: { index: 2, count: 4, name: "Review" } }), child(53, { signal: "run" as const })];
+    const html = renderIssueDetails(cardIssue({ children, blocked: true, reason: "A child stopped" }));
+    const parentCard = html.slice(html.indexOf('data-state-card="parent"'));
+    expect(html.indexOf('data-state-card="stopped"')).toBeLessThan(html.indexOf('data-state-card="parent"'));
+    expect(parentCard).toContain(">1 of 3 parts done</h3>");
+    expect([...parentCard.matchAll(/class="child-mark child-mark--([a-z]+)" aria-label="([^"]+)"/g)].map((match) => `${match[1]}:${match[2]}`)).toEqual(["done:Done", "stop:Blocked", "run:Open"]);
+    expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="state-card-note"> · Review</span>');
+    expect(renderIssueDetails(cardIssue({ children, state: "done" }))).not.toContain('data-state-card="parent"');
   });
 });

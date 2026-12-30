@@ -4,6 +4,7 @@
 import { render } from "preact";
 
 import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
+import type { StateCardLive } from "../state-card";
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
@@ -43,7 +44,16 @@ function liveDetails(issue: IssueCardViewModel): LiveDetails {
       />
     ),
     track: itemTrack(issue, item),
+    state: itemStateLive(issue),
   };
+}
+
+/** The agent's open question for the item and the item's run, from the live model. */
+function itemStateLive(issue: IssueCardViewModel): StateCardLive {
+  const model = store.state?.model;
+  const question = model ? Object.values(model.questions).find((candidate) => candidate.issueId === issue.id) : undefined;
+  const run = model?.system.activeWork.runs.find((candidate) => candidate.issueId === issue.id);
+  return { ...(question ? { question } : {}), ...(run ? { run } : {}) };
 }
 
 /** The open item's track along its own pipeline; none for an item the live model does not hold. */

@@ -9,7 +9,7 @@ import { reasonSummary } from "./format";
 import { Icon } from "./header";
 import { stateCardKind } from "./state-card-kind";
 import { LocalClock, RelativeTime } from "./times";
-import type { IssueCardViewModel } from "./types";
+import type { ActiveRunViewModel, IssueCardViewModel, IssueRelationViewModel, IssueTodosViewModel, ManualGateViewModel, QuestionViewModel } from "./types";
 
 const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known", reported: "Account, not checked" } as const;
 
@@ -168,12 +168,200 @@ function WaitingCard({ issue, id }: { issue: IssueCardViewModel; id: string }) {
   );
 }
 
+const humanize = (value: string): string => value.replaceAll(/[-_]+/g, " ").replace(/^\w/, (first) => first.toUpperCase());
+
+/** The answer form of an agent's question: its options, a free answer when allowed, and Answer; the recorded error replaces it. */
+export function QuestionAnswerForm({ question, csrfToken }: { question: QuestionViewModel; csrfToken: string }) {
+  if (question.answerError) return <p role="alert">{question.answerError}</p>;
+  return (
+    <form method="post" action={`/questions/${encodeURIComponent(question.id)}/answer`} data-answer-form>
+      <input type="hidden" name="csrf" value={csrfToken} />
+      <div class="question-answer-fields">
+        {question.options.length > 0 && <fieldset class="question-options">
+          <legend>Choose an answer</legend>
+          {question.options.map((option, optionIndex) => (
+            <label class="option" key={option.id}>
+              <input type="radio" name="answer" value={option.id} data-answer-choice required={!question.allowFreeText && optionIndex === 0} />
+              <span class="option-copy"><span>{option.label}</span>{option.description !== undefined && <span class="option-description">{option.description}</span>}</span>
+            </label>
+          ))}
+        </fieldset>}
+        {question.allowFreeText && <label class="free-text">Or write your own answer<input name="freeText" data-answer-free-text /></label>}
+      </div>
+      <button class="answer-button action-button action-button--secondary" type="submit">Answer</button>
+      <p class="answer-status" role="status" data-answer-status />
+    </form>
+  );
+}
+
+/** Why a person must approve, the matched files, the change request, and the Approve button (or who may press it). */
+export function ApprovalBody({ issue, approval, canManage, csrfToken }: { issue: Pick<IssueCardViewModel, "id">; approval: NonNullable<IssueCardViewModel["approval"]>; canManage: boolean; csrfToken: string }) {
+  return (
+    <Fragment>
+      <span class="approval-reason" data-approval-reason>{approval.reason}</span>
+      {approval.paths.length > 0 && <ul class="approval-paths" aria-label="Protected files changed">{approval.paths.map((path) => <li key={path}><code>{path}</code></li>)}</ul>}
+      {approval.changeUrl && <span class="approval-change"><a href={approval.changeUrl} target="_blank" rel="noopener noreferrer">Open the change request ↗</a>{approval.headSha && <code class="approval-head"> {approval.headSha.slice(0, 7)}</code>}</span>}
+      {canManage
+        ? <div class="manual-gate-actions approval-actions">
+          <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+            <input type="hidden" name="csrf" value={csrfToken} />
+            <input type="hidden" name="issueId" value={issue.id} />
+            <input type="hidden" name="stageId" value={approval.stageId} />
+            {approval.gateId !== null && <input type="hidden" name="gateId" value={approval.gateId} />}
+            {approval.headSha !== undefined && <input type="hidden" name="headSha" value={approval.headSha} />}
+            <button type="submit" class="approval-approve action-button action-button--primary">Approve</button>
+          </form>
+          <p class="manual-gate-status" role="status" data-manual-gate-status />
+        </div>
+        : <span class="approval-notice">A superuser must approve this item.</span>}
+    </Fragment>
+  );
+}
+
+/** Done for a waiting Follow-ups acknowledgement, sent as the gate's approval. */
+export function FollowUpDoneForm({ issueId, gate, csrfToken }: { issueId: string; gate: ManualGateViewModel; csrfToken: string }) {
+  return (
+    <form method="post" action="/manual-gates/approve" data-manual-gate-form>
+      <input type="hidden" name="csrf" value={csrfToken} />
+      <input type="hidden" name="issueId" value={issueId} />
+      <input type="hidden" name="stageId" value={gate.stageId} />
+      {gate.gateId !== null && <input type="hidden" name="gateId" value={gate.gateId} />}
+      <button type="submit" class="manual-gate-approve action-button action-button--secondary">Done</button>
+    </form>
+  );
+}
+
+/** The item's waiting Follow-ups acknowledgement, if it has one. */
+export function waitingFollowUp(issue: Pick<IssueCardViewModel, "manualGates">): ManualGateViewModel | undefined {
+  return issue.manualGates?.find((gate) => gate.kind === "follow-up" && gate.waiting);
+}
+
+function QuestionCard({ id, question, canManage, csrfToken }: { id: string; question: QuestionViewModel; canManage: boolean; csrfToken: string }) {
+  return (
+    <section class="state-card state-card--needs" data-state-card="question" aria-labelledby={`${id}-state`}>
+      <div class="state-card-main">
+        <h3 id={`${id}-state`}>{question.prompt}</h3>
+        <p>{question.reason}</p>
+      </div>
+      <div class="state-card-side">
+        {canManage ? <QuestionAnswerForm question={question} csrfToken={csrfToken} /> : <p class="approval-notice">A superuser must answer.</p>}
+      </div>
+    </section>
+  );
+}
+
+/** The approval's headline names what it lets the item do. */
+function approvalHeadline(issue: IssueCardViewModel, approval: NonNullable<IssueCardViewModel["approval"]>): string {
+  if (approval.kind === "protected-paths") return "Approve protected files";
+  const stage = approval.stageId === issue.stage && issue.stageBadge ? issue.stageBadge.name : humanize(approval.stageId);
+  return approval.kind === "entry" ? `Approve to start ${stage}` : `Approve to leave ${stage}`;
+}
+
+function ApprovalCard({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  const approval = issue.approval;
+  if (!approval) return null;
+  return (
+    <section class="state-card state-card--needs" data-state-card="approval" data-approval-banner aria-labelledby={`${id}-state`}>
+      <div class="state-card-main">
+        <h3 id={`${id}-state`}>{approvalHeadline(issue, approval)}</h3>
+        <ApprovalBody issue={issue} approval={approval} canManage={canManage} csrfToken={issue.csrfToken ?? ""} />
+      </div>
+    </section>
+  );
+}
+
+function FollowUpCard({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+  const gate = waitingFollowUp(issue);
+  if (!gate) return null;
+  return (
+    <section class="state-card state-card--needs" data-state-card="follow-up" aria-labelledby={`${id}-state`}>
+      <div class="state-card-main">
+        <h3 id={`${id}-state`}>Follow-ups to do</h3>
+        {gate.notes && gate.notes.length > 0 && <ul class="state-card-list">{gate.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
+      </div>
+      {canManage && <div class="state-card-side manual-gate-actions">
+        <FollowUpDoneForm issueId={issue.id} gate={gate} csrfToken={issue.csrfToken ?? ""} />
+        <p class="manual-gate-status" role="status" data-manual-gate-status />
+      </div>}
+    </section>
+  );
+}
+
+/** Up to this many todos are drawn one block each; a longer list is one bar. */
+const TODO_BLOCKS = 20;
+
+function TodoProgress({ todos }: { todos: IssueTodosViewModel }) {
+  const label = `${todos.finished} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""}`;
+  return (
+    <div class="state-card-side todo-progress" data-todo-progress>
+      <p>{label}</p>
+      {todos.items.length > TODO_BLOCKS
+        ? <div class="todo-bar" role="img" aria-label={label}><span style={{ width: `${Math.round((todos.finished / Math.max(todos.total, 1)) * 100)}%` }} /></div>
+        : <ol class="todo-blocks" aria-label={label}>{todos.items.map((item) => <li key={item.id} class={`todo-block todo-block--${item.status}`} title={item.text} data-todo-block={item.status} />)}</ol>}
+    </div>
+  );
+}
+
+/** The run's agent, its time and machine, the todo in progress, and one block per todo. */
+function WorkingCard({ issue, id, run }: { issue: IssueCardViewModel; id: string; run: ActiveRunViewModel | undefined }) {
+  const todos = issue.todos && issue.todos.total > 0 ? issue.todos : null;
+  const agent = run?.agent ?? null;
+  return (
+    <section class="state-card state-card--working" data-state-card="working" aria-labelledby={`${id}-state`}>
+      <div class="state-card-main">
+        <p class="state-card-run">
+          <span class="state-card-badge" aria-hidden="true">{agent ? agent.slice(0, 1).toUpperCase() : "⚙"}</span>
+          <strong>{agent ?? "Conveyor"}</strong>
+          {run && <> · <RelativeTime value={run.startedAt} /></>}
+          {run?.machine && run.machine !== "coordinator" && <> · on {run.machine}</>}
+        </p>
+        <h3 id={`${id}-state`}>{todos?.current ?? issue.activity ?? "Working"}</h3>
+      </div>
+      {todos && <TodoProgress todos={todos} />}
+    </section>
+  );
+}
+
+/** A parent's children: how many are done, then each with its mark, number, title and stage. */
+export function ChildrenCard({ issue, id }: { issue: IssueCardViewModel; id: string }) {
+  if (issue.children.length === 0 || issue.state === "done") return null;
+  const done = issue.children.filter((child) => child.satisfied).length;
+  return (
+    <section class="state-card state-card--outline" data-state-card="parent" aria-labelledby={`${id}-children`}>
+      <div class="state-card-main">
+        <h3 id={`${id}-children`}>{done} of {issue.children.length} parts done</h3>
+        <ul class="state-card-list state-card-children">{issue.children.map((child) => <ChildRow key={child.id} child={child} />)}</ul>
+      </div>
+    </section>
+  );
+}
+
+function ChildRow({ child }: { child: IssueRelationViewModel }) {
+  return (
+    <li data-child={child.number}>
+      <span class={`child-mark child-mark--${child.satisfied ? "done" : child.signal ?? "wait"}`} aria-label={child.satisfied ? "Done" : child.state ?? "Open"} role="img">{child.satisfied ? "✓" : child.signal === "stop" ? "■" : child.signal === "run" ? "●" : "○"}</span>
+      <a href={`/issues/${encodeURIComponent(child.repository)}/${child.number}`}>#{child.number}</a> {child.title}
+      {child.station && <span class="state-card-note"> · {child.station.name}</span>}
+    </li>
+  );
+}
+
+/** What the live page knows besides the item: the agent's open question for it and its run. */
+export interface StateCardLive {
+  question?: QuestionViewModel;
+  run?: ActiveRunViewModel;
+}
+
 /** The card for the item's state, or nothing when it has none. */
-export function StateCard({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
-  switch (stateCardKind(issue)) {
+export function StateCard({ issue, id, canManage, live = {} }: { issue: IssueCardViewModel; id: string; canManage: boolean; live?: StateCardLive }) {
+  switch (stateCardKind(issue, live.question !== undefined)) {
+    case "question": return live.question ? <QuestionCard id={id} question={live.question} canManage={canManage} csrfToken={issue.csrfToken ?? ""} /> : null;
+    case "approval": return <ApprovalCard issue={issue} id={id} canManage={canManage} />;
+    case "follow-up": return <FollowUpCard issue={issue} id={id} canManage={canManage} />;
     case "stopped": return <StopCard issue={issue} id={id} canManage={canManage} />;
     case "paused": return <PausedCard issue={issue} id={id} canManage={canManage} />;
     case "blocked": return <BlockedCard issue={issue} id={id} />;
+    case "working": return <WorkingCard issue={issue} id={id} run={live.run} />;
     case "waiting": return <WaitingCard issue={issue} id={id} />;
     default: return null;
   }
