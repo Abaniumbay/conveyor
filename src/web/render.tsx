@@ -9,6 +9,7 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
+import { StationPanelItems, TrackBoard, stationDialogId } from "./board-track";
 import { BoardBar, stateParam } from "./board-bar";
 import { boardSearchText } from "./app/derive";
 import { formatDuration, reasonSummary } from "./format";
@@ -69,10 +70,6 @@ function viewHref(view: DashboardView): string {
   if (view === "profile") return "/profile";
   if (view === "notifications") return "/settings/notifications";
   return "/board";
-}
-
-function stationId(value: string): string {
-  return `station-${value.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
 }
 
 function LocalTime({ value }: { value: string }) {
@@ -191,25 +188,6 @@ function partsSummary(parent: IssueCardViewModel): string {
   const done = parent.children.filter((child) => child.satisfied).length;
   const parts = total === 1 ? "part" : "parts";
   return done === total ? `All ${total} ${parts} done` : `${done} of ${total} ${parts} done`;
-}
-
-const FAMILY_SIGNAL_WORDS = { done: "done", run: "running", wait: "waiting", stop: "stopped" } as const;
-
-/** One square per child, done first, then the furthest along: no connecting line, so it never reads as a strike-through. */
-function FamilySquares({ parent }: { parent: IssueCardViewModel }) {
-  const signalOf = (child: IssueRelationViewModel) => child.satisfied ? "done" : child.signal ?? "wait";
-  const children = [...parent.children].sort((left, right) =>
-    Number(right.satisfied) - Number(left.satisfied) || (right.station?.index ?? 0) - (left.station?.index ?? 0));
-  const counts = (Object.keys(FAMILY_SIGNAL_WORDS) as Array<keyof typeof FAMILY_SIGNAL_WORDS>)
-    .map((signal) => ({ signal, count: children.filter((child) => signalOf(child) === signal).length }))
-    .filter((entry) => entry.count > 0);
-  return (
-    <span class="family-squares" role="img" aria-label={counts.map((entry) => `${entry.count} ${FAMILY_SIGNAL_WORDS[entry.signal]}`).join(", ")}>
-      {children.map((child) => (
-        <span class={`family-square family-square--${signalOf(child)}`} title={`#${child.number} ${child.title}${child.station ? ` · ${child.station.name}` : ""}`} key={child.id} />
-      ))}
-    </span>
-  );
 }
 
 export type { DetailTab } from "./item-tabs";
@@ -692,38 +670,12 @@ function boardStations(model: DashboardViewModel): Station[] {
   ];
 }
 
-const infoIcon = <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8" r="6.5" /><path d="M8 7.2v4" /><path d="M8 4.8v.01" /></svg>;
-
-function stationSlug(station: Station): string {
-  return station.id.replace(/[^a-zA-Z0-9_-]/g, "-");
-}
-
-/** Opens the stage's information dialog; usable from its heading and, on a phone, from its label in a row. */
-function StationInfoButton({ station }: { station: Station }) {
-  return <button type="button" class="stage-info card-open" data-dialog-open={`stage-info-${stationSlug(station)}`} aria-haspopup="dialog" aria-label={`About ${station.name}`}>{infoIcon}</button>;
-}
-
-/** A stage's heading on the board: its name, an information button and its count. */
-function StationHeading({ station }: { station: Station }) {
-  const headingId = `stage-${stationSlug(station)}`;
-  return (
-    <section class={`stage${station.kind === "stage" ? "" : ` stage--${station.kind}`}`} id={stationId(station.id)} aria-labelledby={headingId} data-dialog-open={`stage-info-${stationSlug(station)}`}>
-      <header class="stage-heading">
-        {station.icon && <span class="stage-emoji" aria-hidden="true">{station.icon}</span>}
-        <h2 id={headingId}>{station.name}</h2>
-        {station.actors.length > 0 && <span class="stage-head-actors" aria-label={`${station.actors.map((actor) => actor.name).join(", ")} work in ${station.name}`}>{station.actors.slice(0, 2).map((actor) => <AgentAvatar name={actor.name} script={actor.type === "script"} key={`${actor.type}:${actor.name}`} />)}</span>}
-        <StationInfoButton station={station} />
-        <span class="count" data-board-station-count={station.id} data-board-total={station.count} aria-label={`${station.count} issues`}>{station.count}</span>
-      </header>
-    </section>
-  );
-}
 
 /** What a stage is for, who works there and what it has used. */
-function StationDialog({ station }: { station: Station }) {
-  const dialogId = `stage-info-${stationSlug(station)}`;
+function StationDialog({ station, model, canManage }: { station: Station; model: DashboardViewModel; canManage: boolean }) {
+  const dialogId = stationDialogId(station.id);
   return (
-    <dialog class="stage-dialog" id={dialogId} aria-labelledby={`${dialogId}-title`}>
+    <dialog class={`stage-dialog${station.kind === "backlog" ? " stage--backlog" : ""}`} id={dialogId} aria-labelledby={`${dialogId}-title`}>
       <header class="stage-dialog-header">
         <h2 id={`${dialogId}-title`}>{station.icon && <span class="stage-emoji" aria-hidden="true">{station.icon} </span>}{station.name}</h2>
         <form method="dialog"><button type="submit" class="stage-dialog-close" aria-label="Close">×</button></form>
@@ -745,172 +697,16 @@ function StationDialog({ station }: { station: Station }) {
         ?? (station.actors.length > 0 && station.actors.every((actor) => actor.type === "script")
           ? "Runs without an agent, so it uses no tokens."
           : station.kind === "stage" ? "No agent usage recorded yet." : "Not a stage agents work in.")}</p>
+      <StationPanelItems kind={station.kind} issues={station.issues} model={model} canManage={canManage} />
+      {station.kind === "stage" && station.column && <Pagination column={station.column} view="board" />}
     </dialog>
   );
 }
 
-function FoldButton({ target, label }: { target: string; label: string }) {
-  return (
-    <button type="button" class="row-fold" data-row-fold={target} aria-controls={`${target}-cells`} aria-expanded="true" aria-label={`Fold ${label}`} data-fold-label={label}>
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-    </button>
-  );
-}
-
-/** One open parent: its header (the parent itself) and its children, each in its own station's column. */
-function FamilyRow({ parent, stations, canManage }: { parent: IssueCardViewModel; stations: readonly Station[]; canManage: boolean }) {
-  const rowId = `family-${parent.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
-  const dialogId = `issue-${parent.id.replace(/[^a-zA-Z0-9_-]/g, "-")}-${parent.number}`;
-  const done = parent.children.filter((child) => child.satisfied);
-  const doneIds = new Set(done.map((child) => child.id));
-  const stopped = parent.needsAttention || parent.tone === "danger";
-  const parentStation = stations.find((station) => station.issues.some((issue) => issue.id === parent.id));
-  const parentActors = parentStation?.actors ?? [];
-  return (
-    <section class={`board-row family-row repo-color-${parent.repositoryColor}`} data-family-row={parent.id} data-number={parent.number} data-state-word={stateWords(parent)} data-waits={idList(parent.dependencies)} data-parts={idList(parent.children)} aria-label={`#${parent.number} ${parent.title}`}>
-      <div class="row-band">
-      <div class="family-head" data-dialog-open={dialogId} data-filter-card data-board-search={boardSearchText(parent, parentActors)} data-board-repository={parent.repository} data-board-state={stateParam(parent.boardState)} data-board-station={parentStation?.id ?? "backlog"}>
-        <FoldButton target={rowId} label={`the #${parent.number} family`} />
-        <RepositoryBadge repository={parent.repository} />
-        <span class="family-number">#{parent.number}</span>
-        <strong class="family-title" title={parent.title}>{parent.title}</strong>
-        <FamilySquares parent={parent} />
-        <span class="family-progress"><strong>{done.length}/{parent.children.length}</strong> done</span>
-        {stopped && <span class="family-stop" title={parent.reason ?? undefined}><i class="andon andon--stop" aria-hidden="true" />{stateWords(parent)}</span>}
-        <BlocksChip issue={parent} />
-        <button type="button" class="family-details card-open" aria-haspopup="dialog">Details</button>
-      </div>
-      </div>
-      <div class="row-body">
-      <div class="board-cells" id={`${rowId}-cells`}>
-        {stations.map((station) => {
-          const cards = station.kind === "done" ? [] : station.issues.filter((issue) => issue.parent?.id === parent.id && !doneIds.has(issue.id));
-          return (
-          <div class="board-cell" data-board-filter-station={station.id} key={station.id}>
-              {cards.length > 0 && <ol class="issue-list">{cards.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} canManage={canManage} stageLabel={station.name} /></li>)}</ol>}
-              {station.kind === "done" && done.length > 0 && (
-                <ol class="issue-list">{done.map((child) => (
-                  <li key={child.id}>
-                    <a class={`issue issue--compact issue--success repo-color-${parent.repositoryColor}`} href={issueHref(child.repository, child.number)} data-filter-card data-board-search={`${child.title} ${child.number} #${child.number} ${child.repository}`.toLocaleLowerCase()} data-board-repository={child.repository} data-board-state="done">
-                      <span class="issue-kicker"><span class="issue-number">#{child.number}</span>{station && <span class="issue-stage">{station.name}</span>}</span>
-                      <span class="issue-title">{child.title}</span>
-                      <span class="issue-status"><span class="andon andon--run" aria-hidden="true" /><strong>Done</strong></span>
-                    </a>
-                  </li>
-                ))}</ol>
-              )}
-            </div>
-          );
-        })}
-      </div>
-      </div>
-    </section>
-  );
-}
-
-function BacklogCell({ issues, model, canManage, thread }: { issues: readonly IssueCardViewModel[]; model: DashboardViewModel; canManage: boolean; thread: (issue: IssueCardViewModel) => boolean }) {
-  return (
-    <ol class="issue-list" data-backlog-list>
-      {issues.map((issue, index) => (
-        <li class="backlog-row" key={issue.id} data-backlog-id={issue.id} draggable>
-          <IssueCard issue={issue} canManage={canManage} thread={thread(issue)} />
-          {canManage && <div class="reorder" role="group" aria-label={`Reorder issue #${issue.number}`}>
-            {(["up", "down"] as const).map((direction) => {
-              const disabled = direction === "up" ? index === 0 : index === issues.length - 1;
-              return (
-                <form method="post" action="/backlog/reorder" key={direction}>
-                  <input type="hidden" name="csrf" value={model.csrfToken} />
-                  <input type="hidden" name="issueId" value={issue.id} />
-                  <input type="hidden" name="direction" value={direction} />
-                  <button type="submit" aria-label={`Move #${issue.number} ${direction}`} disabled={disabled}>{direction === "up" ? "↑" : "↓"}</button>
-                </form>
-              );
-            })}
-          </div>}
-        </li>
-      ))}
-    </ol>
-  );
-}
-
-/** Compact browser-first filters. The form remains a useful GET fallback when JavaScript is absent. */
-/** What a folded filters header says: how many filters are active and the search text. */
-/**
- * The delivery board: the stations across the top, one foldable row per open parent with its children
- * in their stations, then a row for everything else. A finished family shows only its parent, in Done.
- */
+/** The board: the track with what stands at each station, the Parents row and every station's dialog. */
 function Board({ model }: { model: DashboardViewModel }) {
   const canManage = canManageDashboard(model);
-  const stations = boardStations(model);
-  const openParents: IssueCardViewModel[] = [];
-  for (const station of stations) {
-    if (station.kind === "done") continue;
-    for (const issue of station.issues) if (issue.children.length > 0) openParents.push(issue);
-  }
-  const openIds = new Set(openParents.map((parent) => parent.id));
-  const doneIds = new Set(model.done.issues.map((issue) => issue.id));
-  const inFamilyRow = (issue: IssueCardViewModel) => Boolean(issue.parent && openIds.has(issue.parent.id));
-  // Outside a family row: not an open parent, not in one of their rows, and not a finished family's child.
-  const elsewhere = (station: Station) => station.issues.filter((issue) =>
-    !openIds.has(issue.id) && !inFamilyRow(issue) && !(station.kind === "done" && issue.parent && doneIds.has(issue.parent.id)));
-  const thread = (issue: IssueCardViewModel) => Boolean(issue.parent);
-  const columns = (width: string) => stations.map(() => width).join(" ");
-  const style = `--board-columns:${columns("min(20rem,86vw)")};--board-columns-phone:${columns("calc(100vw - 1.5rem)")}`;
-  return (
-    <>
-    <p class="trace-banner" data-trace-banner role="status" hidden>
-      <span data-trace-text />
-      <button type="button" class="trace-clear action-button action-button--secondary" data-trace-clear>Show everything</button>
-    </p>
-    <section class="board board--rows" aria-label="Delivery board" data-done-total={model.done.totalIssues}>
-      <div class="board-track" style={style}>
-        <div class="board-columns" aria-hidden="true">{stations.map((station) => <span class="board-column" key={station.id} />)}</div>
-        <div class="board-head">{stations.map((station) => <StationHeading station={station} key={station.id} />)}</div>
-        {openParents.map((parent) => <FamilyRow parent={parent} stations={stations} canManage={canManage} key={parent.id} />)}
-        <section class={`board-row other-row${openParents.length === 0 ? " other-row--alone" : ""}`} aria-label="Items without a parent">
-          {openParents.length > 0 && (
-            <div class="row-band">
-              <div class="family-head other-head">
-                <FoldButton target="board-other" label="items without a parent" />
-                <strong class="family-title">Items without a parent</strong>
-              </div>
-            </div>
-          )}
-          <div class="row-body">
-          <div class="board-cells" id="board-other-cells">
-            {stations.map((station) => {
-              const issues = elsewhere(station);
-              const done = station.kind === "done" ? model.done : null;
-              const remaining = done ? done.totalIssues - done.issues.length : 0;
-              const increment = Math.min(20, remaining);
-              return (
-                <div class={`board-cell${station.kind === "backlog" ? " stage--backlog" : ""}`} data-station-cell={station.id} data-board-filter-station={station.id} aria-label={station.name} key={station.id}>
-                  <p class="board-cell-label"><span>{station.icon && <span class="stage-emoji" aria-hidden="true">{station.icon} </span>}{station.name}</span><StationInfoButton station={station} /><span class="count" data-board-station-count={station.id} data-board-total={station.count}>{station.count}</span></p>
-                  {station.kind === "backlog"
-                    ? issues.length > 0 && <BacklogCell issues={issues} model={model} canManage={canManage} thread={thread} />
-                    : issues.length > 0 && <ol class="issue-list">{issues.map((issue) => <li key={issue.id}><IssueCard issue={issue} actors={station.actors} canManage={canManage} thread={thread(issue)} /></li>)}</ol>}
-                  {station.kind === "stage" && station.column && <Pagination column={station.column} view="board" />}
-                  {done && remaining > 0 && (
-                    <form class="load-more" method="get" action="/board">
-                      {model.boardFilters?.repositories.map((repository) => <input type="hidden" name="repo" value={repository} />)}
-                      {model.boardFilters?.q && <input type="hidden" name="q" value={model.boardFilters.q} />}
-                      {model.boardFilters?.state && <input type="hidden" name="state" value={model.boardFilters.state} />}
-                      <input type="hidden" name="doneLimit" value={done.issues.length + increment} />
-                      <button type="submit" class="action-button action-button--secondary">Load {increment} more</button>
-                      <span>{done.issues.length} of {done.totalIssues}</span>
-                    </form>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          </div>
-        </section>
-      </div>
-      {stations.map((station) => <StationDialog station={station} key={station.id} />)}
-    </section>
-    </>
-  );
+  return <TrackBoard model={model} canManage={canManage}>{boardStations(model).map((station) => <StationDialog station={station} model={model} canManage={canManage} key={station.id} />)}</TrackBoard>;
 }
 
 const GRAPH_NODE_WIDTH = 248;
@@ -1582,52 +1378,6 @@ function stateSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
   return "wait";
 }
 
-function Line({ model }: { model: DashboardViewModel }) {
-  const stations = [
-    { id: "backlog", name: "Backlog", count: model.backlog.length, issues: model.backlog },
-    ...model.stages.map((stage) => ({ id: stage.id, name: stage.name, count: stage.totalIssues, issues: stage.issues })),
-    { id: "done", name: "Done", count: model.done.totalIssues, issues: model.done.issues },
-  ];
-  return (
-    <nav class="line" aria-labelledby="line-heading">
-      <h2 id="line-heading">
-        <button type="button" class="line-toggle" data-line-toggle aria-expanded="true" aria-controls="line-stations">
-          The line
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2>
-      <div class="line-body">
-      <ol id="line-stations">
-        {stations.map((station) => {
-          const signalCounts = station.issues.reduce<Record<"run" | "wait" | "stop", number>>((counts, issue) => {
-            counts[issueSignal(issue)] += 1;
-            return counts;
-          }, { run: 0, wait: 0, stop: 0 });
-          const signals = (["run", "wait", "stop"] as const).filter((signal) => signalCounts[signal] > 0);
-          const running = station.issues.some((issue) => issue.working);
-          return (
-            <li class={`line-station${running ? " line-station--running" : ""}`} key={station.id}>
-              <a href={`#${stationId(station.id)}`} data-station-link={station.id}>
-                <span class="line-station-name">{station.name}</span>
-                <span class="line-station-state">
-                  <strong data-board-line-count={station.id} data-board-total={station.count}>{station.count}</strong>
-                  <span class="andon-signals" aria-label={`${station.name} state signals`}>
-                    {signals.map((signal) => {
-                      const label = signal === "run" ? "running" : signal === "wait" ? "waiting" : "stopped";
-                      return <span class="andon-count" data-board-signal-count={signal} data-board-station={station.id} data-board-total={signalCounts[signal]} aria-label={`${signalCounts[signal]} ${label}`} key={signal}><i class={`andon andon--${signal}`} aria-hidden="true" /><small>{signalCounts[signal]}</small></span>;
-                    })}
-                  </span>
-                </span>
-              </a>
-            </li>
-          );
-        })}
-      </ol>
-      </div>
-    </nav>
-  );
-}
-
 /** What System in the Setup menu shows: the server, the runners and their work, the workers and the total usage. */
 function SystemPanel({ model }: { model: DashboardViewModel }) {
   const { runnerCount, runnerCapacity, runs } = model.activeWork;
@@ -1801,7 +1551,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /><Line model={model} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog

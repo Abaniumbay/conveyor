@@ -242,7 +242,9 @@ describe("buildRepositorySummaries", () => {
     expect(board.repositories.find((repository) => repository.id === "alpha")?.pause).toMatchObject({ actor: "operator", reason: "CI budget" });
     expect(board.stages.flatMap((stage) => stage.issues).find((card) => card.id === "running")).toMatchObject({ repositoryPaused: true, working: true });
     expect(boardHtml).toContain('href="/repositories"');
-    expect(boardHtml).toContain("Repository paused");
+    // The board's repository menu marks the paused repository.
+    const menuEntry = boardHtml.slice(boardHtml.indexOf('data-filter-repository="alpha"'));
+    expect(menuEntry.slice(0, menuEntry.indexOf("</label>"))).toContain('class="repository-menu-note">Paused</span>');
     expect(readerList).toContain("owner/alpha");
     expect(superuserList).toContain("owner/alpha");
     expect(readerDetail).toContain("Recently delivered");

@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, ItemState, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { ActiveRunViewModel, DashboardAccountViewModel, DashboardViewModel, ItemState, FindingViewModel, GraphViewModel, IssueCardViewModel, IssueConversationMessageViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, SkippedReviewViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -59,15 +59,144 @@ export function boardStateCounts(
   selection: Pick<BoardSelection, "repositoryIds" | "q">,
 ): Record<ItemState, number> {
   const counts: Record<ItemState, number> = { "needs-you": 0, working: 0, blocked: 0, waiting: 0 };
-  const repositories = new Set(selection.repositoryIds);
-  const words = selection.q.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  const matches = boardFilterMatch({ repositories: selection.repositoryIds, q: selection.q });
   for (const item of items) {
     const state = itemState(item, questions);
-    if (!onTrack(item, state) || (repositories.size > 0 && !repositories.has(item.repository))) continue;
-    const text = boardSearchText(item);
-    if (words.every((word) => text.includes(word))) counts[state] += 1;
+    if (onTrack(item, state) && matches(item)) counts[state] += 1;
   }
   return counts;
+}
+
+type SearchableCard = Parameters<typeof boardSearchText>[0] & Pick<IssueCardViewModel, "repository">;
+
+/** Whether an item passes the board's repository filter and every word of its search. */
+export function boardFilterMatch(filters: { repositories: readonly string[]; q: string } | undefined): (issue: SearchableCard) => boolean {
+  const repositories = new Set(filters?.repositories ?? []);
+  const words = (filters?.q ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return (issue) => {
+    if (repositories.size > 0 && !repositories.has(issue.repository)) return false;
+    const text = boardSearchText(issue);
+    return words.every((word) => text.includes(word));
+  };
+}
+
+/** A station on the board's track: what it counts, how its circle is filled and how wide it is. */
+export interface BoardTrackStation {
+  id: string;
+  name: string;
+  kind: "backlog" | "stage" | "done";
+  count: number;
+  /** How many of them the repository filter and the search leave. */
+  matching: number;
+  /** Orange when an item there needs you, otherwise blue while one is worked on. */
+  fill: "needs-you" | "working" | "none";
+  working: number;
+  weight: number;
+}
+
+/**
+ * Each station's share of the track's width: an empty station 0.48, Done 0.6, a station with more than two
+ * items worked on 2.1, the one with the most items among the others 1.25, and any other station 1.
+ */
+export function stationWeights(stations: readonly { count: number; working: number; done: boolean }[]): number[] {
+  const weights: number[] = stations.map((station) => station.done ? 0.6 : station.count === 0 ? 0.48 : station.working > 2 ? 2.1 : 1);
+  let largest = -1;
+  stations.forEach((station, index) => {
+    if (weights[index] === 1 && (largest < 0 || station.count > stations[largest]!.count)) largest = index;
+  });
+  if (largest >= 0) weights[largest] = 1.25;
+  return weights;
+}
+
+type TrackCard = Pick<IssueCardViewModel, "boardState" | "children" | "working"> & SearchableCard;
+
+/** Whether section 1 puts an unfinished card on the track: an open parent only when it needs you. */
+export function countedOnTrack(issue: Pick<IssueCardViewModel, "boardState" | "children">): boolean {
+  return Boolean(issue.boardState) && (issue.children.length === 0 || issue.boardState === "needs-you");
+}
+
+/** Backlog, the stages in order and Done, each with the items that stand at it by section 1. */
+export function boardTrack(view: {
+  backlog: readonly TrackCard[];
+  stages: readonly { id: string; name: string; issues: readonly TrackCard[] }[];
+  done: { totalIssues: number; issues: readonly SearchableCard[] };
+  boardFilters?: { repositories: readonly string[]; q: string };
+}): BoardTrackStation[] {
+  const matches = boardFilterMatch(view.boardFilters);
+  const open = [
+    { id: "backlog", name: "Backlog", kind: "backlog" as const, issues: view.backlog },
+    ...view.stages.map((stage) => ({ id: stage.id, name: stage.name, kind: "stage" as const, issues: stage.issues })),
+  ].map(({ issues, ...station }) => {
+    const counted = issues.filter(countedOnTrack);
+    const working = counted.filter((issue) => issue.boardState === "working").length;
+    const fill = counted.some((issue) => issue.boardState === "needs-you") ? "needs-you" as const : working > 0 ? "working" as const : "none" as const;
+    return { ...station, count: counted.length, matching: counted.filter(matches).length, fill, working };
+  });
+  // Done holds the most recent finished items; with a filter it counts the ones loaded.
+  const done = { id: "done", name: "Done", kind: "done" as const, count: view.done.totalIssues, matching: view.done.issues.filter(matches).length, fill: "none" as const, working: 0 };
+  const stations = [...open, done];
+  const weights = stationWeights(stations.map((station) => ({ count: station.count, working: station.working, done: station.kind === "done" })));
+  return stations.map((station, index) => ({ ...station, weight: weights[index] ?? 1 }));
+}
+
+/** Why a waiting item waits, in the order its chips are drawn. */
+export type WaitKind = "paused" | "repository-paused" | "ci" | "wait" | "queued";
+const WAIT_ORDER: readonly WaitKind[] = ["paused", "repository-paused", "ci", "wait", "queued"];
+
+/** A waiting chip's reason by the first rule that applies: its text, or the time it has waited since. */
+export function waitReason(issue: Pick<IssueCardViewModel, "paused" | "repositoryPaused" | "waiting" | "indicators">): { kind: WaitKind; text: string; since?: string } {
+  if (issue.paused) return { kind: "paused", text: "Paused" };
+  if (issue.repositoryPaused) return { kind: "repository-paused", text: "Repo paused" };
+  if (issue.waiting?.kind === "waiting") {
+    const ci = issue.indicators.find((indicator) => indicator.id === "ci" && indicator.state === "running");
+    return ci ? { kind: "ci", text: ci.progress } : { kind: "wait", text: "", since: issue.waiting.since };
+  }
+  return { kind: "queued", text: "" };
+}
+
+/** The open dependency a blocked item names, and how many more it waits for. */
+export function blockedBy(issue: Pick<IssueCardViewModel, "dependencies">): { number: number; more: number } | null {
+  const open = issue.dependencies.filter((dependency) => !dependency.satisfied);
+  return open[0] ? { number: open[0].number, more: open.length - 1 } : null;
+}
+
+/** Up to this many blocked and waiting chips stand under a station; the rest are counted. */
+export const STATION_CHIPS = 3;
+
+/**
+ * What stands under a station: its working cards, then at most three blocked and three waiting chips with
+ * the rest counted. Items that need you stand above the track, and open parents in the Parents row.
+ */
+export function stationItems<T extends Pick<IssueCardViewModel, "boardState" | "children" | "paused" | "repositoryPaused" | "waiting" | "indicators">>(issues: readonly T[]) {
+  const shown = issues.filter((issue) => issue.children.length === 0);
+  const blocked = shown.filter((issue) => issue.boardState === "blocked");
+  const waiting = shown.filter((issue) => issue.boardState === "waiting")
+    .map((issue, index) => ({ issue, index, order: WAIT_ORDER.indexOf(waitReason(issue).kind) }))
+    .sort((a, b) => a.order - b.order || a.index - b.index)
+    .map(({ issue }) => issue);
+  return {
+    working: shown.filter((issue) => issue.boardState === "working"),
+    blocked: blocked.slice(0, STATION_CHIPS),
+    moreBlocked: Math.max(0, blocked.length - STATION_CHIPS),
+    waiting: waiting.slice(0, STATION_CHIPS),
+    moreWaiting: Math.max(0, waiting.length - STATION_CHIPS),
+  };
+}
+
+/** The selection bar's sentence for an item: who works on it and since when, what holds it up, or why it waits. */
+export function selectionSentence(
+  issue: Pick<IssueCardViewModel, "boardState" | "reason" | "dependencies" | "paused" | "repositoryPaused" | "waiting" | "indicators">,
+  run: Pick<ActiveRunViewModel, "agent" | "startedAt"> | undefined,
+): { text: string; since?: string; nextCheckAt?: string } {
+  if (issue.boardState === "working") return run ? { text: run.agent ?? "Conveyor", since: run.startedAt } : { text: "Working" };
+  if (issue.boardState === "needs-you") return { text: issue.reason ?? "Needs you" };
+  const by = issue.boardState === "blocked" ? blockedBy(issue) : null;
+  if (by) return { text: `Blocked by ${by.number}${by.more > 0 ? ` and ${by.more} more` : ""}` };
+  const reason = waitReason(issue);
+  if (reason.kind === "paused") return { text: "Paused" };
+  if (reason.kind === "repository-paused") return { text: "Repository paused" };
+  if (issue.waiting?.kind === "waiting") return issue.waiting.nextCheckAt ? { text: issue.waiting.reason, nextCheckAt: issue.waiting.nextCheckAt } : { text: issue.waiting.reason };
+  return { text: "Queued" };
 }
 
 /** The board's filters as the address gives them, and the state counts they leave. */

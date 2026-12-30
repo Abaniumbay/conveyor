@@ -2,11 +2,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach } from "bun:test";
+import { h } from "preact";
+import renderToString from "preact-render-to-string";
 
 import { ConveyorService } from "../../src/app/service";
 import type { ConveyorConfig } from "../../src/config/load";
 import { configSchema } from "../../src/config/schema";
 import { ConveyorStore } from "../../src/db/store";
+import { boardSelectionFromUrl, boardViewModel } from "../../src/web/app/derive";
+import { normalizeDashboard } from "../../src/web/model";
+import { StateCard } from "../../src/web/state-card";
 import { dashboardViews } from "./dashboard";
 import { renderDashboard } from "./render-dashboard";
 
@@ -80,5 +85,19 @@ export async function fixture(options: { workers?: boolean } = {}) {
     const board = dashboard();
     return [board.stages.some((stage) => stage.issues.some((entry) => entry.number === number)) && "stage", board.backlog.some((entry) => entry.number === number) && "backlog", board.done.issues.some((entry) => entry.number === number) && "done"].filter(Boolean);
   };
-  return { config, store, service, workers, worker, issue, running, current, lease, dashboard, card, cards, entry, article, placements, html: () => renderDashboard(dashboard()) };
+  /** The item page's state card, with the item's Active work entry as the browser hands it over (`machine` replaces the entry's). */
+  const stateCard = (number: number, machine?: string | null) => {
+    const found = dashboard().activeWork.runs.find((run) => run.issueNumber === number);
+    const run = found && machine !== undefined ? { ...found, machine } : found;
+    return renderToString(h(StateCard, { issue: card(number), id: "item", canManage: true, live: run ? { run } : {} }));
+  };
+  /** The board the browser draws from the live model. */
+  const liveBoard = () => {
+    const model = dashboard();
+    return renderDashboard(boardViewModel({
+      model: normalizeDashboard(model), account: { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" }, csrfToken: model.csrfToken,
+      selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/board")),
+    }));
+  };
+  return { config, store, service, workers, worker, issue, running, current, lease, dashboard, card, cards, entry, article, placements, stateCard, liveBoard, html: () => renderDashboard(dashboard()) };
 }

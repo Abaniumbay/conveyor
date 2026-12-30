@@ -708,7 +708,7 @@ async function expectNonScrollerContentToFitPhoneViewport(
   width: number,
 ): Promise<void> {
   const outsideViewport = await page.evaluate(() => {
-    const intentionalHorizontalScrollers = ".board,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
+    const intentionalHorizontalScrollers = ".board,.track,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
     const root = document.documentElement;
     const previousScrollTop = window.scrollY;
     window.scrollTo({ top: root.scrollHeight });
@@ -819,20 +819,14 @@ async function verifyStickyThemeBackgrounds(page: Page): Promise<void> {
 }
 
 async function scrollBoardAndExpectSticky(page: Page): Promise<void> {
-  const scroll = await page.locator(".board.board--rows").evaluate((board) => {
-    board.scrollTop = 2_000;
-    return { maximum: board.scrollHeight - board.clientHeight, top: board.scrollTop };
+  // The board's track and its cards scroll with the page, under the sticky header.
+  const scroll = await page.evaluate(() => {
+    window.scrollTo(0, 2_000);
+    return { maximum: document.documentElement.scrollHeight - window.innerHeight, top: window.scrollY };
   });
-  if (scroll.maximum < 2_000 || scroll.top < 1_900)
-    throw new Error(`The populated board did not scroll about 2000px: ${JSON.stringify(scroll)}`);
+  if (Math.abs(scroll.top - Math.min(2_000, scroll.maximum)) > 1)
+    throw new Error(`The populated board did not scroll with the page: ${JSON.stringify(scroll)}`);
   await expectStickyDashboard(page);
-  const stage = await page.locator(".board-head").evaluate((head) => {
-    const bounds = head.getBoundingClientRect();
-    return { bottom: bounds.bottom, top: bounds.top };
-  });
-  const viewportHeight = await page.evaluate(() => window.innerHeight);
-  if (stage.top < 0 || stage.bottom > viewportHeight)
-    throw new Error(`The scrolled board stage header is not visible: ${JSON.stringify(stage)}`);
 }
 
 async function scrollPhoneBoardAndExpectSticky(page: Page): Promise<void> {
@@ -843,8 +837,8 @@ async function scrollPhoneBoardAndExpectSticky(page: Page): Promise<void> {
       top: window.scrollY,
     };
   });
-  if (scroll.maximum < 2_000 || scroll.top < 1_900)
-    throw new Error(`The populated phone board did not scroll about 2000px: ${JSON.stringify(scroll)}`);
+  if (Math.abs(scroll.top - Math.min(2_000, scroll.maximum)) > 1)
+    throw new Error(`The populated phone board did not scroll with the page: ${JSON.stringify(scroll)}`);
   await expectStickyDashboard(page, 100);
 }
 
@@ -907,18 +901,15 @@ async function verifyAnchorOffset(page: Page, baseUrl: string): Promise<void> {
 
   await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
   await stabilize(page);
-  const stationLink = page.locator("[data-station-link]").first();
-  const stationTarget = await stationLink.getAttribute("href");
-  if (!stationTarget?.startsWith("#"))
-    throw new Error("Expected the board to provide a line-station anchor link.");
-  await stationLink.focus();
+  // A station's name and count on the track open its dialog from the keyboard.
+  const stationButton = page.locator(".track-station-button").first();
+  const stationDialog = await stationButton.getAttribute("data-dialog-open");
+  if (!stationDialog)
+    throw new Error("Expected the track's station button to name its dialog.");
+  await stationButton.focus();
   await page.keyboard.press("Enter");
-  const station = await page.locator(stationTarget).evaluate((target) => {
-    const sticky = document.querySelector<HTMLElement>(".dashboard-sticky")!;
-    return { targetTop: target.getBoundingClientRect().top, stickyBottom: sticky.getBoundingClientRect().bottom };
-  });
-  if (station.targetTop < station.stickyBottom)
-    throw new Error(`Station anchor landed beneath sticky navigation: ${JSON.stringify(station)}`);
+  await page.locator(`dialog#${stationDialog}[open]`).waitFor();
+  await page.keyboard.press("Escape");
 }
 
 async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
@@ -972,16 +963,13 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
         );
       }
       if (name === "board") {
-        // On a phone the board lists its stages top to bottom: nothing scrolls sideways, and every stage
-        // with items is on the page.
-        const phoneBoard = await page.locator(".board").evaluate((board) => ({
-          sideways: board.scrollWidth > board.clientWidth + 1,
-          hidden: [...board.querySelectorAll<HTMLElement>("[data-station-cell]")]
-            .filter((cell) => cell.querySelector("article.issue") && cell.getBoundingClientRect().width === 0)
-            .map((cell) => cell.dataset.stationCell),
+        // On a phone the page never scrolls sideways; only the track does, inside itself, and it holds every station.
+        const phoneBoard = await page.evaluate(() => ({
+          sideways: document.documentElement.scrollWidth > window.innerWidth + 1,
+          stations: document.querySelectorAll(".board .track-station").length,
         }));
-        if (phoneBoard.sideways || phoneBoard.hidden.length > 0)
-          throw new Error(`Board on a phone scrolls sideways or hides stages: ${JSON.stringify(phoneBoard)}`);
+        if (phoneBoard.sideways || phoneBoard.stations === 0)
+          throw new Error(`Board on a phone scrolls sideways or shows no stations: ${JSON.stringify(phoneBoard)}`);
         await expectReachableElement(page.locator(".setup-menu > summary"), "Setup in the navigation bar");
       }
       if (name === "reports")
@@ -1126,8 +1114,7 @@ async function main(): Promise<void> {
     await capture(page, baseUrl, "board", "/board", [
       "Needs you",
       "Which migration path should the team use?",
-      "Ship a reliable dashboard overview",
-      "No split",
+      "Implementation",
       "All repositories",
       "Working",
       PHONE_OVERFLOW_REPOSITORY,
@@ -1147,7 +1134,7 @@ async function main(): Promise<void> {
     await capture(page, baseUrl, "board-filtered", "/board?repo=demo&q=dashboard", [
       "Needs you",
       "Clear",
-      "Ship a reliable dashboard overview",
+      "Showing",
     ]);
     await expectReachableElement(page.locator("[data-sticky-filter-summary]"), "Sticky filter summary");
     // The Workers section of the connection popover, and the demo worker's own page (#924).

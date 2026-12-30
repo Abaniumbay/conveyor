@@ -10,7 +10,7 @@ cleanFixtures();
 afterEach(() => { jest.useRealTimers(); });
 
 describe("the machine of a running step", () => {
-  test("AC-1.1 AC-3.1 a card and an Active work entry name the worker whose lease runs the step", async () => {
+  test("AC-1.1 AC-3.1 the item page and an Active work entry name the worker whose lease runs the step", async () => {
     const t = await fixture();
     const pi = t.worker("pi");
     t.running(31); t.running(27);
@@ -18,9 +18,9 @@ describe("the machine of a running step", () => {
     expect(t.card(31).machine).toBe("pi");
     expect(t.entry(31).machine).toBe("pi");
     const page = t.html();
-    expect(t.article(page, 31)).toContain("<strong>pi</strong>");
-    expect(t.article(page, 31)).not.toContain("coordinator");
-    expect(t.article(page, 27)).not.toContain("<strong>pi</strong>");
+    expect(t.stateCard(31)).toContain(" · on pi");
+    expect(t.stateCard(31)).not.toContain("coordinator");
+    expect(t.stateCard(27)).not.toContain(" on ");
     expect(page).toContain(`class="active-work-machine"`);
     t.store.close();
   });
@@ -44,12 +44,10 @@ describe("the machine of a running step", () => {
     t.store.upsertIssue({ id: id(25), repositoryId: "repo", sourceNumber: 25, sourceUrl: "https://github.com/owner/my-app/issues/25", title: "Done", body: "", sourceState: "closed", sourceStateReason: "done", labels: ["conveyor"], sourceUpdatedAt: "2026-12-20T00:00:00Z" });
     t.lease(pi.id, 31);
     expect([31, 33, 25].map((number) => t.placements(number))).toEqual([["stage"], ["backlog"], ["done"]]);
-    const page = t.html();
     for (const number of [31, 33, 25]) {
       expect(t.card(number).machine).toBeNull();
-      expect(t.article(page, number)).not.toContain("issue-machine");
-      expect(t.article(page, number)).not.toContain("<strong>pi</strong>");
-      expect(t.article(page, number)).not.toContain("coordinator");
+      expect(t.stateCard(number)).not.toContain(" on ");
+      expect(t.stateCard(number)).not.toContain("coordinator");
     }
     t.store.close();
   });
@@ -157,14 +155,16 @@ describe("the machine of a running step", () => {
     t.store.close();
   });
 
-  test("AC-2.1 AC-4.1 a running step with no lease runs on the coordinator, on the card and in Active work", async () => {
+  test("AC-2.1 AC-4.1 a running step with no lease runs on the coordinator, in Active work, and the item page names no worker", async () => {
     const t = await fixture();
     t.worker("pi");
     t.running(27);
     expect([t.card(27).machine, t.entry(27).machine]).toEqual(["coordinator", "coordinator"]);
     const page = t.html();
-    const start = page.indexOf(`data-issue-id="${id(27)}"`);
-    expect(page.slice(start, page.indexOf("</article>", start))).toContain("coordinator");
+    const status = page.slice(page.indexOf('class="runner-status"'));
+    const row = status.split("<li").find((entry) => entry.includes('/issues/repo/27"')) ?? "";
+    expect(row).toContain("<strong>coordinator</strong>");
+    expect(t.stateCard(27)).not.toContain(" on ");
     t.store.close();
   });
 
@@ -238,23 +238,24 @@ describe("a step that waits for a worker", () => {
     return issueId;
   };
 
-  const waitingLine = (t: Awaited<ReturnType<typeof fixture>>, page: string, number: number) => t.article(page, number)!.match(/<p class="issue-waiting worker-wait">.*?<\/p>/)?.[0] ?? "";
+  /** The title of the item's chip on the board the browser draws, which holds its whole reason. */
+  const chipTitle = (t: Awaited<ReturnType<typeof fixture>>, page: string, number: number) => t.article(page, number)?.match(/ title="([^"]*)"/)?.[1] ?? "";
   const occurrences = (text: string, part: string) => text.split(part).length - 1;
   const SINCE = "2026-12-20T02:00:00.000Z";
 
-  test("AC-6.1 AC-7.1 each card says since when and what is missing, once", async () => {
+  test("AC-6.1 AC-7.1 each chip says since when and what is missing, once", async () => {
     const t = await fixture();
     const messages = ["every worker that fits is busy", "no worker is connected", "no worker has the harness claude-code"];
     messages.forEach((missing, index) => park(t, 41 + index, `Waiting for a worker: ${missing}`, 3_600_000));
-    const page = t.html();
+    const page = t.liveBoard();
     messages.forEach((missing, index) => {
       const card = t.card(41 + index);
       expect(card.waiting).toMatchObject({ kind: "waiting", missing, since: SINCE, reason: `Waiting for a worker: ${missing}` });
       expect(card.machine).toBeNull();
-      const line = waitingLine(t, page, 41 + index);
-      expect(occurrences(line, missing)).toBe(1);
-      expect(occurrences(line, "Waiting for a worker:")).toBe(1);
-      expect(line).toContain(`<time datetime="${SINCE}"`);
+      const title = chipTitle(t, page, 41 + index);
+      expect(occurrences(title, missing)).toBe(1);
+      expect(occurrences(title, "Waiting for a worker:")).toBe(1);
+      expect(t.article(page, 41 + index)).toContain(`<time class="chip-reason" datetime="${SINCE}"`);
     });
     t.store.close();
   });
@@ -299,9 +300,9 @@ describe("a step that waits for a worker", () => {
     const t = await fixture({ workers: false });
     park(t, 41, "Waiting for a worker: every worker that fits is busy", 3_600_000);
     expect("missing" in t.card(41).waiting!).toBe(false);
-    const page = t.html();
-    expect(t.article(page, 41)).toContain('<p class="issue-waiting">');
-    expect(t.article(page, 41)).not.toContain("worker-wait");
+    // The item page says the whole reason as its headline, with no part split off.
+    expect(t.stateCard(41)).toContain(">Waiting for a worker: every worker that fits is busy</h3>");
+    expect(chipTitle(t, t.liveBoard(), 41)).toContain("Waiting for a worker: every worker that fits is busy");
     expect("missing" in t.dashboard(t.card(41).id).selectedIssue!.waiting!).toBe(false);
     t.store.close();
   });
@@ -330,11 +331,12 @@ describe("a step that waits for a worker", () => {
     t.store.replaceRelationships(blocked, null, [blocker]);
     expect(t.card(41).waiting).toMatchObject({ reason: "Waiting for CI", since: SINCE });
     expect(t.card(45).waiting).toMatchObject({ reason: "Waiting for dependencies: #44", since: t.store.getStageState(blocked)!.updatedAt });
-    const page = t.html();
+    const page = t.liveBoard();
     for (const number of [41, 45]) {
       expect("missing" in t.card(number).waiting!).toBe(false);
-      expect(t.article(page, number)).not.toContain("worker-wait");
+      expect(t.article(page, number)).not.toBeNull();
       expect(t.article(page, number)).not.toContain("worker");
+      expect(t.stateCard(number)).not.toContain("worker");
     }
     t.store.close();
   });

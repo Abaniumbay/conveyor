@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardStateCounts, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { blockedBy, boardFilterMatch, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -462,6 +462,124 @@ describe("childrenPerStation", () => {
   test("leaves out a child without a station, and one whose line has another length", () => {
     expect(childrenPerStation([{}, { station: { index: 1, count: 5 } }], 4)).toEqual([0, 0, 0, 0]);
   });
+});
+
+describe("stationWeights", () => {
+  const open = (count: number, working = 0) => ({ count, working, done: false });
+  test("an empty station takes 0.48", () => expect(stationWeights([open(0), open(1)])[0]).toBe(0.48));
+  test("Done takes 0.6, also when it holds the most items", () => expect(stationWeights([open(1), { count: 40, working: 0, done: true }])[1]).toBe(0.6));
+  test("a station with more than two items worked on takes 2.1", () => expect(stationWeights([open(3, 3), open(1)])[0]).toBe(2.1));
+  test("the station with the most items among the rest takes 1.25 and the others 1", () => expect(stationWeights([open(2), open(5, 2), open(9, 3), open(1)])).toEqual([1, 1.25, 2.1, 1]));
+});
+
+describe("boardTrack", () => {
+  test("lists Backlog, the stages in line order and Done, each counting the items section 1 puts there", () => {
+    const parentItem = item(5, { placement: "stage", column: "review", children: [{ id: "github:owner/repo#6", repository: "repo", number: 6, title: "Part", url: null, satisfied: false }] });
+    const view = board([item(1), item(2, { placement: "stage", column: "implementation", working: true }), item(3, { placement: "stage", column: "implementation", needsYou: true }), parentItem, item(7, { placement: "done", state: "done" })]);
+    expect(boardTrack(view).map(({ id, count, fill, working }) => ({ id, count, fill, working }))).toEqual([
+      { id: "backlog", count: 1, fill: "none", working: 0 },
+      { id: "stage:implementation", count: 2, fill: "needs-you", working: 1 },
+      { id: "stage:review", count: 0, fill: "none", working: 0 },
+      { id: "done", count: view.done.totalIssues, fill: "none", working: 0 },
+    ]);
+  });
+});
+
+describe("boardTrack with filters", () => {
+  test("counts at each station the items the repository and search filters leave, and in Done the loaded ones", () => {
+    const view = board([item(1, { title: "Login page" }), item(2, { title: "Logout" }), item(3, { title: "Login API", repository: "other" }), item(4, { placement: "done", state: "done", title: "Login done" })]);
+    const stations = boardTrack({ ...view, boardFilters: { repositories: ["repo"], q: "login" } });
+    expect(stations.map(({ id, count, matching }) => ({ id, count, matching }))).toEqual([
+      { id: "backlog", count: 3, matching: 1 },
+      { id: "stage:implementation", count: 0, matching: 0 },
+      { id: "stage:review", count: 0, matching: 0 },
+      { id: "done", count: view.done.totalIssues, matching: 1 },
+    ]);
+  });
+});
+
+describe("boardFilterMatch", () => {
+  const card = (repository: string, title: string) => ({ ...item(1, { repository, title }), searchActors: [] });
+  test("without filters every item matches", () => expect(boardFilterMatch(undefined)(card("repo", "Any"))).toBe(true));
+  test("an item of another repository does not match", () => expect(boardFilterMatch({ repositories: ["repo"], q: "" })(card("other", "Any"))).toBe(false));
+  test("an item matches only when its search text holds every word", () => {
+    const matches = boardFilterMatch({ repositories: [], q: "sign  page" });
+    expect(matches(card("repo", "Sign-in page"))).toBe(true);
+    expect(matches(card("repo", "Sign-in form"))).toBe(false);
+  });
+});
+
+describe("countedOnTrack", () => {
+  const part = { id: "part", repository: "repo", number: 9, title: "Part", url: null, satisfied: false };
+  test("counts an item with a board state", () => expect(countedOnTrack({ boardState: "waiting", children: [] })).toBe(true));
+  test("leaves out a finished item, which has none", () => expect(countedOnTrack({ children: [] })).toBe(false));
+  test("leaves out an open parent that does not need you", () => expect(countedOnTrack({ boardState: "working", children: [part] })).toBe(false));
+  test("counts an open parent that needs you", () => expect(countedOnTrack({ boardState: "needs-you", children: [part] })).toBe(true));
+});
+
+const indicator = (id: string, state: "running" | "passing", progress: string) => ({
+  id, label: id.toUpperCase(), state, symbol: "●", stateWord: state, progress, detail: "", url: null, observedAt: "2026-12-30T10:00:00Z", reference: null, entries: [],
+});
+const wait = (kind: "waiting" | "queued") => ({ kind, reason: kind === "waiting" ? "Waiting for CI" : "repo slots busy", since: "2026-12-30T10:00:00Z", nextCheckAt: "2026-12-30T10:20:00Z", deadline: null });
+
+describe("waitReason", () => {
+  test("a paused item reads Paused, before anything else", () => expect(waitReason(item(1, { paused: true, repositoryPaused: true, waiting: wait("waiting") }))).toEqual({ kind: "paused", text: "Paused" }));
+  test("an item of a paused repository reads Repo paused", () => expect(waitReason(item(1, { repositoryPaused: true }))).toEqual({ kind: "repository-paused", text: "Repo paused" }));
+  test("a wait while CI runs reads the CI progress", () => {
+    expect(waitReason(item(1, { waiting: wait("waiting"), indicators: [indicator("deploy", "running", "1/2"), indicator("ci", "running", "9/14")] }))).toEqual({ kind: "ci", text: "9/14" });
+  });
+  test("another wait counts from when it began", () => {
+    expect(waitReason(item(1, { waiting: wait("waiting"), indicators: [indicator("ci", "passing", "14/14")] }))).toEqual({ kind: "wait", text: "", since: "2026-12-30T10:00:00Z" });
+  });
+  test("everything else is queued", () => expect(waitReason(item(1, { waiting: wait("queued") }))).toEqual({ kind: "queued", text: "" }));
+});
+
+describe("blockedBy", () => {
+  const dependency = (number: number, satisfied = false) => ({ id: `d${number}`, repository: "repo", number, title: "D", url: null, satisfied });
+  test("names the first open dependency and counts the others", () => expect(blockedBy({ dependencies: [dependency(1, true), dependency(1080), dependency(1081), dependency(1082)] })).toEqual({ number: 1080, more: 2 }));
+  test("is null without an open dependency", () => expect(blockedBy({ dependencies: [dependency(1, true)] })).toBeNull());
+});
+
+describe("stationItems", () => {
+  const at = (number: number, boardState: "working" | "blocked" | "waiting" | "needs-you", overrides: Partial<DashboardItem> = {}) => ({ ...item(number, overrides), boardState });
+  test("lists every item worked on, and no item that needs you or an open parent", () => {
+    const parentItem = at(4, "working", { children: [{ id: "p", repository: "repo", number: 5, title: "P", url: null, satisfied: false }] });
+    const items = stationItems([at(1, "working"), at(2, "working"), at(3, "working"), parentItem, at(6, "needs-you")]);
+    expect(items.working.map((issue) => issue.number)).toEqual([1, 2, 3]);
+    expect([...items.blocked, ...items.waiting]).toEqual([]);
+  });
+  test("shows three blocked items and counts the rest", () => {
+    const items = stationItems([1, 2, 3, 4, 5].map((number) => at(number, "blocked")));
+    expect(items.blocked.map((issue) => issue.number)).toEqual([1, 2, 3]);
+    expect(items.moreBlocked).toBe(2);
+  });
+  test("orders waiting items paused, repository paused, CI, other waits, queued, and shows three", () => {
+    const items = stationItems([
+      at(1, "waiting", { waiting: wait("queued") }),
+      at(2, "waiting", { waiting: wait("waiting") }),
+      at(3, "waiting", { waiting: wait("waiting"), indicators: [indicator("ci", "running", "1/2")] }),
+      at(4, "waiting", { repositoryPaused: true }),
+      at(5, "waiting", { paused: true }),
+    ]);
+    expect(items.waiting.map((issue) => issue.number)).toEqual([5, 4, 3]);
+    expect(items.moreWaiting).toBe(2);
+  });
+});
+
+describe("selectionSentence", () => {
+  const at = (boardState: "working" | "blocked" | "waiting" | "needs-you", overrides: Partial<DashboardItem> = {}) => ({ ...item(1, overrides), boardState });
+  const run = { agent: "Kaveh", startedAt: "2026-12-30T09:00:00Z" };
+  test("names the agent working on it and since when", () => expect(selectionSentence(at("working"), run)).toEqual({ text: "Kaveh", since: "2026-12-30T09:00:00Z" }));
+  test("names Conveyor for a script run", () => expect(selectionSentence(at("working"), { ...run, agent: null })).toEqual({ text: "Conveyor", since: "2026-12-30T09:00:00Z" }));
+  test("gives the reason an item needs you", () => expect(selectionSentence(at("needs-you", { reason: "Checks failed" }), undefined)).toEqual({ text: "Checks failed" }));
+  test("names what blocks it", () => {
+    const dependencies = [1080, 1081].map((number) => ({ id: `d${number}`, repository: "repo", number, title: "D", url: null, satisfied: false }));
+    expect(selectionSentence(at("blocked", { dependencies }), undefined)).toEqual({ text: "Blocked by 1080 and 1 more" });
+  });
+  test("says a paused item is paused", () => expect(selectionSentence(at("waiting", { paused: true }), undefined)).toEqual({ text: "Paused" }));
+  test("says its repository is paused", () => expect(selectionSentence(at("waiting", { repositoryPaused: true }), undefined)).toEqual({ text: "Repository paused" }));
+  test("gives a wait's reason and its next check", () => expect(selectionSentence(at("waiting", { waiting: wait("waiting") }), undefined)).toEqual({ text: "Waiting for CI", nextCheckAt: "2026-12-30T10:20:00Z" }));
+  test("says anything else is queued", () => expect(selectionSentence(at("waiting"), undefined)).toEqual({ text: "Queued" }));
 });
 
 describe("boardStateCounts", () => {
