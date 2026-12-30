@@ -9,6 +9,7 @@ import type { DetailTab } from "../render";
 import { dashboardPath, isItemPath, itemTabOf, storyFilterOf, type StoryFilter } from "./derive";
 import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
 import { applyNeedsYouCards, bindNeedsYouCards } from "./needs-you";
+import { applyPhoneStation, bindPhoneBoard } from "./phone-board";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
@@ -455,7 +456,8 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
     const bounds = element.getBoundingClientRect();
     return Math.hypot(bounds.top - window.innerHeight / 2, bounds.left + bounds.width / 2 - window.innerWidth / 2);
   };
-  const issue = [...(board ?? root).querySelectorAll<HTMLElement>("article.issue[data-issue-id]")].filter(inView)
+  // A card under the wide track, or on a phone an item's row; the one not drawn has no box and is never in view.
+  const issue = [...root.querySelectorAll<HTMLElement>("article.issue[data-issue-id], [data-phone-row]")].filter(inView)
     .sort((left, right) => distance(left) - distance(right))[0];
   const boardBounds = board?.getBoundingClientRect();
   const mostInView = board && boardBounds ? [...board.querySelectorAll("[data-station]")]
@@ -469,9 +471,15 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
     scrollX: board?.querySelector(".track")?.scrollLeft ?? 0,
     boardY: board?.scrollTop ?? 0,
     scrollY: window.scrollY,
-    issue: issue ? { id: issue.dataset.issueId ?? "", top: issue.getBoundingClientRect().top } : null,
+    issue: issue ? { id: issue.dataset.issueId ?? issue.dataset.phoneRow ?? "", top: issue.getBoundingClientRect().top } : null,
     stage: stage ? { id: stage.getAttribute("data-station") ?? "", left: stage.getBoundingClientRect().left } : null,
   };
+}
+
+/** The item's card under the wide track or its row on a phone, whichever is drawn. */
+function drawnItem(root: ParentNode, id: string): Element | null {
+  const escaped = CSS.escape(id);
+  return [...root.querySelectorAll(`article.issue[data-issue-id="${escaped}"], [data-phone-row="${escaped}"]`)].find((element) => element.getClientRects().length > 0) ?? null;
 }
 
 /**
@@ -480,7 +488,7 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
  */
 export function restoreReadingPosition(root: ParentNode, position: ReadingPosition): void {
   const board = root.querySelector<HTMLElement>(".board");
-  const issue = position.issue ? root.querySelector(`article.issue[data-issue-id="${CSS.escape(position.issue.id)}"]`) : null;
+  const issue = position.issue ? drawnItem(root, position.issue.id) : null;
   if (issue && position.issue) {
     const shift = issue.getBoundingClientRect().top - position.issue.top;
     if (Math.abs(shift) >= 1) {
@@ -510,6 +518,7 @@ export function afterRender(root: ParentNode, agentId: string | null = null): vo
   applyTrace(root);
   syncStickyHeight(root);
   applyNeedsYouCards(root);
+  applyPhoneStation(root);
   syncDialog(root, agentId);
 }
 
@@ -1314,6 +1323,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   });
 
   bindNeedsYouCards(root, (form) => formFields(form, csrf()), post);
+  bindPhoneBoard(root);
   window.addEventListener("resize", () => {
     syncStickyHeight(root);
     applyNeedsYouCards(root);

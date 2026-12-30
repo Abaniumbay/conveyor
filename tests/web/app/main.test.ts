@@ -241,10 +241,10 @@ async function signIn(page: Page, url: string) {
 
 /** Where the board shows the item titled Before: its card under the track, its parent chip, or its Needs you card. */
 function beforeOnBoard(page: Page) {
-  return page.locator('article.issue[data-item-title="Before"] .card-open, .parent-chip:has(.parent-chip-title:text-is("Before")), .needs-you-entry:has(.needs-you-title:text-is("Before")) a[href^="/issues/"]').first();
+  return page.locator('article.issue[data-item-title="Before"] .card-open:visible, .parent-chip:has(.parent-chip-title:text-is("Before")):visible, .needs-you-entry:has(.needs-you-title:text-is("Before")) a[href^="/issues/"]:visible, .phone-row:has(.phone-row-title:text-is("Before")):visible').first();
 }
 
-/** Opens Before from the board: a card's first click chooses it and the second opens it; a chip or a row opens at once. */
+/** Opens Before from the board: a card's first click chooses it and the second opens it; a chip, a Needs you card's link or a phone row opens at once. */
 async function openBefore(page: Page) {
   const target = beforeOnBoard(page);
   await target.waitFor();

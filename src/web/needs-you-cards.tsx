@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { boardFilterMatch, needsYouStations, optionShortLabel, type NeedsYouKind } from "./app/derive";
+import { boardFilterMatch, needsYouStations, phoneBoardState, optionShortLabel, type NeedsYouKind } from "./app/derive";
 import { itemHref } from "./board-track";
 import { approvalHeadline } from "./state-card";
 import { LocalClock } from "./times";
@@ -128,10 +128,12 @@ export function NeedsYouCards({ model, canManage }: { model: DashboardViewModel;
   // A filter never hides a card: a card none of whose items match it, or another chosen state, fades it.
   const matches = boardFilterMatch(filters);
   const otherState = Boolean(filters?.state) && filters?.state !== "needs-you";
+  // A phone shows the cards only while Needs you is the state it lists.
+  const phoneHidden = phoneBoardState(model.boardStates, model.boardFilters?.state) !== "needs-you" || undefined;
   // The heading is the target of the header's Needs you link, also when nothing needs the reader.
-  if (total === 0) return <section class="needs-you needs-you--empty" aria-labelledby="needs-you-heading" data-needs-you data-count={0}><h2 class="sr-only" id="needs-you-heading">Needs you (0)</h2><p class="needs-you-empty">Nothing needs you</p></section>;
+  if (total === 0) return <section class="needs-you needs-you--empty" aria-labelledby="needs-you-heading" data-needs-you data-count={0} data-phone-hidden={phoneHidden}><h2 class="sr-only" id="needs-you-heading">Needs you (0)</h2><p class="needs-you-empty">Nothing needs you</p></section>;
   return (
-    <section class="needs-you" aria-labelledby="needs-you-heading" data-needs-you data-count={total}>
+    <section class="needs-you" aria-labelledby="needs-you-heading" data-needs-you data-count={total} data-phone-hidden={phoneHidden}>
       <h2 class="sr-only" id="needs-you-heading">Needs you ({total})</h2>
       <svg class="needs-you-lines" aria-hidden="true">{stations.map(({ station }) => <line key={station} data-needs-you-line={station} />)}</svg>
       <ol class="needs-you-cards">
