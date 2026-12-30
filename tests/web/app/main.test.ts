@@ -232,6 +232,20 @@ async function signIn(page: Page, url: string) {
   await page.locator(".issue-title, .family-title").filter({ hasText: "Before" }).first().waitFor();
 }
 
+const option = (id: string, label: string, kind: "retry-now" | "return" | "pause", recommended: boolean) => ({
+  id, label, kind, action: `${label} does this.`, cost: `${label} costs that.`, recommended, recommendedReason: recommended ? "It is the safest." : null, delayMinutes: null, stage: null,
+});
+/** A stopped item with an Operator's explanation and three options, the second one recommended. */
+const stoppedItem = {
+  blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings", stopCause: "Return limit" as const,
+  stopExplanation: {
+    stopId: "stop-1", source: "operator" as const, whatHappened: "It was sent back three times.", why: "The plan and the criterion disagree.", certainty: "likely" as const, cause: "Return limit",
+    holdsUp: { waiting: ["Build search UI"], summary: "One item waits for it." }, whoActs: "You: pick an option.", retryAt: null,
+    options: [option("again", "Retry now", "retry-now", false), option("back", "Send back to Planning", "return", true), option("hold", "Pause", "pause", false)],
+  },
+};
+const stateCard = (page: Page) => page.locator("dialog[open] [data-state-card]");
+
 describe("dashboard application", () => {
   test("draws a change from its patch without requesting anything", async () => {
     const app = startApp();
@@ -670,19 +684,6 @@ describe("dashboard application", () => {
       app.stop();
     }
   }, 30_000);
-
-  const option = (id: string, label: string, kind: "retry-now" | "return" | "pause", recommended: boolean) => ({
-    id, label, kind, action: `${label} does this.`, cost: `${label} costs that.`, recommended, recommendedReason: recommended ? "It is the safest." : null, delayMinutes: null, stage: null,
-  });
-  const stoppedItem = {
-    blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings", stopCause: "Return limit" as const,
-    stopExplanation: {
-      stopId: "stop-1", source: "operator" as const, whatHappened: "It was sent back three times.", why: "The plan and the criterion disagree.", certainty: "likely" as const, cause: "Return limit",
-      holdsUp: { waiting: ["Build search UI"], summary: "One item waits for it." }, whoActs: "You: pick an option.", retryAt: null,
-      options: [option("again", "Retry now", "retry-now", false), option("back", "Send back to Planning", "return", true), option("hold", "Pause", "pause", false)],
-    },
-  };
-  const stateCard = (page: Page) => page.locator("dialog[open] [data-state-card]");
 
   test("a stopped item's card stands under the track on every tab, with its cause, the full result and what it holds up", async () => {
     const app = startApp({ issue: stoppedItem });
