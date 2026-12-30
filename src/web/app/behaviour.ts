@@ -61,8 +61,17 @@ function selectedTheme(): "system" | "light" | "dark" {
   return theme === "light" || theme === "dark" ? theme : "system";
 }
 
+/** The theme the page shows: the chosen one, or the system's. */
+function shownTheme(): "light" | "dark" {
+  const selected = selectedTheme();
+  if (selected !== "system") return selected;
+  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function syncThemeControls(root: ParentNode): void {
   const selected = selectedTheme();
+  const next = shownTheme() === "dark" ? "light" : "dark";
+  for (const toggle of root.querySelectorAll("[data-theme-toggle]")) toggle.setAttribute("aria-label", `Switch to the ${next} theme`);
   for (const control of root.querySelectorAll("[data-theme-control]")) {
     const label = control.querySelector("[data-theme-label]");
     if (label) label.textContent = selected.charAt(0).toUpperCase() + selected.slice(1);
@@ -345,6 +354,25 @@ function chooseTheme(root: ParentNode, theme: HTMLElement): void {
   if (control instanceof HTMLDetailsElement) control.open = false;
 }
 
+/** Switches between the light and the dark theme from the one the page shows, and remembers the choice. */
+function toggleTheme(root: ParentNode): void {
+  const next = shownTheme() === "dark" ? "light" : "dark";
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("conveyor-theme", next); } catch { /* Kept for the page. */ }
+  syncThemeControls(root);
+}
+
+/** Applies a click on the header's theme button or on a theme choice in Setup; false for any other click. */
+function themeClicked(root: ParentNode, target: Element): boolean {
+  if (element(target, "[data-theme-toggle]", HTMLButtonElement)) {
+    toggleTheme(root);
+    return true;
+  }
+  const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
+  if (theme) chooseTheme(root, theme);
+  return theme !== null;
+}
+
 /** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
 function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
   const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
@@ -366,7 +394,14 @@ export function showConnection(root: ParentNode, state: LiveState): void {
   status.dataset.connected = state.connection === "live" ? "true" : "false";
   const word = status.querySelector("[data-connection-state]");
   if (word) word.textContent = label;
-  const signIn = status.querySelector("[data-session-sign-in]");
+  // The header says nothing while the stream is healthy.
+  const alert = root.querySelector("[data-connection-alert]");
+  if (alert instanceof HTMLElement) {
+    alert.hidden = state.connection === "live";
+    const text = alert.querySelector("[data-connection-alert-text]");
+    if (text) text.textContent = label;
+  }
+  const signIn = root.querySelector("[data-session-sign-in]");
   if (signIn instanceof HTMLAnchorElement) {
     signIn.hidden = state.connection !== "signed-out";
     signIn.href = `/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`;
@@ -378,7 +413,7 @@ export function showConnection(root: ParentNode, state: LiveState): void {
     metrics.classList.toggle("server-status-metrics--warning", pressure);
   }
   status.dataset.storagePressure = pressure ? "true" : "false";
-  const warning = status.querySelector("[data-storage-warning]");
+  const warning = root.querySelector("[data-storage-warning]");
   if (warning instanceof HTMLElement) warning.hidden = !pressure;
   status.querySelector("summary")?.setAttribute("aria-label", `Connection state: ${label}${pressure ? "; storage pressure warning" : ""}`);
 }
@@ -930,7 +965,8 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   const { root, store, redraw } = options;
   const csrf = () => store.state?.csrfToken ?? "";
   const closeHeaderPopovers = (except: Element | null = null) => {
-    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open]")) if (details !== except) details.open = false;
+    // A menu stays open around one opened inside it, such as System in Setup.
+    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open]")) if (!details.contains(except)) details.open = false;
   };
 
   root.addEventListener("click", (event) => {
@@ -999,11 +1035,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       void cardAction(resume, resume.getAttribute("data-resume-rollup-url") ?? "", "Waiting resumed", "Resume failed · try again", csrf());
       return;
     }
-    const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
-    if (theme) {
-      chooseTheme(root, theme);
-      return;
-    }
+    if (themeClicked(root, target)) return;
     const fullResult = target.closest("[data-full-result-open]")?.getAttribute("data-full-result-open");
     if (fullResult) {
       const fullDialog = document.getElementById(fullResult);

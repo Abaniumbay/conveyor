@@ -665,7 +665,7 @@ async function expectReachableElement(
     return { bottom, left, right, top, viewportHeight: window.innerHeight, viewportWidth: window.innerWidth };
   });
   if (bounds.top < 0 || bounds.bottom > bounds.viewportHeight || bounds.left < 0 || bounds.right > bounds.viewportWidth) {
-    throw new Error(`Reachable content is clipped: ${description}`);
+    throw new Error(`Reachable content is clipped: ${description}: ${JSON.stringify(bounds)}`);
   }
 }
 
@@ -702,7 +702,7 @@ async function expectNonScrollerContentToFitPhoneViewport(
   width: number,
 ): Promise<void> {
   const outsideViewport = await page.evaluate(() => {
-    const intentionalHorizontalScrollers = ".board,.tabs,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
+    const intentionalHorizontalScrollers = ".board,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
     const root = document.documentElement;
     const previousScrollTop = window.scrollY;
     window.scrollTo({ top: root.scrollHeight });
@@ -772,21 +772,22 @@ async function expectLastChildReachable(
 
 async function expectStickyDashboard(page: Page, maximumHeight?: number): Promise<void> {
   const bounds = await page.locator(".dashboard-sticky").evaluate((sticky) => {
-    const tabs = sticky.querySelector<HTMLElement>(".tabs");
-    const needsYou = sticky.querySelector<HTMLElement>(".needs-you-link");
+    // On a phone the navigation is a bar fixed to the bottom of the screen; on a wide screen it is in the header.
+    const navigation = sticky.querySelector<HTMLElement>(".app-nav");
+    const logo = sticky.querySelector<HTMLElement>(".wordmark");
     const box = sticky.getBoundingClientRect();
-    const tabBox = tabs?.getBoundingClientRect();
-    const needsYouBox = needsYou?.getBoundingClientRect();
+    const navigationBox = navigation?.getBoundingClientRect();
+    const logoBox = logo?.getBoundingClientRect();
     return {
       bottom: box.bottom,
       height: box.height,
-      needsYouVisible: !!needsYouBox && needsYouBox.top >= 0 && needsYouBox.bottom <= innerHeight,
-      tabsVisible: !!tabBox && tabBox.top >= 0 && tabBox.bottom <= innerHeight,
+      logoVisible: !!logoBox && logoBox.top >= 0 && logoBox.bottom <= innerHeight,
+      navigationVisible: !!navigationBox && navigationBox.top >= 0 && navigationBox.bottom <= innerHeight + 1,
       top: box.top,
       viewportHeight: innerHeight,
     };
   });
-  if (bounds.top < -1 || bounds.top > 12 || !bounds.tabsVisible || !bounds.needsYouVisible || (maximumHeight !== undefined && bounds.height > maximumHeight)) {
+  if (bounds.top < -1 || bounds.top > 12 || !bounds.navigationVisible || !bounds.logoVisible || (maximumHeight !== undefined && bounds.height > maximumHeight)) {
     throw new Error(`Dashboard navigation is not sticky and compact: ${JSON.stringify(bounds)}`);
   }
 }
@@ -849,29 +850,34 @@ async function verifyPhoneStickyNavigation(page: Page, baseUrl: string): Promise
   if (headerHeight > 56)
     throw new Error(`Phone dashboard header is taller than 56px: ${headerHeight}px`);
 
-  await page.locator(".server-status > summary").click();
-  await expectReachableElement(page.locator(".server-popover"), "System popover");
+  await openSystem(page);
+  await expectReachableElement(page.locator(".setup-popover"), "Setup menu");
   await expectReachableText(page, "runners");
   await expectReachableText(page, "Notifications");
-  await page.getByRole("button", { name: "Dark" }).waitFor({ state: "visible" });
-  await page.locator(".server-status > summary").click();
+  await expectReachableElement(page.locator('.setup-popover a[href="/reports"]'), "Reports in Setup");
+  await page.getByRole("button", { name: "Dark", exact: true }).waitFor({ state: "visible" });
+  await page.locator(".setup-menu > summary").click();
 
-  await page.locator(".account-menu > summary").click();
-  await expectReachableElement(page.locator(".account-popover"), "Account popover");
-  await page.locator(".account-menu > summary").click();
-
-  await page.locator('.tabs a[href="/operator"]').click();
-  await page.locator('.tabs a[aria-current="page"]').filter({ hasText: "Operator" }).waitFor({ state: "visible" });
-  const activeTab = await page.locator('.tabs a[aria-current="page"]').evaluate((tab) => {
-    const tabBounds = tab.getBoundingClientRect();
-    const tabsBounds = tab.parentElement!.getBoundingClientRect();
-    return { left: tabBounds.left, right: tabBounds.right, tabsLeft: tabsBounds.left, tabsRight: tabsBounds.right };
+  await page.locator('.app-nav a[href="/operator"]').click();
+  await page.locator('.app-nav a[aria-current="page"]').filter({ hasText: "Operator" }).waitFor({ state: "visible" });
+  const bar = await page.locator(".app-nav").evaluate((navigation) => {
+    const box = navigation.getBoundingClientRect();
+    const entries = [...navigation.children].filter((entry) => entry.getBoundingClientRect().width > 0)
+      .map((entry) => { const entryBox = entry.getBoundingClientRect(); return { left: entryBox.left, right: entryBox.right, height: entryBox.height }; });
+    return { bottom: box.bottom, viewportHeight: innerHeight, viewportWidth: innerWidth, entries };
   });
-  if (activeTab.left < activeTab.tabsLeft || activeTab.right > activeTab.tabsRight)
-    throw new Error(`Active phone tab is outside its scroller: ${JSON.stringify(activeTab)}`);
+  if (bar.entries.length !== 4 || Math.abs(bar.bottom - bar.viewportHeight) > 1 || bar.entries.some((entry) => entry.left < 0 || entry.right > bar.viewportWidth + 1 || entry.height < 44))
+    throw new Error(`The phone navigation bar does not hold Line, History, Operator and Setup at the bottom of the screen: ${JSON.stringify(bar)}`);
 
   await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
   await stabilize(page);
+}
+
+/** Opens System in the Setup menu. */
+async function openSystem(page: Page): Promise<void> {
+  await page.locator(".setup-menu > summary").click();
+  await page.locator(".setup-system > summary").click();
+  await page.locator(".setup-system-panel").waitFor({ state: "visible", timeout: 10_000 });
 }
 
 async function verifyAnchorOffset(page: Page, baseUrl: string): Promise<void> {
@@ -936,18 +942,12 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
           if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
         }
         await page.getByRole("button", { name: /^Filters/ }).click();
-        await expectReachableElement(
-          page.locator('.tabs a[href="/repositories"]'),
-          "Repositories navigation",
-        );
+        await expectReachableElement(page.locator(".setup-menu > summary"), "Setup navigation");
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);
         await page.getByLabel("Degraded").first().waitFor({ state: "visible", timeout: 10_000 });
       }
       if (name === "repositories" || name === "repository detail") {
-        await expectReachableElement(
-          page.locator('.tabs a[href="/repositories"]'),
-          "Repositories navigation",
-        );
+        await expectReachableElement(page.locator(".setup-menu > summary"), "Setup navigation");
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);
       }
       // The board names repositories only on cards; their address and health are on the Repositories pages.
@@ -976,7 +976,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
         }));
         if (phoneBoard.sideways || phoneBoard.hidden.length > 0)
           throw new Error(`Board on a phone scrolls sideways or hides stages: ${JSON.stringify(phoneBoard)}`);
-        await expectLastChildReachable(page, ".tabs", ".tab", "Navigation tabs");
+        await expectReachableElement(page.locator(".setup-menu > summary"), "Setup in the navigation bar");
       }
       if (name === "reports")
         await expectLastChildReachable(
@@ -1123,8 +1123,8 @@ async function main(): Promise<void> {
     await verifyStickyThemeBackgrounds(page);
     await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(page);
-    await page.locator(".runner-status > summary").click();
-    await expectText(page, "Active work");
+    await openSystem(page);
+    await expectText(page, "runners");
     await page.locator(".runner-status .active-work-repository", { hasText: "demo" }).first().waitFor({ state: "visible", timeout: 10_000 });
     await page.screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-active-work.png") });
     await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
@@ -1142,7 +1142,7 @@ async function main(): Promise<void> {
     // The Workers section of the connection popover, and the demo worker's own page (#924).
     await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(page);
-    await page.locator(".server-status > summary").click();
+    await openSystem(page);
     await page.locator(".worker-list", { hasText: DEMO_WORKER }).waitFor({ state: "visible", timeout: 10_000 });
     await expectText(page, "Workers");
     // Only the Workers section: the System block above it shows the live memory, disk and uptime of the host.

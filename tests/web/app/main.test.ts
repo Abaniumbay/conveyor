@@ -57,7 +57,7 @@ function board(title: string, overrides: Partial<IssueCardViewModel> = {}): Dash
       trust: { visibility: "unknown", checkedAt: null, warning: null, permissionThreshold: "write", extraTrustedLogins: [], ignoredInputCategories: [] },
       report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
     }], restrictedRepositories: [],
-    steering: { enabled: false, agent: null, selected: null, recent: [] }, selectedIssue: null, csrfToken: "",
+    steering: { enabled: true, agent: "operator", selected: null, recent: [] }, selectedIssue: null, csrfToken: "",
   };
 }
 
@@ -201,6 +201,21 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
       server.stop(true);
     },
   };
+}
+
+/** Follows a link of the Setup menu, opening the menu first. */
+async function openSetupLink(page: Page, label: string) {
+  const setup = page.locator(".setup-menu");
+  if (!(await setup.evaluate((menu) => (menu as HTMLDetailsElement).open))) await setup.locator(":scope > summary").click();
+  await setup.locator(".setup-popover a:visible", { hasText: label }).first().click();
+}
+
+/** Opens Setup, then the System panel inside it, the way a person reaches the server's state. */
+async function openSystem(page: Page) {
+  const setup = page.locator(".setup-menu");
+  if (!(await setup.evaluate((menu) => (menu as HTMLDetailsElement).open))) await setup.locator(":scope > summary").click();
+  await page.locator("[data-server-status] > summary").click();
+  await page.locator(".setup-system-panel").waitFor();
 }
 
 async function signIn(page: Page, url: string) {
@@ -812,7 +827,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
       await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
-      await page.locator("[data-server-status] > summary").click();
+      await openSystem(page);
 
       const worker = page.locator(".worker-list li", { hasText: "a-worker-with-a-rather-long-name" }).first();
       await worker.getByRole("button", { name: "Drain a-worker-with-a-rather-long-name" }).click();
@@ -842,7 +857,7 @@ describe("dashboard application", () => {
       for (const scheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: scheme });
         await page.goto(`${app.url}/board`);
-        await page.locator("[data-server-status] > summary").click();
+        await openSystem(page);
         expect(await page.locator(".worker-summary").textContent()).toBe("1 of 1 workers connected, 1 of 2 slots in use");
         expect(await overflow()).toBeLessThanOrEqual(0);
         await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
@@ -903,7 +918,7 @@ describe("dashboard application", () => {
       const held = Promise.withResolvers<Route>();
       const workerRequests = "**/api/v1/workers/**";
       await page.route(workerRequests, held.resolve, { times: 1 });
-      await page.locator("[data-server-status] > summary").click();
+      await openSystem(page);
       const workerLink = page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" });
       const firstRequest = page.waitForRequest(workerRequests, { timeout: 10_000 });
       await Promise.all([firstRequest, workerLink.click()]);
@@ -911,7 +926,7 @@ describe("dashboard application", () => {
       await page.goBack();
       // The board draw clears the first visit's data URL before the second visit requests it again.
       await page.locator('body[data-dashboard-view="board"]').waitFor({ timeout: 10_000 });
-      await page.locator("[data-server-status] > summary").click();
+      await openSystem(page);
       await workerLink.click();
       await page.locator('[data-step="step-1"]').waitFor({ timeout: 10_000 });
       const late = {
@@ -1043,6 +1058,47 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("the header's theme button switches between light and dark from the theme shown, and remembers it", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ colorScheme: "dark" });
+      await signIn(page, app.url);
+      const toggle = page.locator("[data-theme-toggle]");
+      const shown = () => page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? null, stored: localStorage.getItem("conveyor-theme") }));
+      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the light theme");
+
+      await toggle.click();
+      expect(await shown()).toEqual({ theme: "light", stored: "light" });
+      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the dark theme");
+      expect(await page.locator('[data-theme-choice="light"]').getAttribute("aria-pressed")).toBe("true");
+
+      await toggle.click();
+      expect(await shown()).toEqual({ theme: "dark", stored: "dark" });
+      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the light theme");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("the header says nothing while the stream is live and Reconnecting… when it drops", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await signIn(page, app.url);
+      await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.textContent === "Connected");
+      expect(await page.locator("[data-connection-alert]").isHidden()).toBe(true);
+
+      app.stop();
+      const alert = page.locator(".app-header [data-connection-alert]");
+      await alert.waitFor({ state: "visible", timeout: 15_000 });
+      expect(await alert.locator("[data-connection-alert-text]").textContent()).toBe("Reconnecting…");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
   test("shows report-supplied markup in a quality gate diagnostic as literal text", async () => {
     const title = "<img src=x onerror=alert(1)>";
     const summary = "<script>alert(1)</script>";
@@ -1131,16 +1187,16 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.evaluate(() => { Reflect.set(window, "stayed", true); });
 
-      await page.locator(".tabs a", { hasText: "Graph" }).click();
+      await openSetupLink(page, "Graph");
       await page.locator("[data-graph-node]").first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/graph");
       expect(await page.locator("[data-graph-node]").count()).toBe(2);
 
-      await page.locator(".tabs a", { hasText: "Recent" }).click();
+      await page.locator(".app-nav a", { hasText: "History" }).click();
       await page.locator(".recent-feed, main", { hasText: "Shipped thing" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/recent");
 
-      await page.locator(".tabs a", { hasText: "Repositories" }).click();
+      await openSetupLink(page, "Repositories");
       await page.locator("main", { hasText: "owner/sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/repositories");
 
@@ -1174,7 +1230,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.locator(".tabs a", { hasText: "Team" }).click();
+      await openSetupLink(page, "Team");
       await page.locator(".team-card .card-open", { hasText: "Omid" }).click();
       await page.locator("dialog[open][data-agent-id='omid']").waitFor();
       expect(new URL(page.url()).pathname).toBe("/team/omid");
@@ -1191,12 +1247,12 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.locator(".tabs a", { hasText: "Reports" }).click();
+      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
       await page.locator("main", { hasText: "sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/reports");
       await page.locator("#report-machines").waitFor();
       expect(await page.locator("#report-machines").locator("xpath=..").locator("tbody tr").count()).toBe(3);
-      await page.locator(".tabs a", { hasText: "Operator" }).click();
+      await page.getByRole("link", { name: "Ask the Operator" }).click();
       await page.locator(".agent-event", { hasText: "Board checked." }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/operator");
     } finally {
@@ -1217,7 +1273,7 @@ describe("dashboard application", () => {
         await route.continue();
       });
 
-      await page.locator(".tabs a", { hasText: "Reports" }).click();
+      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
       await page.locator("main [role='status'].status--loading", { hasText: "Loading Reports…" }).waitFor();
       expect(await page.locator(".stage").count()).toBe(0);
 
@@ -1237,7 +1293,7 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.route("**/api/v1/views/reports*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
 
-      await page.locator(".tabs a", { hasText: "Reports" }).click();
+      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
       await page.locator("main [role='alert']", { hasText: "Reports could not be loaded." }).waitFor();
       expect(await page.locator(".stage").count()).toBe(0);
     } finally {
@@ -1346,14 +1402,13 @@ describe("dashboard application", () => {
         const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, colorScheme });
         await signIn(page, app.url);
         await page.goto(app.url);
-        await page.locator(".server-status > summary").click();
-        await page.locator(".mobile-active-work").waitFor();
-        const dots = await page.locator(".mobile-active-work .repository-dot").evaluateAll((nodes) =>
+        await openSystem(page);
+        const dots = await page.locator(".runner-status .repository-dot").evaluateAll((nodes) =>
           nodes.map((node) => getComputedStyle(node).backgroundColor));
         expect(new Set(dots).size).toBe(2);
         const overflow = await page.evaluate(() => ({
           page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          list: Math.max(...[...document.querySelectorAll<HTMLElement>(".mobile-active-work, .mobile-active-work *")].map((element) => element.scrollWidth - element.clientWidth)),
+          list: Math.max(...[...document.querySelectorAll<HTMLElement>(".runner-status, .runner-status *")].map((element) => element.scrollWidth - element.clientWidth)),
         }));
         expect({ colorScheme, ...overflow }).toEqual({ colorScheme, page: 0, list: 0 });
         await page.close();
