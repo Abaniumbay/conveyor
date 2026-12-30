@@ -1265,7 +1265,7 @@ describe("renderDashboard", () => {
     expect(html).toContain('data-theme-choice="system"');
     expect(html).toContain('data-theme-choice="light"');
     expect(html).toContain('data-theme-choice="dark"');
-    expect(html).toContain(':root[data-theme="dark"]{color-scheme:dark;--concrete:#151A1D');
+    expect(html).toContain(':root[data-theme="dark"]{color-scheme:dark;--concrete:#0C1122');
     expect(html).toContain('@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;');
     expect(html).toContain('box-shadow:var(--popover-shadow)');
     expect(html).toContain('background:var(--overlay)');
@@ -1513,7 +1513,7 @@ describe("renderDashboard", () => {
     expect(freeTextOnly).toContain('name="freeText"');
   });
 
-  test("gives running and needs-attention cards distinct accessible glows", () => {
+  test("tells running and needs-attention cards apart by their borders, without glows", () => {
     const runningParent = { ...parent, blocked: false, needsAttention: false, tone: "active" as const };
     const boardHtml = renderDashboard({
       ...dashboard,
@@ -1529,9 +1529,9 @@ describe("renderDashboard", () => {
 
     expect(boardHtml).toContain('issue--working issue--glow-running');
     expect(attentionHtml).toContain('issue--danger issue--glow-attention');
-    expect(boardHtml).toContain('@keyframes card-glow');
-    expect(boardHtml).toContain('animation:card-glow 2.4s ease-in-out infinite');
-    expect(boardHtml).toContain('box-shadow:0 0 0 1px var(--glow-border),0 0 12px var(--card-glow)');
+    expect(boardHtml).toContain(".issue.issue--glow-running,.issue.issue--glow-running:hover{border-top-color:var(--run)");
+    expect(boardHtml).toContain(".issue.issue--glow-attention,.issue.issue--glow-attention:hover{border-top-color:var(--stop)");
+    for (const removed of ["card-glow", "--glow-border", "--run-glow", "--stop-glow"]) expect(boardHtml).not.toContain(removed);
     expect(boardHtml).toContain('@media(prefers-reduced-motion:no-preference)');
     expect(boardHtml).toContain('.issue.is-selected{outline:2px solid var(--signal);outline-offset:2px}');
   });
@@ -1857,15 +1857,12 @@ describe("renderDashboard", () => {
     expect(html).toContain(".conversation-compose{display:grid;flex:0 0 auto");
     expect(html).toContain(".line ol{position:relative;display:grid}");
     expect(html).toContain(".issue-details.issue-inspector{width:100vw;height:100dvh");
-    expect(html).toContain("--concrete:#E8EBE8");
-    expect(html).toContain("--panel:#F8F9F7");
-    expect(html).toContain("--ink:#1C2328");
-    expect(html).toContain("--steel:#5D6970");
-    expect(html).toContain("--run:#1E8A5A");
-    expect(html).toContain("--wait:#B8720E");
-    expect(html).toContain("--stop:#BD3B26");
-    expect(html).toContain("--signal:#2A5BD7");
-    expect(html).toContain('font-family:"IBM Plex Sans"');
+    for (const token of ["--concrete:#F1F4FB", "--panel:#FFFFFF", "--ink:#121A3A", "--steel:#525C7D", "--line:#CBD3E8", "--track:#121A3A", "--belt:#9DB0FF", "--work:#2746EA", "--on-work:#FFFFFF", "--you:#FF9430", "--on-you:#121A3A", "--you-button-text:#FFFFFF", "--block:#B3123B"]) expect(html).toContain(token);
+    for (const token of ["--concrete:#0C1122", "--panel:#171F3A", "--ink:#EEF1FF", "--steel:#9DA8CC", "--line:#2B365C", "--track:#41507F", "--belt:#C6D1FF", "--work:#7F98FF", "--on-work:#0A1130", "--you:#FF9D42", "--block:#FF86A0"]) expect(html).toContain(token);
+    // The names the other views use follow the new tokens.
+    for (const alias of ["--signal:var(--work)", "--run:var(--work)", "--run-text:var(--work)", "--on-signal:var(--on-work)", "--wait:var(--steel)", "--wait-text:var(--steel)", "--stop:var(--block)", "--stop-text:var(--block)"]) expect(html).toContain(alias);
+    expect(html).toContain("font-family:Archivo;font-style:normal;font-weight:100 900;font-stretch:62% 125%");
+    expect(html).not.toContain("IBM Plex Sans");
     expect(html).toContain('font-family:"IBM Plex Mono"');
   });
 
@@ -2112,9 +2109,9 @@ describe("renderDashboard", () => {
     expect(html).toContain('role="status" data-route-announcer');
   });
 
-  test("keeps status text readable in the light theme while the signal dots stay vivid", () => {
+  test("keeps status text readable: status text takes the text tokens, which pass contrast on the page", () => {
     const html = renderDashboard(dashboard);
-    expect(html).toContain("--run-text:#17704A;--wait-text:#8A5200;--stop-text:#A72F1D");
+    expect(html).toContain("--run-text:var(--work);--on-signal:var(--on-work);--wait:var(--steel);--wait-text:var(--steel);--stop:var(--block);--stop-text:var(--block)");
     expect(html).toContain(".indicator-chip--passing{border-color:var(--run);color:var(--run-text)}");
     expect(html).toContain(".andon--wait{background:var(--wait)}");
   });

@@ -378,7 +378,7 @@ describe("dashboard live refresh position", () => {
     return stops;
   };
 
-  test("draws a paused card with grey darker-striped overlay and a Paused badge in both themes at 360 px", async () => {
+  test("draws a paused card with a darker-striped overlay in the theme's grey and a Paused badge in both themes at 360 px", async () => {
     const paused = { ...issue("paused-1", 62, "A paused item with a deliberately long title that must stay inside the phone viewport"), paused: true, resumable: true };
     const server = startDashboard({ dashboard: () => dashboard("striped", [paused]), revision: () => "striped" });
     try {
@@ -405,9 +405,12 @@ describe("dashboard live refresh position", () => {
         expect(all[2]).toEqual(all[3]);
         const stops = [all[0]!, all[2]!];
         const [stripe, gap] = stops as [Stop, Stop];
+        // The overlay is the theme's neutral grey, --steel, never a state colour.
+        const steel = await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--steel").trim());
+        const [r, g, b] = [1, 3, 5].map((at) => Number.parseInt(steel.slice(at, at + 2), 16));
         for (const stop of stops) {
           expect(stop.a).toBeGreaterThan(0);
-          expect(Math.max(stop.r, stop.g, stop.b) - Math.min(stop.r, stop.g, stop.b)).toBeLessThanOrEqual(24);
+          for (const [channel, expected] of [[stop.r, r], [stop.g, g], [stop.b, b]] as const) expect(Math.abs(channel - expected!)).toBeLessThanOrEqual(1);
         }
         // Stripes are the denser (darker) band over the grey card in both themes.
         expect(stripe.a).toBeGreaterThan(gap.a);

@@ -238,7 +238,7 @@ async function main(): Promise<void> {
     }
     check(live, "serve starts and answers /health/live");
 
-    const font = await fetch(`${url}/assets/fonts/ibm-plex-sans-400.woff2`);
+    const font = await fetch(`${url}/assets/fonts/archivo.woff2`);
     const bytes = new Uint8Array(await font.arrayBuffer());
     check(font.ok && new TextDecoder().decode(bytes.slice(0, 4)) === "wOF2", "the embedded dashboard fonts are served");
 
