@@ -17,42 +17,39 @@ async function agentsOf(role: StageRole): Promise<Array<{ id: string; tasks: str
   return ids.map((id) => ({ id, tasks: agents[id]?.tasks ?? [] }));
 }
 
+const BOTH = ["item.addNote", "item.listNotes"];
+const expectGranted = async (role: StageRole, expected: string[]) => {
+  const agents = await agentsOf(role);
+  expect(agents.map((agent) => agent.id)).toEqual(expected);
+  for (const agent of agents) expect(agent.tasks).toEqual(expect.arrayContaining(BOTH));
+};
+
 describe("packaged grants of the note tools", () => {
-  for (const [criterion, role, expected] of [
-    ["AC-39.1", "planning", ["tara"]],
-    ["AC-40.1", "implementation", ["kaveh", "jamshid"]],
-    ["AC-41.1", "review", ["shaghayegh", "shirin"]],
-  ] as const) {
-    test(`${criterion} every agent the ${role} stage runs is granted both tools`, async () => {
-      const agents = await agentsOf(role);
-      expect(agents.map((agent) => agent.id)).toEqual([...expected]);
-      for (const agent of agents) expect(agent.tasks).toEqual(expect.arrayContaining(["item.addNote", "item.listNotes"]));
-    });
-  }
+  test("AC-39.1 every agent the planning stage runs is granted both tools", () => expectGranted("planning", ["tara"]));
+  test("AC-40.1 every agent the implementation stage runs is granted both tools", () => expectGranted("implementation", ["kaveh", "jamshid"]));
+  test("AC-41.1 every agent the review stage runs is granted both tools", () => expectGranted("review", ["shaghayegh", "shirin"]));
 });
 
 const paragraphs = (text: string) => text.split(/\n\s*\n/).map((p) => p.replace(/\s+/g, " "));
 const paragraphWith = (text: string, needle: string) => paragraphs(text).find((p) => p.includes(needle))!;
 
-for (const [file, read_, add_] of [
-  ["test-planner.md", ["AC-42.1"], ["AC-43.1"]],
-  ["kaveh.md", ["AC-44.1"], ["AC-45.1"]],
-  ["reviewer.md", ["AC-46.1"], ["AC-47.1"]],
-] as const) {
-  describe(`packaged ${file}`, () => {
-    test(`${read_[0]} says to read the notes at the start when the handover reports notes`, async () => {
-      const paragraph = paragraphWith(await read(`instructions/${file}`), "`item.listNotes`");
-      expect(paragraph).toBeDefined();
-      for (const word of ["handover", "start", "notes"]) expect(paragraph).toContain(word);
-    });
+const expectReads = async (file: string) => {
+  const paragraph = paragraphWith(await read(`instructions/${file}`), "`item.listNotes`");
+  expect(paragraph).toBeDefined();
+  for (const word of ["handover", "start", "notes"]) expect(paragraph).toContain(word);
+};
+const expectAdds = async (file: string) => {
+  const paragraph = paragraphWith(await read(`instructions/${file}`), "`item.addNote`");
+  expect(paragraph).toBeDefined();
+  for (const phrase of ["before finishing", "decision", "dead end", "diff", "test plan", "findings", "When there is none, add none"]) expect(paragraph).toContain(phrase);
+};
 
-    test(`${add_[0]} asks for a note per decision or dead end before finishing, and none otherwise`, async () => {
-      const paragraph = paragraphWith(await read(`instructions/${file}`), "`item.addNote`");
-      expect(paragraph).toBeDefined();
-      for (const phrase of ["before finishing", "decision", "dead end", "diff", "test plan", "findings", "When there is none, add none"]) expect(paragraph).toContain(phrase);
-    });
-  });
-}
+test("AC-44.1 says to read the notes at the start when the handover reports notes", () => expectReads("kaveh.md"));
+test("AC-45.1 asks for a note per decision or dead end before finishing, and none otherwise", () => expectAdds("kaveh.md"));
+test("AC-46.1 says to read the notes at the start when the handover reports notes", () => expectReads("reviewer.md"));
+test("AC-47.1 asks for a note per decision or dead end before finishing, and none otherwise", () => expectAdds("reviewer.md"));
+test("AC-43.1 asks for a note per decision or dead end before finishing, and none otherwise", () => expectAdds("test-planner.md"));
+test("AC-42.1 the planner says to read the notes at the start when the handover reports notes", () => expectReads("test-planner.md"));
 
 test("AC-42.1 the planner reads the notes before the step that records the plan", async () => {
   const text = await read("instructions/test-planner.md");
