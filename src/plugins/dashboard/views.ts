@@ -20,8 +20,7 @@ import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
 import { STOPPED_ISSUE_STATES, unknownApprovalLabels, unknownApprovalWarning } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
-import { explainStop, type StopExplanationView } from "../../core/stop-explanation";
-import type { StopCause } from "../../core/stop-cause";
+import { explainStop } from "../../core/stop-explanation";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
 import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { testPlanOf } from "../../source/managed-sections";
@@ -479,7 +478,7 @@ export class DashboardViews {
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
-        ...this.#stopFields(issue.id, stopped),
+        stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
         stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
       };
     };
@@ -782,7 +781,7 @@ export class DashboardViews {
       activeWork: {
         runnerCount: activeRuns.length,
         runnerCapacity: this.#config.settings.runners,
-        runs: activeRuns.map((run) => ({ ...run, repositoryColor: repositoryColors.get(run.repository) ?? 1, agent: this.#runAgent(run.id), ...(machines?.has(run.id) ? { machine: machines.get(run.id)! } : {}) })),
+        runs: activeRuns.map((run) => ({ ...run, repositoryColor: repositoryColors.get(run.repository) ?? 1, ...(machines?.has(run.id) ? { machine: machines.get(run.id)! } : {}) })),
       },
       stages: stages.map((stage) => ({
         ...column(
@@ -1269,7 +1268,7 @@ export class DashboardViews {
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,
-      ...this.#stopFields(issue.id, stopped),
+      stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
       stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
     };
   }
@@ -1288,19 +1287,6 @@ export class DashboardViews {
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */
-  /** The explanation and the recorded cause of the item's current stop; both null when it is not stopped. */
-  #stopFields(issueId: string, stopped: boolean): { stopExplanation: StopExplanationView | null; stopCause: StopCause | null } {
-    if (!stopped) return { stopExplanation: null, stopCause: null };
-    const stopId = this.#store.currentStopId(issueId);
-    return { stopExplanation: explainStop(this.#store, issueId), stopCause: stopId === null ? null : this.#store.stopCause(stopId) };
-  }
-
-  /** The configured name of the agent a run was started for, as the stage's actors name it. */
-  #runAgent(runId: string): string | null {
-    const agentId = this.#store.runAgentId(runId);
-    return agentId === null ? null : this.#config.agents[agentId]?.name ?? displayName(agentId);
-  }
-
   issueActivity(issueId: string, before?: string): IssueActivityViewModel | null {
     const issue = this.#store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") return null;
@@ -1317,7 +1303,7 @@ export class DashboardViews {
       runs: page.entries.map(({ run, execution }) => {
         if (!run) {
           return {
-            id: execution.id, stageId: execution.stageId, stepId: execution.stepId, agent: null, attempt: 0, kind: "script",
+            id: execution.id, stageId: execution.stageId, stepId: execution.stepId, attempt: 0, kind: "script",
             status: execution.outcome ?? "running", machine: machineOf(execution), outcome: execution.outcome,
             startedAt: execution.startedAt, finishedAt: execution.finishedAt, result: null, events: [], nextEventBefore: null,
             reusedFrom: execution.reusedFrom,
@@ -1328,7 +1314,6 @@ export class DashboardViews {
           id: run.id,
           stageId: run.stageId,
           stepId: null,
-          agent: this.#runAgent(run.id),
           attempt: run.attempt,
           kind: run.kind,
           status: run.status,

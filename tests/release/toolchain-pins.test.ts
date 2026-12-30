@@ -91,7 +91,7 @@ test("action references are major-only and consistent", async () => {
   for (const step of await allSteps()) {
     if (!step.uses || step.uses.startsWith("./")) continue;
     // The shared quality gate is pinned to its exact release, which quality-gate-workflow.test.ts checks.
-    if (step.uses === "Abaniumbay/quality-gate@v1.2.1") continue;
+    if (step.uses === "Abaniumbay/quality-gate@v1.1.0") continue;
     const m = step.uses.match(/^([^@]+)@(v\d+)$/);
     expect(m, step.uses).not.toBeNull();
     const [, action, tag] = m as string[] as [string, string, string];

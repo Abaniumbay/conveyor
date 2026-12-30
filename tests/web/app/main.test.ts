@@ -6,7 +6,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyTransitionViewModel, WorkerStepViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, WorkerStepViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -57,7 +57,7 @@ function board(title: string, overrides: Partial<IssueCardViewModel> = {}): Dash
       trust: { visibility: "unknown", checkedAt: null, warning: null, permissionThreshold: "write", extraTrustedLogins: [], ignoredInputCategories: [] },
       report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
     }], restrictedRepositories: [],
-    steering: { enabled: true, agent: "operator", selected: null, recent: [] }, selectedIssue: null, csrfToken: "",
+    steering: { enabled: false, agent: null, selected: null, recent: [] }, selectedIssue: null, csrfToken: "",
   };
 }
 
@@ -72,12 +72,7 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-/** The board with the sample repository's pipeline stages replaced, for a test that draws an item's track. */
-function withTrack(track: { stages: DashboardViewModel["repositories"][number]["stages"] } | undefined, model: DashboardViewModel): DashboardViewModel {
-  return track ? { ...model, repositories: model.repositories.map((repository) => ({ ...repository, stages: track.stages })) } : model;
-}
-
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; questions?: DashboardViewModel["questions"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean; track?: { stages: DashboardViewModel["repositories"][number]["stages"]; transitions: IssueJourneyTransitionViewModel[] } } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
@@ -93,7 +88,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(withTrack(options.track, { ...(options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) }), ...(options.questions ? { questions: options.questions } : {}) })), settleMs: 5, maxWaitMs: 20 });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -167,7 +162,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
-      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: options.track?.transitions ?? [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
+      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", priority: "P2", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
@@ -208,27 +203,6 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   };
 }
 
-/** Follows a link of the Setup menu, opening the menu first. */
-async function openSetupLink(page: Page, label: string) {
-  const setup = page.locator(".setup-menu");
-  if (!(await setup.evaluate((menu) => (menu as HTMLDetailsElement).open))) await setup.locator(":scope > summary").click();
-  await setup.locator(".setup-popover a:visible", { hasText: label }).first().click();
-}
-
-/** Opens Setup, then the System panel inside it, the way a person reaches the server's state. */
-async function openSystem(page: Page) {
-  const setup = page.locator(".setup-menu");
-  if (!(await setup.evaluate((menu) => (menu as HTMLDetailsElement).open))) await setup.locator(":scope > summary").click();
-  await page.locator("[data-server-status] > summary").click();
-  await page.locator(".setup-system-panel").waitFor();
-}
-
-/** Opens the item's Findings tab (its row on a phone), as a reader does from the item page. */
-async function openFindings(page: Page, url: string) {
-  await page.goto(`${url}/issues/sample/20`);
-  await page.locator("dialog[open] [data-detail-tab='findings'], dialog[open] [data-summary-section='findings'] > summary").click();
-}
-
 async function signIn(page: Page, url: string) {
   const returnTo = encodeURIComponent("/");
   await page.goto(`${url}/login?returnTo=${returnTo}`);
@@ -237,20 +211,6 @@ async function signIn(page: Page, url: string) {
   await Promise.all([page.waitForURL((url) => url.pathname === "/"), page.locator('button[type="submit"]').click()]);
   await page.locator(".issue-title, .family-title").filter({ hasText: "Before" }).first().waitFor();
 }
-
-const option = (id: string, label: string, kind: "retry-now" | "return" | "pause", recommended: boolean) => ({
-  id, label, kind, action: `${label} does this.`, cost: `${label} costs that.`, recommended, recommendedReason: recommended ? "It is the safest." : null, delayMinutes: null, stage: null,
-});
-/** A stopped item with an Operator's explanation and three options, the second one recommended. */
-const stoppedItem = {
-  blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings", stopCause: "Return limit" as const,
-  stopExplanation: {
-    stopId: "stop-1", source: "operator" as const, whatHappened: "It was sent back three times.", why: "The plan and the criterion disagree.", certainty: "likely" as const, cause: "Return limit",
-    holdsUp: { waiting: ["Build search UI"], summary: "One item waits for it." }, whoActs: "You: pick an option.", retryAt: null,
-    options: [option("again", "Retry now", "retry-now", false), option("back", "Send back to Planning", "return", true), option("hold", "Pause", "pause", false)],
-  },
-};
-const stateCard = (page: Page) => page.locator("dialog[open] [data-state-card]");
 
 describe("dashboard application", () => {
   test("draws a change from its patch without requesting anything", async () => {
@@ -293,204 +253,6 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("shows the item as a page under a usable header, with the board behind it inert, and Back returns to the board", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await signIn(page, app.url);
-
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      const itemPage = page.locator("dialog.item-page[open]");
-      await itemPage.locator(".details-header h2", { hasText: "Before" }).waitFor();
-      // The page starts right below the header, also when the header grows while it is open, and fills the width.
-      const pageMeetsHeader = () => page.waitForFunction(() => {
-        const header = document.querySelector(".dashboard-sticky")?.getBoundingClientRect();
-        const item = document.querySelector("dialog.item-page[open]")?.getBoundingClientRect();
-        return header !== undefined && item !== undefined && Math.abs(item.top - header.bottom) < 1;
-      }, undefined, { timeout: 3000 });
-      await pageMeetsHeader();
-      await page.addStyleTag({ content: ".dashboard-sticky{padding-bottom:24px}" });
-      await pageMeetsHeader();
-      expect(Math.round((await itemPage.boundingBox())?.width ?? 0)).toBe(1280);
-      // Nothing behind it takes a click.
-      expect(await page.evaluate(() => document.querySelector("dialog.item-page")?.matches(":modal"))).toBe(false);
-      expect(await page.locator("main.dashboard > [inert]").count()).toBeGreaterThan(0);
-
-      await page.getByRole("button", { name: "Back", exact: true }).click();
-      await page.waitForURL((url) => url.pathname === "/");
-      expect(await page.locator("dialog[open]").count()).toBe(0);
-      await page.waitForFunction(() => document.querySelector("main.dashboard > [inert]") === null, undefined, { timeout: 3000 });
-
-      // The header stays in reach while an item is open: its navigation leaves the item for another view.
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      await itemPage.waitFor();
-      await page.locator(".app-nav-link", { hasText: "History" }).click();
-      await page.waitForURL((url) => url.pathname === "/recent");
-      await page.waitForFunction(() => document.querySelector("dialog[open]") === null && !document.documentElement.hasAttribute("data-item-open"), undefined, { timeout: 3000 });
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("the Story lists messages and moves newest first, opens only the newest message, and its filters separate them", async () => {
-    const at = (minute: number) => new Date(Date.UTC(2026, 9, 20, 10, minute)).toISOString();
-    const move = (id: string, fromStage: string | null, toStage: string, minute: number, kind = "advance") =>
-      ({ id, fromStage, toStage, kind, status: "completed", resultStatus: null, reason: kind === "correction" ? "Two blocking findings" : null, requiredFixes: kind === "correction" ? ["Fix the reruns"] : [], actor: "Conveyor", createdAt: at(minute), completedAt: at(minute) });
-    const message = (id: number, minute: number, text: string) => ({ id, stageId: "implementation", actorType: "agent", actorId: "omid", actorName: "Omid", actorTitle: "Developer", message: text, createdAt: at(minute) });
-    const app = startApp({
-      conversation: { issueId: "github:sample/repo#20", messages: [message(1, 5, "## Plan\nFirst message"), message(2, 30, "**Second** message\nwith more")] },
-      track: {
-        stages: [{ id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 0 }],
-        transitions: [move("t1", null, "implementation", 0, "onboarded"), move("t2", "implementation", "review", 20), move("t3", "review", "implementation", 25, "correction")],
-      },
-    });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20`);
-      const rows = page.locator("dialog[open] [data-story-list] > [data-story-row]");
-      await rows.nth(4).waitFor();
-      expect(await rows.locator("summary .story-line").allTextContents()).toEqual(["Second message", "Sent back: Review to Implementation", "Moved on: Implementation to Review", "Plan", "Entered Implementation"]);
-      expect(await rows.locator("details").evaluateAll((elements) => elements.map((element) => (element as HTMLDetailsElement).open))).toEqual([true, false, false, false, false]);
-      expect(await rows.nth(0).locator(".markdown strong").textContent()).toBe("Second");
-      expect(await page.locator("dialog[open] [data-detail-tab='story'] [data-tab-count]").textContent()).toBe(" 5");
-      await rows.nth(1).locator("summary").click();
-      expect(await rows.nth(1).innerText()).toContain("Two blocking findings");
-      expect(await rows.nth(1).innerText()).toContain("Fix the reruns");
-      await page.locator("dialog[open] [data-story-filter='messages']").click();
-      expect(await rows.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-story-row")))).toEqual(["message", "message"]);
-      await page.locator("dialog[open] [data-story-filter='moves']").click();
-      expect(await rows.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-story-row")))).toEqual(["move", "move", "move"]);
-      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Moves");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("a parent's track shows how many of its children stand at each station", async () => {
-    const child = (number: number, index: number, name: string) => ({ id: `c${number}`, repository: "sample", number, title: `Part ${number}`, url: null, satisfied: index === 3, station: { index, count: 4, name } });
-    const app = startApp({
-      issue: { children: [child(51, 1, "Implementation"), child(52, 1, "Implementation"), child(53, 3, "Done")] },
-      track: { stages: [{ id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 0 }], transitions: [] },
-    });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20`);
-      await page.locator("dialog[open] [data-item-track]").waitFor();
-      expect(await page.locator("dialog[open] [data-item-station]").evaluateAll((stations) => stations.map((station) => station.querySelector("[data-station-parts]")?.textContent ?? ""))).toEqual(["", "2 parts", "", "1 part"]);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("the item page's state card shows the agent's open question from the live model, and the run of a working item", async () => {
-    const question = { id: "q-7", issueId: "github:sample/repo#20", repository: "sample", repositoryColor: 1, issueNumber: 20, issueTitle: "Before", prompt: "Which layout should the page use?", reason: "The issue names two.", options: [{ id: "compact", label: "Compact" }], allowFreeText: false, answerError: null };
-    const asked = startApp({ questions: [question], issue: { blocked: true, state: "needs-input" } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, asked.url);
-      await page.goto(`${asked.url}/issues/sample/20`);
-      const card = page.locator("dialog[open] [data-state-card]");
-      await card.waitFor();
-      expect(await card.getAttribute("data-state-card")).toBe("question");
-      expect(await card.locator("h3").innerText()).toBe("Which layout should the page use?");
-      expect(await card.locator("form[data-answer-form]").getAttribute("action")).toBe("/questions/q-7/answer");
-    } finally {
-      asked.stop();
-    }
-    const working = startApp({ runs: [{ id: "run-9", issueId: "github:sample/repo#20", repository: "sample", repositoryColor: 1, issueNumber: 20, issueTitle: "Before", stageId: "implementation", kind: "agent", startedAt: "2026-10-20T12:00:00Z", agent: "Kaveh", machine: "worker-2" }], issue: { working: true, activity: "Writing the parser" } });
-    try {
-      const page = await browser!.newPage();
-      await signIn(page, working.url);
-      await page.goto(`${working.url}/issues/sample/20`);
-      const card = page.locator("dialog[open] [data-state-card='working']");
-      await card.waitFor();
-      expect(await card.locator(".state-card-run").innerText()).toContain("Kaveh");
-      expect(await card.locator(".state-card-run").innerText()).toContain("on worker-2");
-      expect(await card.locator("h3").innerText()).toBe("Writing the parser");
-    } finally {
-      working.stop();
-    }
-  }, 30_000);
-
-  test("on a phone the item page is one column of closed rows, with the message field at the bottom and the item's actions in Details", async () => {
-    const app = startApp({ issue: {
-      pausable: true, working: true,
-      acceptanceCriteria: [{ id: "AC-1", text: "First criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }], testPlan: null,
-      todos: { finished: 0, total: 1, skipped: 0, current: "Write it", items: [{ id: "t-1", text: "Write it", status: "in_progress" }] },
-    } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20`);
-      await page.locator("dialog[open] [data-summary-section='findings'] .summary-meta").waitFor();
-      const rows = await page.evaluate(() => [...document.querySelectorAll("dialog[open] .item-body > * > [data-summary-section]")]
-        .sort((first, second) => first.getBoundingClientRect().top - second.getBoundingClientRect().top)
-        .map((row) => ({ name: row.getAttribute("data-summary-section"), open: (row as HTMLDetailsElement).open })));
-      expect(rows.map((row) => row.name)).toEqual(["story", "findings", "acceptance-criteria", "todos", "details", "activity"]);
-      // The facts keep their own defaults; Story, Findings and Logs start closed unless the address names one.
-      expect(rows.filter((row) => row.open).map((row) => row.name)).toEqual(["acceptance-criteria", "todos"]);
-      expect(await page.locator("dialog[open] [role='tablist']").count()).toBe(0);
-
-      // The page slides in as it opens; measure where it comes to rest.
-      await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
-      const edges = await page.evaluate(() => ({
-        compose: document.querySelector("dialog[open] [data-conversation-form]")!.getBoundingClientRect().bottom,
-        nav: document.querySelector(".app-nav")!.getBoundingClientRect().top,
-      }));
-      expect(Math.abs(edges.compose - edges.nav)).toBeLessThanOrEqual(1);
-
-      expect(await page.locator("dialog[open] .details-header [data-pause-form]").count()).toBe(0);
-      expect(await page.locator("dialog[open] [data-summary-section='details'] [data-pause-form]").count()).toBe(1);
-
-      // Wider than a phone the page has its tabs again, and the actions go back to the header.
-      await page.setViewportSize({ width: 1280, height: 800 });
-      await page.locator("dialog[open] [role='tablist']").waitFor();
-      expect(await page.locator("dialog[open] .details-header [data-pause-form]").count()).toBe(1);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("draws the item's own track with the time at each stage and the returns between them", async () => {
-    const at = (minute: number) => new Date(Date.UTC(2026, 9, 20, 10, minute)).toISOString();
-    const move = (id: string, fromStage: string | null, toStage: string, minute: number, kind = "advance") =>
-      ({ id, fromStage, toStage, kind, status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor", createdAt: at(minute), completedAt: at(minute) });
-    const app = startApp({
-      track: {
-        stages: [{ id: "plan", name: "Planning", count: 0 }, { id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 1 }],
-        transitions: [
-          move("t1", null, "plan", 0), move("t2", "plan", "implementation", 10), move("t3", "implementation", "review", 40),
-          move("t4", "review", "implementation", 45, "correction"), move("t5", "implementation", "review", 50), move("t6", "review", "implementation", 52, "correction"),
-        ],
-      },
-    });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-      await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      const track = page.locator("dialog.item-page[open] [data-item-track]");
-      await track.locator("[data-item-return]").waitFor();
-
-      expect(await track.locator("[data-item-station] .item-station-name").allTextContents()).toEqual(["Backlog", "Planning", "Implementation", "Review", "Done"]);
-      expect(await track.locator('[aria-current="step"]').getAttribute("data-item-station")).toBe("implementation");
-      expect(await track.locator('[data-item-station="plan"] .item-station-time').textContent()).toBe("10m");
-      expect(await track.locator('[data-item-station="review"] .item-station-time').textContent()).toBe("7m");
-      expect(await track.locator('[data-item-station="backlog"] .item-station-time').count()).toBe(0);
-      expect(await track.locator('[data-item-return="review:implementation"]').textContent()).toBe("2× sent back from Review to Implementation");
-      expect(await track.getAttribute("class")).toContain("item-track--waiting");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   const criterionRow = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
   async function openDetails(page: Page, app: { url: string }) {
     await signIn(page, app.url);
@@ -523,6 +285,7 @@ describe("dashboard application", () => {
     const texts = async (page: Page) => (await crit(page).locator(".criterion-text").allInnerTexts());
     async function open(page: Page, app: { url: string }) {
       await openDetails(page, app);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
     }
     const all = ["Crit A", "Crit B", "Crit C", "Crit D", "Crit E", "Crit F", "Crit G"];
     const needing = ["Crit A", "Crit B", "Crit C", "Crit E", "Crit G"];
@@ -550,6 +313,7 @@ describe("dashboard application", () => {
         await page.waitForURL((url) => url.pathname === "/");
         await page.locator(".issue-title", { hasText: "Before" }).click();
         await page.locator("dialog[open] .details-header h2").waitFor();
+        await section(page, "acceptance-criteria").locator("summary").first().click();
         expect(await texts(page)).toEqual(all);
         expect(await control(page).getAttribute("aria-pressed")).toBe("false");
       } finally {
@@ -751,6 +515,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await openDetails(page, app);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
       const first = page.locator('dialog[open] [data-criterion-id="AC-1"]');
       await first.locator("summary").click();
       const firstText = await first.innerText();
@@ -767,7 +532,7 @@ describe("dashboard application", () => {
       for (const element of await page.locator("dialog[open] [data-summary-section]:not([open])").all()) await element.locator("summary").first().click();
       expect(await page.locator("dialog[open]").getByText("First criterion").locator("visible=true").count()).toBe(1);
       const constraints = section(page, "constraints");
-      expect(await constraints.evaluate((element) => element.parentElement?.hasAttribute("data-item-facts"))).toBe(true);
+      expect(await constraints.evaluate((element) => element.parentElement?.getAttribute("data-detail-panel"))).toBe("summary");
       expect(await constraints.evaluate((element) => element.closest("[data-test-plan]") === null)).toBe(true);
       expect(await page.locator('dialog[open] [data-summary-section="test-plan"]').count()).toBe(0);
       const text = await constraints.innerText();
@@ -797,81 +562,40 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("AC-1.2: Criteria starts open with its rows, and its heading closes it", async () => {
+  test("AC-1.2: Acceptance criteria opens to its rows", async () => {
     const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")] } });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await openDetails(page, app);
+      expect(await page.getByText("First criterion").isVisible()).toBe(false);
+      await section(page, "acceptance-criteria").locator("summary").first().click();
       expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
       expect(await page.getByText("First criterion").isVisible()).toBe(true);
       expect(await page.getByText("Second criterion").isVisible()).toBe(true);
-      await section(page, "acceptance-criteria").locator("summary").first().click();
-      expect(await isOpenNow(page, "acceptance-criteria")).toBe(false);
-      expect(await page.getByText("First criterion").isVisible()).toBe(false);
     } finally {
       app.stop();
     }
   }, 30_000);
 
-  test("a stopped item's card stands under the track on every tab, with its cause, the full result and what it holds up", async () => {
-    const app = startApp({ issue: stoppedItem });
+  test("AC-2.1, AC-3.1: a blocked item's Blocking reason closes on click and its heading keeps the stop headline", async () => {
+    const app = startApp({ issue: { blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings" } });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await openDetails(page, app);
-      expect(await stateCard(page).getAttribute("data-state-card")).toBe("stopped");
-      expect(await stateCard(page).locator("h3").innerText()).toBe("Return limit");
-      expect(await stateCard(page).locator('[data-stop-part="why"]').innerText()).toBe("The plan and the criterion disagree.");
-      await page.locator("dialog[open] [data-detail-tab='findings']").click();
-      expect(await stateCard(page).isVisible()).toBe(true);
-      await stateCard(page).getByText("Holds up 1").click();
-      expect(await stateCard(page).getByText("Build search UI").isVisible()).toBe(true);
-      await stateCard(page).getByRole("button", { name: "Full result" }).click();
-      expect(await page.locator("dialog.full-result[open]").innerText()).toContain("long raw text");
+      const full = page.locator("dialog[open]").getByRole("button", { name: "View full result" });
+      expect(await full.isVisible()).toBe(true);
+      await section(page, "blocking-reason").locator("summary").click();
+      expect(await isOpenNow(page, "blocking-reason")).toBe(false);
+      expect(await full.isVisible()).toBe(false);
+      expect(await section(page, "blocking-reason").locator("summary").innerText()).toContain("Review found two blocking findings");
     } finally {
       app.stop();
     }
   }, 30_000);
 
-  test("the stop card chooses the recommended option first, sends the option a person picks with their note, and takes their own words", async () => {
-    const app = startApp({ issue: stoppedItem });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      const sent: { path: string; fields: URLSearchParams }[] = [];
-      await page.route("**/api/issues/*/{choose,answer}", (route: Route) => {
-        sent.push({ path: new URL(route.request().url()).pathname, fields: new URLSearchParams(route.request().postData() ?? "") });
-        return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
-      });
-      await openDetails(page, app);
-      const submit = stateCard(page).locator("[data-stop-submit]");
-      const shownDetail = stateCard(page).locator("[data-stop-option-detail]:visible");
-      expect(await stateCard(page).locator("input[name='optionId']:checked").getAttribute("value")).toBe("back");
-      expect(await submit.innerText()).toBe("Send back to Planning");
-      expect(await shownDetail.innerText()).toContain("It is the safest.");
-      await stateCard(page).locator('[data-stop-option="hold"]').click();
-      expect(await submit.innerText()).toBe("Pause");
-      expect(await shownDetail.innerText()).toBe("Pause does this. Cost: Pause costs that.");
-      await stateCard(page).getByPlaceholder("Note for the agent, optional").fill("Hold until Monday.");
-      await submit.click();
-      await stateCard(page).getByText("Done. Conveyor is carrying it out.").waitFor();
-      expect(sent.map(({ path, fields }) => [path, fields.get("optionId"), fields.get("note")])).toEqual([["/api/issues/github%3Asample%2Frepo%2320/choose", "hold", "Hold until Monday."]]);
-      await stateCard(page).getByRole("button", { name: "Answer in my own words" }).click();
-      expect(await stateCard(page).locator("[data-stop-option]").count()).toBe(0);
-      await stateCard(page).getByLabel("Your answer").fill("Split it into two items.");
-      await Promise.all([
-        page.waitForResponse((response) => response.url().endsWith("/answer")),
-        stateCard(page).getByRole("button", { name: "Send answer" }).click(),
-      ]);
-      expect(sent.at(-1)?.path.endsWith("/answer")).toBe(true);
-      expect(sent.at(-1)?.fields.get("text")).toBe("Split it into two items.");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("AC-4.1: the collapsed Approvals heading counts the required and only the waiting approvals", async () => {
+  test("AC-4.1: the collapsed Manual gate approvals heading counts only waiting approvals", async () => {
     const gate = (stageId: string, waiting: boolean) => ({ stageId, gateId: null, kind: "board" as const, required: true, waiting, approvedBy: null, approvedAt: null });
     const app = startApp({ issue: { manualGates: [gate("a", true), gate("b", true), gate("c", false)] } });
     try {
@@ -881,27 +605,25 @@ describe("dashboard application", () => {
       expect(await isOpenNow(page, "manual-gates")).toBe(true);
       await section(page, "manual-gates").locator("summary").click();
       const heading = await section(page, "manual-gates").locator("summary").innerText();
-      expect(heading).toContain("3 required, 2 waiting");
+      expect(heading).toContain("2 waiting");
       expect(heading).not.toContain("3 waiting");
     } finally {
       app.stop();
     }
   }, 30_000);
 
-  test("AC-14.1: the Details row starts closed and lists its facts in order", async () => {
+  test("AC-14.1: the collapsed Item facts heading lists its facts in order", async () => {
     const app = startApp({ issue: { activity: "Running verification", cost: "$0.42", duration: "3m 12s" } });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await openDetails(page, app);
-      expect(await isOpenNow(page, "details")).toBe(false);
+      await section(page, "item-facts").locator("summary").click();
+      const heading = await section(page, "item-facts").locator("summary").innerText();
+      expect(heading.indexOf("Current step")).toBeGreaterThanOrEqual(0);
+      expect(heading.indexOf("Usage")).toBeGreaterThan(heading.indexOf("Current step"));
+      expect(heading.indexOf("Duration")).toBeGreaterThan(heading.indexOf("Usage"));
       expect(await page.getByText("Running verification").isVisible()).toBe(false);
-      await section(page, "details").locator("summary").click();
-      const text = await section(page, "details").innerText();
-      expect(text.indexOf("Current step")).toBeGreaterThanOrEqual(0);
-      expect(text.indexOf("Usage")).toBeGreaterThan(text.indexOf("Current step"));
-      expect(text.indexOf("Duration")).toBeGreaterThan(text.indexOf("Usage"));
-      expect(await page.getByText("Running verification").isVisible()).toBe(true);
     } finally {
       app.stop();
     }
@@ -947,10 +669,10 @@ describe("dashboard application", () => {
       const page = await browser.newPage();
       await openDetails(page, app);
       const keys = await page.locator("dialog[open] [data-summary-section]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-summary-section") ?? ""));
-      expect(keys).toEqual(["acceptance-criteria", "todos", "indicator-ci", "manual-gates", "relationships", "constraints", "details"]);
+      expect(keys.length).toBeGreaterThanOrEqual(9);
       for (const theme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: theme });
-        await page.locator("dialog[open] [role='tab'][aria-selected='true']").focus();
+        await page.locator("dialog[open] [data-detail-tab=\"summary\"]").focus();
         const reached: string[] = [];
         for (let step = 0; step < 80 && reached.length < keys.length; step += 1) {
           await page.keyboard.press("Tab");
@@ -1043,14 +765,7 @@ describe("dashboard application", () => {
       await page.goto(`${app.url}/issues/sample/20/journey`);
 
       await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("story");
-      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Moves");
-      await page.goto(`${app.url}/issues/sample/20/conversation`);
-      await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
-      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Messages");
-      await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("activity");
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").textContent()).toBe("Journey");
     } finally {
       app.stop();
     }
@@ -1063,11 +778,10 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
 
-      await openFindings(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/journey`);
 
       const finding = page.locator("dialog[open] [data-finding-id='finding-1']");
       await finding.waitFor();
-      await finding.locator("summary").click();
       expect(await finding.locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
       // The Journey does not list steps on workers, even when the server still sends them: Activity does.
       expect(await page.locator("dialog[open] [data-worker-jobs]").count()).toBe(0);
@@ -1098,7 +812,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
       await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
-      await openSystem(page);
+      await page.locator("[data-server-status] > summary").click();
 
       const worker = page.locator(".worker-list li", { hasText: "a-worker-with-a-rather-long-name" }).first();
       await worker.getByRole("button", { name: "Drain a-worker-with-a-rather-long-name" }).click();
@@ -1128,7 +842,7 @@ describe("dashboard application", () => {
       for (const scheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: scheme });
         await page.goto(`${app.url}/board`);
-        await openSystem(page);
+        await page.locator("[data-server-status] > summary").click();
         expect(await page.locator(".worker-summary").textContent()).toBe("1 of 1 workers connected, 1 of 2 slots in use");
         expect(await overflow()).toBeLessThanOrEqual(0);
         await page.evaluate(() => { document.documentElement.dataset.sameDocument = "yes"; });
@@ -1189,7 +903,7 @@ describe("dashboard application", () => {
       const held = Promise.withResolvers<Route>();
       const workerRequests = "**/api/v1/workers/**";
       await page.route(workerRequests, held.resolve, { times: 1 });
-      await openSystem(page);
+      await page.locator("[data-server-status] > summary").click();
       const workerLink = page.locator(".worker-list a", { hasText: "a-worker-with-a-rather-long-name" });
       const firstRequest = page.waitForRequest(workerRequests, { timeout: 10_000 });
       await Promise.all([firstRequest, workerLink.click()]);
@@ -1197,7 +911,7 @@ describe("dashboard application", () => {
       await page.goBack();
       // The board draw clears the first visit's data URL before the second visit requests it again.
       await page.locator('body[data-dashboard-view="board"]').waitFor({ timeout: 10_000 });
-      await openSystem(page);
+      await page.locator("[data-server-status] > summary").click();
       await workerLink.click();
       await page.locator('[data-step="step-1"]').waitFor({ timeout: 10_000 });
       const late = {
@@ -1220,14 +934,9 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
-      await openFindings(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/journey`);
       const row = (id: string) => page.locator(`dialog[open] [data-finding-id='${id}']`);
       await row("finding-1").waitFor();
-      // Open findings come first, by priority; P1 is filled while open; the tab counts them all.
-      expect(await page.locator("dialog[open] [data-finding-id]").evaluateAll((rows) => rows.map((element) => element.getAttribute("data-finding-id")))).toEqual(["finding-open", "finding-1", "finding-advisory", "finding-resolved", "finding-dismissed", "finding-withdrawn"]);
-      expect(await row("finding-open").locator(".finding-priority--urgent").count()).toBe(1);
-      // At phone width the Findings tab is a row, and the row carries the count.
-      expect(await page.locator("dialog[open] [data-summary-section='findings'] .summary-meta").textContent()).toBe("6");
       expect(await row("finding-1").locator("[data-finding-priority]").textContent()).toBe("P2");
       expect(await row("finding-1").locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
       expect(await row("finding-advisory").locator("[data-finding-priority]").textContent()).toBe("P3");
@@ -1247,10 +956,9 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await openFindings(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/journey`);
       const open = page.locator("dialog[open] [data-finding-id='finding-open']");
       await open.waitFor();
-      await open.locator("summary").click();
       expect(await open.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(1);
       for (const state of ["resolved", "dismissed", "withdrawn"]) {
         expect(await page.locator(`dialog[open] [data-finding-id='finding-${state}'] [data-finding-dismiss]`).count()).toBe(0);
@@ -1287,7 +995,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await openFindings(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20/journey`);
       await page.locator("dialog[open] [data-finding-id='finding-open']").waitFor();
       expect(await page.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
       expect(await page.locator("[data-finding-dismiss]").count()).toBe(0);
@@ -1335,47 +1043,6 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("the header's theme button switches between light and dark from the theme shown, and remembers it", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ colorScheme: "dark" });
-      await signIn(page, app.url);
-      const toggle = page.locator("[data-theme-toggle]");
-      const shown = () => page.evaluate(() => ({ theme: document.documentElement.dataset.theme ?? null, stored: localStorage.getItem("conveyor-theme") }));
-      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the light theme");
-
-      await toggle.click();
-      expect(await shown()).toEqual({ theme: "light", stored: "light" });
-      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the dark theme");
-      expect(await page.locator('[data-theme-choice="light"]').getAttribute("aria-pressed")).toBe("true");
-
-      await toggle.click();
-      expect(await shown()).toEqual({ theme: "dark", stored: "dark" });
-      expect(await toggle.getAttribute("aria-label")).toBe("Switch to the light theme");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("the header says nothing while the stream is live and Reconnecting… when it drops", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.waitForFunction(() => document.querySelector("[data-connection-state]")?.textContent === "Connected");
-      expect(await page.locator("[data-connection-alert]").isHidden()).toBe(true);
-
-      app.stop();
-      const alert = page.locator(".app-header [data-connection-alert]");
-      await alert.waitFor({ state: "visible", timeout: 15_000 });
-      expect(await alert.locator("[data-connection-alert-text]").textContent()).toBe("Reconnecting…");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   test("shows report-supplied markup in a quality gate diagnostic as literal text", async () => {
     const title = "<img src=x onerror=alert(1)>";
     const summary = "<script>alert(1)</script>";
@@ -1399,10 +1066,8 @@ describe("dashboard application", () => {
         page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
         await signIn(page, app.url);
         await page.locator(".issue-title", { hasText: "Before" }).click();
-        await page.locator("dialog[open] [data-detail-tab='story']").click();
-        const row = page.locator("dialog[open] [data-story-row='message']", { hasText: "quality failed" }).first();
-        if (!(await row.locator("details").evaluate((element) => (element as HTMLDetailsElement).open))) await row.locator("summary").click();
-        const entry = row.locator(".conversation-message .markdown");
+        await page.locator("dialog[open] [data-detail-tab='conversation']").click();
+        const entry = page.locator("dialog[open] .conversation-message", { hasText: "quality failed" }).locator(".markdown");
         await entry.waitFor();
         const text = (await entry.textContent()) ?? "";
         for (const literal of [title, summary, "<b>bold</b>"]) expect(text).toContain(literal);
@@ -1424,7 +1089,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage();
       await signIn(page, app.url);
       await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open] [data-detail-tab='story']").click();
+      await page.locator("dialog[open] [data-detail-tab='conversation']").click();
 
       await page.locator("dialog[open] textarea[name='message']").fill("Use the existing helper.");
       const [response] = await Promise.all([
@@ -1435,26 +1100,6 @@ describe("dashboard application", () => {
       expect(response.status()).toBe(201);
       expect(new URLSearchParams(response.request().postData() ?? "").get("message")).toBe("Use the existing helper.");
       expect(await page.locator("dialog[open] textarea[name='message']").inputValue()).toBe("");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("a message that could not be sent stays in the box with the reason under it", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.route("**/api/issues/*/conversation", (route: Route) => route.request().method() === "POST"
-        ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The service is restarting." }) })
-        : route.fallback());
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      const field = page.locator("dialog[open] textarea[name='message']");
-      await field.fill("Use the existing helper.");
-      await page.locator("dialog[open] .conversation-compose button[type='submit']").click();
-      await page.locator("dialog[open] [data-conversation-status]", { hasText: "The service is restarting." }).waitFor();
-      expect(await field.inputValue()).toBe("Use the existing helper.");
     } finally {
       app.stop();
     }
@@ -1486,16 +1131,16 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.evaluate(() => { Reflect.set(window, "stayed", true); });
 
-      await openSetupLink(page, "Graph");
+      await page.locator(".tabs a", { hasText: "Graph" }).click();
       await page.locator("[data-graph-node]").first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/graph");
       expect(await page.locator("[data-graph-node]").count()).toBe(2);
 
-      await page.locator(".app-nav a", { hasText: "History" }).click();
+      await page.locator(".tabs a", { hasText: "Recent" }).click();
       await page.locator(".recent-feed, main", { hasText: "Shipped thing" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/recent");
 
-      await openSetupLink(page, "Repositories");
+      await page.locator(".tabs a", { hasText: "Repositories" }).click();
       await page.locator("main", { hasText: "owner/sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/repositories");
 
@@ -1529,7 +1174,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await openSetupLink(page, "Team");
+      await page.locator(".tabs a", { hasText: "Team" }).click();
       await page.locator(".team-card .card-open", { hasText: "Omid" }).click();
       await page.locator("dialog[open][data-agent-id='omid']").waitFor();
       expect(new URL(page.url()).pathname).toBe("/team/omid");
@@ -1546,12 +1191,12 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
+      await page.locator(".tabs a", { hasText: "Reports" }).click();
       await page.locator("main", { hasText: "sample" }).first().waitFor();
       expect(new URL(page.url()).pathname).toBe("/reports");
       await page.locator("#report-machines").waitFor();
       expect(await page.locator("#report-machines").locator("xpath=..").locator("tbody tr").count()).toBe(3);
-      await page.getByRole("link", { name: "Ask the Operator" }).click();
+      await page.locator(".tabs a", { hasText: "Operator" }).click();
       await page.locator(".agent-event", { hasText: "Board checked." }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/operator");
     } finally {
@@ -1572,7 +1217,7 @@ describe("dashboard application", () => {
         await route.continue();
       });
 
-      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
+      await page.locator(".tabs a", { hasText: "Reports" }).click();
       await page.locator("main [role='status'].status--loading", { hasText: "Loading Reports…" }).waitFor();
       expect(await page.locator(".stage").count()).toBe(0);
 
@@ -1592,7 +1237,7 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.route("**/api/v1/views/reports*", (route) => route.fulfill({ status: 500, contentType: "application/json", body: "{}" }));
 
-      await page.locator(".app-nav a:visible", { hasText: "Reports" }).click();
+      await page.locator(".tabs a", { hasText: "Reports" }).click();
       await page.locator("main [role='alert']", { hasText: "Reports could not be loaded." }).waitFor();
       expect(await page.locator(".stage").count()).toBe(0);
     } finally {
@@ -1692,7 +1337,7 @@ describe("dashboard application", () => {
     const longTitle = "AVeryLongTitleWithoutAnySpacesThatMustWrapInsteadOfCreatingASidewaysScrollbarOnPhones";
     const run = (id: string, repository: string, repositoryColor: number) => ({
       id, issueId: `github:${repository}#7`, repository, repositoryColor, issueNumber: 7, issueTitle: longTitle,
-      stageId: "implementation", kind: "producer", startedAt: "2026-10-20T12:00:00Z", agent: "Kaveh",
+      stageId: "implementation", kind: "producer", startedAt: "2026-10-20T12:00:00Z",
     });
     const app = startApp({ runs: [run("a", longRepository, 3), run("b", "other", 5)] });
     try {
@@ -1701,13 +1346,14 @@ describe("dashboard application", () => {
         const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, colorScheme });
         await signIn(page, app.url);
         await page.goto(app.url);
-        await openSystem(page);
-        const dots = await page.locator(".runner-status .repository-dot").evaluateAll((nodes) =>
+        await page.locator(".server-status > summary").click();
+        await page.locator(".mobile-active-work").waitFor();
+        const dots = await page.locator(".mobile-active-work .repository-dot").evaluateAll((nodes) =>
           nodes.map((node) => getComputedStyle(node).backgroundColor));
         expect(new Set(dots).size).toBe(2);
         const overflow = await page.evaluate(() => ({
           page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          list: Math.max(...[...document.querySelectorAll<HTMLElement>(".runner-status, .runner-status *")].map((element) => element.scrollWidth - element.clientWidth)),
+          list: Math.max(...[...document.querySelectorAll<HTMLElement>(".mobile-active-work, .mobile-active-work *")].map((element) => element.scrollWidth - element.clientWidth)),
         }));
         expect({ colorScheme, ...overflow }).toEqual({ colorScheme, page: 0, list: 0 });
         await page.close();
@@ -1736,15 +1382,15 @@ describe("dashboard application", () => {
     }
   }, 30_000);
   const entry = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>): IssueActivityViewModel["runs"][number] => ({
-    id, stageId: "implementation", stepId: null, agent: "Kaveh", attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
+    id, stageId: "implementation", stepId: null, attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
     startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, reusedFrom: null, ...over,
   });
-  const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", agent: null, attempt: 0, status: "done", outcome: "done", ...over });
+  const script = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>) => entry(id, { kind: "script", stageId: "verify", stepId: "check", attempt: 0, status: "done", outcome: "done", ...over });
   const LONG = "a-worker-with-a-rather-long-name";
   const activity: IssueActivityViewModel = {
     issueId: "github:sample/repo#20", nextRunBefore: null,
     runs: [
-      entry("run-worker", { machine: { kind: "worker", name: LONG }, outcome: "done", result: "Prepared the change for review" }),
+      entry("run-worker", { machine: { kind: "worker", name: LONG }, outcome: "done" }),
       entry("run-coordinator", { machine: { kind: "coordinator" }, outcome: "done" }),
       entry("run-old", {}),
       script("script-done", { machine: { kind: "worker", name: "pi" } }),
@@ -1779,22 +1425,6 @@ describe("dashboard application", () => {
       expect(await text("script-here")).toContain("a-step-with-a-rather-long-identifier-too");
       // A script step has no event log to load.
       expect(await page.locator("[data-run-id='script-done'] .activity-events").count()).toBe(0);
-      // Each run is a closed row, except one that still runs; opened, a row shows the run's result.
-      const open = (id: string) => page.locator(`[data-run-id='${id}'] > details`).evaluate((element) => (element as HTMLDetailsElement).open);
-      expect(await open("run-worker")).toBe(false);
-      expect(await open("script-running")).toBe(true);
-      expect(await text("run-worker")).not.toContain("Prepared the change for review");
-      await page.locator("[data-run-id='run-worker'] summary").click();
-      expect(await text("run-worker")).toContain("Prepared the change for review");
-      // How a run ended is a word, and a lost, failed or interrupted run's word is in the blocked colour.
-      expect(await page.locator("[data-run-id='script-lost'] .run-status").evaluate((element) => {
-        const probe = document.createElement("span");
-        probe.style.color = "var(--block)";
-        element.append(probe);
-        const blocked = getComputedStyle(probe).color;
-        probe.remove();
-        return getComputedStyle(element).color === blocked;
-      })).toBe(true);
     } finally {
       app.stop();
     }
@@ -1810,7 +1440,6 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.goto(`${app.url}/issues/sample/20/logs`);
       await page.locator("[data-run-id='script-reused']").waitFor();
-      for (const id of ["script-reused", "exec-original", "run-plain"]) await page.locator(`[data-run-id='${id}'] summary`).click();
       const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
       expect(await text("script-reused")).toContain("Reused");
       expect(await text("script-reused")).toContain("exec-original");
@@ -1829,7 +1458,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await signIn(page, app.url);
       await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='script-reused'] summary").click();
+      await page.locator("[data-run-id='script-reused']").waitFor();
       expect(await page.locator("[data-run-id='script-reused']").innerText()).toContain("exec-not-loaded");
       expect(await page.locator("[data-run-id='exec-not-loaded']").count()).toBe(0);
     } finally {
@@ -1875,14 +1504,14 @@ describe("dashboard application", () => {
   }, 30_000);
 });
 
-describe("the item page's facts column", () => {
+describe("Summary jump links", () => {
   const criterion = (id: string, text: string) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [] });
   const todoItems = Array.from({ length: 30 }, (_, index) => ({ id: `t${index}`, text: `Todo number ${index}`, status: "pending" as const }));
   const long = (extra: Partial<IssueCardViewModel> = {}): Partial<IssueCardViewModel> => ({
-    working: false, labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, skipped: 0, current: null },
+    labels: ["web"], activity: "Running verification", todos: { items: todoItems, total: 30, finished: 0, skipped: 0, current: null },
     acceptanceCriteria: Array.from({ length: 20 }, (_, index) => criterion(`AC-${index + 1}`, `Criterion number ${index + 1}`)), ...extra,
   });
-  /** Every row at once, one of them with a long unbroken name. */
+  /** Every top-level section at once, one of them with a long unbroken name. */
   const everything = (): Partial<IssueCardViewModel> => long({
     blocked: true, reason: "Stopped", activity: "Running verification", duration: "3m 12s", issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }],
     dependencies: [{ id: "dep", repository: "foundation", number: 40, title: "Required foundation", url: null, satisfied: true }],
@@ -1890,81 +1519,269 @@ describe("the item page's facts column", () => {
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["src/engine"], reuse: ["a"], redLines: ["b"] } },
   });
-  const constraints = { cases: [], constraints: { mustNotTouch: ["src/engine"], reuse: [], redLines: [] } };
-  const titles = (page: Page) => page.locator("dialog[open] [data-item-facts] > [data-summary-section] > summary .summary-title").allInnerTexts();
+  const everyLabel = ["Blocking reason", "Item facts", "Relationships", "A".repeat(60), "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
+  const row = (page: Page) => page.locator("dialog[open] [data-summary-links]");
+  const link = (page: Page, label: string) => row(page).getByRole("link", { name: label, exact: true });
   const sectionOf = (page: Page, key: string) => page.locator(`dialog[open] [data-summary-section="${key}"]`);
+  const panelOf = (page: Page) => page.locator("dialog[open] [data-detail-panel='summary']");
   const isOpenNow = (page: Page, key: string) => sectionOf(page, key).evaluate((element) => (element as HTMLDetailsElement).open);
   async function open(page: Page, app: { url: string }, path = "/issues/sample/20") {
     await signIn(page, app.url);
     await page.goto(`${app.url}${path}`);
     await page.locator("dialog[open] .details-header h2").waitFor();
+    // The panel slides in; measure once it has arrived.
     await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
   }
-  /** Opens or closes a row with the disclosure control a reader uses, then checks it got there. */
-  async function setOpen(page: Page, key: string, want: boolean) {
-    if ((await isOpenNow(page, key)) !== want) await sectionOf(page, key).locator("summary").first().click();
+  /** Opens or closes a section with the disclosure control a reader uses, then checks it got there. */
+  async function setOpen(page: Page, key: string, want: boolean, tap = false) {
+    if ((await isOpenNow(page, key)) !== want) {
+      const heading = sectionOf(page, key).locator("summary").first();
+      if (tap) await heading.tap(); else await heading.click();
+    }
     expect(await isOpenNow(page, key)).toBe(want);
+  }
+  async function expandAll(page: Page) {
+    for (const key of await page.locator("dialog[open] [data-summary-section]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-summary-section")!))) await setOpen(page, key, true);
+  }
+  /** Where the section's heading sits against the link row and the visible panel. */
+  const geometry = (page: Page, key: string) => page.evaluate((name) => {
+    const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
+    const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
+    const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+    return { top: heading.top, bottom: heading.bottom, rowTop: nav.top, rowBottom: nav.bottom, panelTop: panel.top, panelBottom: panel.bottom };
+  }, key);
+  /** Waits until the heading has landed clear of the row and inside the panel, then checks it. */
+  const expectClear = async (page: Page, key: string) => {
+    await page.waitForFunction((name) => {
+      const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
+      const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
+      const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+      return heading.top >= nav.bottom - 1 && heading.bottom <= panel.bottom + 1;
+    }, key);
+    const g = await geometry(page, key);
+    expect(g.top).toBeGreaterThanOrEqual(g.rowBottom - 1);
+    expect(g.bottom).toBeLessThanOrEqual(g.panelBottom + 1);
+  };
+  const activeSection = (page: Page) => page.evaluate(() => document.activeElement?.closest("[data-summary-section]")?.getAttribute("data-summary-section") ?? null);
+  /** Scrolls the panel to its start (opening a section scrolls its heading into view) and checks the section starts below the visible part. */
+  const belowTheFold = async (page: Page, key: string) => {
+    await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
+    const g = await geometry(page, key);
+    expect(g.top).toBeGreaterThan(g.panelBottom);
+  };
+  /** Presses Tab from the selected tab until the link with this label has focus. */
+  async function tabTo(page: Page, label: string) {
+    await page.locator("dialog[open] [role='tab'][aria-selected='true']").focus();
+    const count = await row(page).locator("a").count();
+    for (let step = 0; step < count; step += 1) {
+      await page.keyboard.press("Tab");
+      if ((await page.evaluate(() => document.activeElement?.closest("[data-summary-links]") !== null && document.activeElement?.tagName === "A")) && (await page.evaluate(() => document.activeElement?.textContent)) === label) return;
+    }
+    throw new Error(`Tab never reached the ${label} link`);
   }
   const flag = (page: Page) => page.evaluate(() => { (document.documentElement as HTMLElement & { flag?: boolean }).flag = true; });
   const flagKept = (page: Page) => page.evaluate(() => (document.documentElement as HTMLElement & { flag?: boolean }).flag);
 
-  test("AC-1.2, AC-5.1, AC-9: on a wide screen the facts stand beside every tab and scroll on their own", async () => {
-    const app = startApp({ issue: everything() });
+  test("AC-1.2, AC-5.1, AC-5.2: the row tops the Summary and shows on no other tab", async () => {
+    const app = startApp({ issue: long() });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
       await open(page, app);
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("story");
-      for (const tab of ["story", "findings", "activity"]) {
-        await page.locator(`dialog[open] [data-detail-tab='${tab}']`).click();
-        const boxes = await page.evaluate(() => {
-          const tabs = document.querySelector("dialog[open] .item-tabs")!.getBoundingClientRect();
-          const facts = document.querySelector("dialog[open] [data-item-facts]")!.getBoundingClientRect();
-          return { tabsRight: tabs.right, factsLeft: facts.left, factsRight: facts.right, factsTop: facts.top, tabsTop: tabs.top, width: window.innerWidth };
-        });
-        expect(boxes.factsLeft).toBeGreaterThan(boxes.tabsRight);
-        expect(boxes.factsRight).toBeLessThanOrEqual(boxes.width);
-        expect(Math.abs(boxes.factsTop - boxes.tabsTop)).toBeLessThanOrEqual(1);
+      expect(await row(page).isVisible()).toBe(true);
+      const first = await row(page).evaluate((nav) => ({ nav: nav.getBoundingClientRect().top, status: document.querySelector("dialog[open] .details-status")!.getBoundingClientRect().top, tabs: document.querySelector("dialog[open] .details-tabs")!.getBoundingClientRect().bottom }));
+      expect(first.nav).toBeLessThan(first.status);
+      expect(first.nav).toBeGreaterThanOrEqual(first.tabs - 1);
+      for (const tab of ["Conversation", "Journey", "Technical logs"]) {
+        await page.locator("dialog[open] [role='tab']", { hasText: tab }).click();
+        await row(page).waitFor({ state: "hidden" });
+        expect(await page.locator("dialog[open] [data-summary-links]:visible").count()).toBe(0);
       }
-      for (const key of ["todos", "constraints", "details"]) await setOpen(page, key, true);
-      const scroll = await page.evaluate(() => {
-        const facts = document.querySelector("dialog[open] [data-item-facts]")!;
-        const dialog = document.querySelector("dialog[open]")!;
-        const title = document.querySelector("dialog[open] .details-header h2")!;
-        const before = title.getBoundingClientRect().top;
-        facts.scrollTop = facts.scrollHeight;
-        return { scrolled: facts.scrollTop, dialog: dialog.scrollTop, moved: title.getBoundingClientRect().top - before };
-      });
-      expect(scroll.scrolled).toBeGreaterThan(0);
-      expect(scroll.dialog).toBe(0);
-      expect(scroll.moved).toBe(0);
+      await page.locator("dialog[open] [role='tab']", { hasText: "Summary" }).click();
+      await row(page).waitFor({ state: "visible" });
+      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await page.locator("dialog[open] .details-header h2").waitFor();
+      expect(await row(page).count()).toBe(1);
+      expect(await row(page).isVisible()).toBe(false);
+      expect(await row(page).evaluate((nav) => nav.closest("[data-detail-panel]")?.getAttribute("data-detail-panel"))).toBe("summary");
     } finally {
       app.stop();
     }
   }, 30_000);
 
-  test("AC-13: at 360 px the facts follow the tabs, every row fits and is a touch target, in both themes", async () => {
+  test("AC-9: an ordinary scroll keeps the row at the top of the panel, clear of the tabs, and the Conversation tab hides it", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await expandAll(page);
+      const rect = () => row(page).evaluate((nav) => {
+        const box = nav.getBoundingClientRect();
+        const panel = nav.closest("[data-detail-panel]")!.getBoundingClientRect();
+        return { top: box.top, bottom: box.bottom, panelTop: panel.top, panelBottom: panel.bottom, tabsBottom: document.querySelector("dialog[open] .details-tabs")!.getBoundingClientRect().bottom };
+      });
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
+      const before = await rect();
+      expect(before.top).toBeGreaterThanOrEqual(before.tabsBottom - 1);
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = 800; });
+      await page.waitForFunction(() => (document.querySelector("dialog[open] [data-detail-panel='summary']") as HTMLElement).scrollTop > 0);
+      const after = await rect();
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+      expect(Math.abs(after.top - before.top)).toBeLessThanOrEqual(1);
+      expect(after.bottom).toBeGreaterThan(after.top);
+      expect(after.top).toBeGreaterThanOrEqual(after.panelTop - 1);
+      expect(after.bottom).toBeLessThanOrEqual(after.panelBottom);
+      expect(after.top).toBeGreaterThanOrEqual(after.tabsBottom - 1);
+      const hit = await row(page).evaluate((nav) => { const a = nav.querySelector("a")!.getBoundingClientRect(); return document.elementFromPoint(a.left + a.width / 2, a.top + a.height / 2)?.closest("a")?.textContent; });
+      expect(hit).toBe(await row(page).locator("a").first().innerText());
+      await page.locator("dialog[open] [role='tab']", { hasText: "Conversation" }).click();
+      await row(page).waitFor({ state: "hidden" });
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-6, AC-12.4: a click lands an expanded section clear of the sticky row without leaving the route", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await expandAll(page);
+      await flag(page);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").click();
+      await expectClear(page, "source-labels");
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+      expect(new URL(page.url()).pathname).toBe("/issues/sample/20");
+      expect(await flagKept(page)).toBe(true);
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Summary");
+      // From the bottom of the panel, the first section's heading must not end up under the row.
+      await panelOf(page).evaluate((panel) => { panel.scrollTop = panel.scrollHeight; });
+      await page.waitForFunction(() => { const panel = document.querySelector("dialog[open] [data-detail-panel='summary']") as HTMLElement; return panel.scrollTop + panel.clientHeight >= panel.scrollHeight - 1; });
+      await link(page, "Item facts").click();
+      await expectClear(page, "item-facts");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-7, AC-8: a collapsed destination below the fold opens before the scroll, others keep their state, an open one stays open", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      // Acceptance criteria is long, so Source labels sits far below the fold; it starts and stays collapsed.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "source-labels", true);
+      await setOpen(page, "source-labels", false);
+      await belowTheFold(page, "source-labels");
+      const todosBefore = await isOpenNow(page, "todos");
+      // Record, at every real scroll write, whether the destination was open; the native setter still runs.
+      await panelOf(page).evaluate((panel) => {
+        const target = document.querySelector("dialog[open] [data-summary-section='source-labels']") as HTMLDetailsElement;
+        const native = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop")!;
+        const writes: boolean[] = [];
+        (window as Window & { writes?: boolean[] }).writes = writes;
+        Object.defineProperty(panel, "scrollTop", { configurable: true, get() { return native.get!.call(this); }, set(value: number) { writes.push(target.open); native.set!.call(this, value); } });
+      });
+      await link(page, "Source labels").click();
+      await expectClear(page, "source-labels");
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await sectionOf(page, "source-labels").locator(".summary-body").isVisible()).toBe(true);
+      const writes = await page.evaluate(() => (window as Window & { writes?: boolean[] }).writes ?? []);
+      expect(writes.length).toBeGreaterThan(0);
+      expect(writes.every(Boolean)).toBe(true);
+      expect(await isOpenNow(page, "todos")).toBe(todosBefore);
+      // An open section stays open after each activation.
+      await setOpen(page, "todos", true);
+      for (let press = 0; press < 2; press += 1) {
+        await link(page, "Todos").click();
+        expect(await isOpenNow(page, "todos")).toBe(true);
+        await expectClear(page, "todos");
+      }
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-10, AC-11, AC-12: Tab visits every link in order; Enter on an expanded section far below jumps and focuses its heading", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      const labels = await row(page).locator("a").allInnerTexts();
+      expect(labels.length).toBeGreaterThanOrEqual(3);
+      await page.locator("dialog[open] [role='tab'][aria-selected='true']").focus();
+      for (const label of labels) {
+        await page.keyboard.press("Tab");
+        const active = await page.evaluate(() => ({ text: document.activeElement?.textContent, tab: document.activeElement?.getAttribute("tabindex"), outline: getComputedStyle(document.activeElement!).outlineWidth, inRow: document.activeElement?.closest("[data-summary-links]") !== null }));
+        expect(active.inRow).toBe(true);
+        expect(active.text).toBe(label);
+        expect(active.tab).toBeNull();
+        expect(active.outline).not.toBe("0px");
+      }
+      // Expanded, below the fold, reached by Tab.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "source-labels", true);
+      await belowTheFold(page, "source-labels");
+      await tabTo(page, "Source labels");
+      await page.keyboard.press("Enter");
+      await expectClear(page, "source-labels");
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await activeSection(page)).toBe("source-labels");
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("SUMMARY");
+      expect(await panelOf(page).evaluate((panel) => panel.scrollTop)).toBeGreaterThan(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-11.2, AC-12.2: Enter on the link of a collapsed section opens it, focuses its heading and clears the row", async () => {
+    const app = startApp({ issue: long() });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
+      await open(page, app);
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "acceptance-criteria", false);
+      await tabTo(page, "Acceptance criteria");
+      await page.keyboard.press("Enter");
+      expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
+      expect(await activeSection(page)).toBe("acceptance-criteria");
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe("SUMMARY");
+      await expectClear(page, "acceptance-criteria");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-13: at 360 px every link of a full panel fits, wraps and stays a small share of the screen in both themes", async () => {
     const app = startApp({ issue: everything() });
     try {
       browser = await chromium.launch();
       const context = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
       const page = await context.newPage();
       await open(page, app);
-      expect(await titles(page)).toEqual(["Criteria", "Todos", "A".repeat(60), "Approvals", "Linked items", "Constraints", "Test plan", "Details"]);
+      expect(await row(page).locator("a").allInnerTexts()).toEqual(everyLabel);
       for (const scheme of ["light", "dark"] as const) {
         await page.emulateMedia({ colorScheme: scheme });
         const fit = await page.evaluate(() => ({
           page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
-          tabsBottom: document.querySelector("dialog[open] .item-tabs")!.getBoundingClientRect().bottom,
-          factsTop: document.querySelector("dialog[open] [data-item-facts]")!.getBoundingClientRect().top,
-          rows: [...document.querySelectorAll("dialog[open] [data-item-facts] > [data-summary-section] > summary")].map((summary) => { const r = summary.getBoundingClientRect(); return { left: r.left, right: r.right, height: r.height }; }),
+          row: (() => { const nav = document.querySelector("dialog[open] [data-summary-links]")!; return { overflow: nav.scrollWidth - nav.clientWidth, height: nav.getBoundingClientRect().height }; })(),
+          links: [...document.querySelectorAll("dialog[open] [data-summary-links] a")].map((a) => { const r = a.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom }; }),
         }));
         expect(fit.page).toBeLessThanOrEqual(0);
-        expect(fit.factsTop).toBeGreaterThanOrEqual(fit.tabsBottom - 1);
-        for (const row of fit.rows) {
-          expect(row.left).toBeGreaterThanOrEqual(0);
-          expect(row.right, JSON.stringify(fit.rows)).toBeLessThanOrEqual(360);
-          expect(row.height).toBeGreaterThanOrEqual(44);
+        expect(fit.row.overflow).toBeLessThanOrEqual(0);
+        expect(fit.row.height).toBeLessThanOrEqual(296);
+        for (const [index, box] of fit.links.entries()) {
+          expect(box.left).toBeGreaterThanOrEqual(0);
+          expect(box.right, JSON.stringify(fit.links)).toBeLessThanOrEqual(360);
+          expect(box.bottom - box.top).toBeGreaterThanOrEqual(24);
+          for (const other of fit.links.slice(index + 1)) expect(box.right <= other.left + 0.5 || other.right <= box.left + 0.5 || box.bottom <= other.top + 0.5 || other.bottom <= box.top + 0.5).toBe(true);
         }
       }
     } finally {
@@ -1972,34 +1789,67 @@ describe("the item page's facts column", () => {
     }
   }, 30_000);
 
-  test("AC-15, AC-16: a live update adds and removes rows, keeps the tab and what the reader opened or closed", async () => {
-    const app = startApp({ issue: long() });
+  test("AC-14: on a phone a tap on a link lands its heading clear of the row, opening a collapsed section first", async () => {
+    const app = startApp({ issue: everything() });
+    try {
+      browser = await chromium.launch();
+      const context = await browser.newContext({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true });
+      const page = await context.newPage();
+      await open(page, app);
+      await setOpen(page, "todos", true, true);
+      await setOpen(page, "todos", false, true);
+      await link(page, "Todos").tap();
+      expect(await isOpenNow(page, "todos")).toBe(true);
+      await expectClear(page, "todos");
+      await setOpen(page, "acceptance-criteria", true, true);
+      await setOpen(page, "source-labels", true, true);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").tap();
+      await expectClear(page, "source-labels");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-15, AC-16: a live update adds and removes links, keeps the panel and what the reader opened or closed", async () => {
+    const app = startApp({ issue: long({ labels: [] }) });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
       await open(page, app);
       await flag(page);
-      await page.locator("dialog[open] [data-detail-tab='findings']").click();
-      expect(await titles(page)).toEqual(["Criteria", "Todos", "Details"]);
-      // The reader closes the default-open row and opens a default-closed one, through the controls.
-      await setOpen(page, "acceptance-criteria", false);
+      const before = await row(page).locator("a").allInnerTexts();
+      expect(before).not.toContain("Source labels");
+      // The reader opens a default-closed section and closes the default-open one, through the controls.
+      await setOpen(page, "acceptance-criteria", true);
+      await setOpen(page, "item-facts", false);
       await setOpen(page, "todos", true);
-      await setOpen(page, "details", true);
-      await setOpen(page, "details", false);
-      app.setIssue(long({ testPlan: constraints }));
-      await sectionOf(page, "constraints").waitFor();
-      expect(await titles(page)).toEqual(["Criteria", "Todos", "Constraints", "Details"]);
-      expect(await page.locator('dialog[open] [id$="-section-constraints"]').count()).toBe(1);
-      expect(await isOpenNow(page, "constraints")).toBe(false);
-      await setOpen(page, "constraints", true);
-      app.setIssue(long());
-      await page.waitForFunction(() => document.querySelector('dialog[open] [data-summary-section="constraints"]') === null);
-      expect(await titles(page)).toEqual(["Criteria", "Todos", "Details"]);
+      await setOpen(page, "todos", false);
+      app.setIssue(long({ labels: ["web"] }));
+      await link(page, "Source labels").waitFor();
+      expect(await row(page).locator("a").allInnerTexts()).toEqual([...before, "Source labels"]);
+      expect(await page.evaluate(() => { const a = document.querySelector("dialog[open] [data-summary-links] a[data-summary-link='source-labels']")!; return document.querySelector("dialog[open]")!.querySelectorAll(`[id="${a.getAttribute("href")!.slice(1)}"]`).length; })).toBe(1);
       expect(await flagKept(page)).toBe(true);
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("findings");
-      expect(await isOpenNow(page, "acceptance-criteria")).toBe(false);
+      // The new link jumps: its section is collapsed and below the fold until the click.
+      expect(await isOpenNow(page, "source-labels")).toBe(false);
+      await belowTheFold(page, "source-labels");
+      await link(page, "Source labels").click();
+      expect(await isOpenNow(page, "source-labels")).toBe(true);
+      expect(await activeSection(page)).toBe("source-labels");
+      await expectClear(page, "source-labels");
+      app.setIssue(long({ labels: [] }));
+      await page.waitForFunction(() => document.querySelector("dialog[open] [data-summary-links] a[data-summary-link='source-labels']") === null);
+      expect(await sectionOf(page, "source-labels").count()).toBe(0);
+      const dangling = await row(page).evaluate((nav) => [...nav.querySelectorAll("a")].filter((a) => !document.getElementById(a.getAttribute("href")!.slice(1))).length);
+      expect(dangling).toBe(0);
+      expect(await flagKept(page)).toBe(true);
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Summary");
+      expect(await isOpenNow(page, "todos")).toBe(false);
+      expect(await isOpenNow(page, "item-facts")).toBe(false);
+      expect(await isOpenNow(page, "acceptance-criteria")).toBe(true);
+      await link(page, "Todos").click();
       expect(await isOpenNow(page, "todos")).toBe(true);
-      expect(await isOpenNow(page, "details")).toBe(false);
+      await expectClear(page, "todos");
     } finally {
       app.stop();
     }

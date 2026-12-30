@@ -49,7 +49,7 @@ export type RunLogStore = Pick<ConveyorStore,
   | "recordTerminalHomeReclamationFailure" | "clearTerminalHomeReclamationFailure"
   | "listRunsForStage" | "listRunsForExecution" | "listActiveIssueRuns" | "listIssueRuns" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listRunsByKind"
   | "listRetiredRuns" | "latestRunSummary" | "costSummary" | "costSummaryByStage"
-  | "appendRunEvent" | "listHarnessRunEvents" | "listRunEvents" | "deleteRunEvents" | "listIssueRunEventsAfter" | "listRunEventsPage" | "runAgentId"
+  | "appendRunEvent" | "listHarnessRunEvents" | "listRunEvents" | "deleteRunEvents" | "listIssueRunEventsAfter" | "listRunEventsPage"
 >;
 
 /** Agent questions, their answers and the item conversation. */

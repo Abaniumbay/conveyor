@@ -6,22 +6,20 @@
 import { serverStatusHasPressure, serverStatusMetrics } from "../server-status";
 import { updateQuotaWindow, quotaCountdown } from "../../usage/quota-time";
 import type { DetailTab } from "../render";
-import { dashboardPath, isItemPath, itemTabOf, storyFilterOf, type StoryFilter } from "./derive";
+import { dashboardPath, isItemPath, itemTabOf } from "./derive";
 import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
 export const view = {
-  tab: "story" as DetailTab,
-  /** The Story filter a newly opened item starts with; the address names it (`/conversation`, `/journey`). */
-  storyFilter: "all" as StoryFilter,
+  tab: "summary" as DetailTab,
   trace: null as string | null,
   /** A drag or a save is moving backlog rows; redraws wait for it. */
   backlogBusy: false,
 };
 
 const detailTab = (value: string | null): DetailTab =>
-  value === "findings" || value === "activity" ? value : "story";
+  value === "conversation" || value === "journey" || value === "activity" ? value : "summary";
 
 const FOLDED_ROWS_KEY = "conveyor-folded-rows";
 const foldedRows = new Set<string>();
@@ -63,17 +61,8 @@ function selectedTheme(): "system" | "light" | "dark" {
   return theme === "light" || theme === "dark" ? theme : "system";
 }
 
-/** The theme the page shows: the chosen one, or the system's. */
-function shownTheme(): "light" | "dark" {
-  const selected = selectedTheme();
-  if (selected !== "system") return selected;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 function syncThemeControls(root: ParentNode): void {
   const selected = selectedTheme();
-  const next = shownTheme() === "dark" ? "light" : "dark";
-  for (const toggle of root.querySelectorAll("[data-theme-toggle]")) toggle.setAttribute("aria-label", `Switch to the ${next} theme`);
   for (const control of root.querySelectorAll("[data-theme-control]")) {
     const label = control.querySelector("[data-theme-label]");
     if (label) label.textContent = selected.charAt(0).toUpperCase() + selected.slice(1);
@@ -108,9 +97,8 @@ function applyLineFold(root: ParentNode): void {
 
 /** The sections that fold like the line; each remembers the reader's choice in the browser. */
 const FOLD_SECTIONS = {
-  // The sections themselves: the root element carries the reader's choice as data-needs-you and data-filters.
-  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "section[data-needs-you]" },
-  filters: { dataset: "filters", storage: "conveyor-filters", selector: "section[data-board-filters]" },
+  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "[data-needs-you]" },
+  filters: { dataset: "filters", storage: "conveyor-filters", selector: "[data-board-filters]" },
 } as const;
 type FoldSection = keyof typeof FOLD_SECTIONS;
 
@@ -119,8 +107,6 @@ let lastNeedsYouCount: number | null = null;
 
 function foldSectionOpen(root: ParentNode, name: FoldSection): boolean {
   const choice = document.documentElement.dataset[FOLD_SECTIONS[name].dataset];
-  // Only a phone folds the filters; a wide screen always shows them.
-  if (name === "filters" && !narrow()) return true;
   if (choice === "open" || choice === "closed") return choice === "open";
   return !narrow() && (name !== "needs-you" || needsYouCount(root) > 0);
 }
@@ -146,7 +132,7 @@ function applyFoldSections(root: ParentNode): void {
   }
 }
 
-const FILTER_STATES = new Set(["needs-you", "running", "blocked", "waiting"]);
+const FILTER_STATES = new Set(["needs-you", "running", "waiting"]);
 
 interface BoardFilters { repositories: string[]; q: string; state: string | null }
 
@@ -174,17 +160,13 @@ function applyBoardFilters(root: ParentNode): void {
   const cards = [...board.querySelectorAll<HTMLElement>("[data-filter-card]")];
   const matches = (card: Element) =>
     (repositories.size === 0 || repositories.has(card.getAttribute("data-board-repository") ?? "")) &&
-    words.every((word) => (card.getAttribute("data-board-search") ?? "").includes(word));
+    words.every((word) => (card.getAttribute("data-board-search") ?? "").includes(word)) &&
+    (values.state === null || card.getAttribute("data-board-state") === values.state);
   for (const card of cards) {
-    const visible = matches(card);
+    const visible = matches(card) && !(values.state !== null && stationForCard(card) === "done");
     card.hidden = !visible;
     const item = card.closest("li");
     if (item) item.hidden = !visible;
-    // A state other than the chosen one fades and leaves the tab order, so the layout does not move.
-    const faded = values.state !== null && card.getAttribute("data-board-state") !== values.state;
-    const holder = item ?? card;
-    holder.toggleAttribute("data-faded", faded);
-    if (holder instanceof HTMLElement) holder.inert = faded;
   }
   for (const row of board.querySelectorAll<HTMLElement>("[data-family-row]")) {
     const rowCards = [...row.querySelectorAll<HTMLElement>("[data-filter-card]")];
@@ -192,8 +174,7 @@ function applyBoardFilters(root: ParentNode): void {
   }
   const openCards = cards.filter((card) => stationForCard(card) !== "done");
   const visibleOpen = openCards.filter((card) => !card.hidden);
-  // A family's finished children stand in its row; Done counts its own lane.
-  const doneCards = cards.filter((card) => stationForCard(card) === "done" && !card.closest("[data-family-row]"));
+  const doneCards = cards.filter((card) => stationForCard(card) === "done");
   const byStation = new Map<string, number>();
   const bySignal = new Map<string, number>();
   for (const card of visibleOpen) {
@@ -205,7 +186,7 @@ function applyBoardFilters(root: ParentNode): void {
   }
   const active = values.repositories.length > 0 || words.length > 0 || values.state !== null;
   // Done holds the most recent finished items; a filter counts the ones loaded.
-  const doneShown = doneCards.filter((card) => !card.hidden).length;
+  const doneShown = values.state ? 0 : doneCards.filter((card) => !card.hidden).length;
   for (const count of root.querySelectorAll("[data-board-station-count], [data-board-line-count]")) {
     const station = count.getAttribute("data-board-station-count") ?? count.getAttribute("data-board-line-count");
     const total = Number(count.getAttribute("data-board-total") ?? 0);
@@ -226,13 +207,27 @@ function applyBoardFilters(root: ParentNode): void {
     input.checked = repositories.has(input.value);
     input.setAttribute("aria-pressed", input.checked ? "true" : "false");
   }
-  for (const choice of filter.querySelectorAll("[data-state-filter]")) choice.setAttribute("aria-pressed", choice.getAttribute("data-state-filter") === values.state ? "true" : "false");
+  for (const choice of filter.querySelectorAll("[data-filter-state]")) {
+    const input = choice.querySelector("input");
+    if (!input) continue;
+    input.checked = input.value === values.state;
+    choice.setAttribute("aria-pressed", input.checked ? "true" : "false");
+  }
   const search = filter.querySelector("[data-filter-search]");
   if (search instanceof HTMLInputElement && document.activeElement !== search) search.value = values.q;
+  const selectedCount = values.repositories.length + (words.length > 0 ? 1 : 0) + (values.state ? 1 : 0);
+  const more = filter.querySelector("[data-filter-more]");
+  if (more) {
+    const counter = more.querySelector("[data-filter-count]");
+    if (counter) counter.textContent = String(selectedCount);
+    more.setAttribute("aria-label", `Filters (${selectedCount})`);
+  }
+  const headline = filter.querySelector("[data-filters-summary]");
+  if (headline) headline.textContent = `${selectedCount > 0 ? ` · ${selectedCount} active` : ""}${words.length > 0 ? ` · “${values.q.trim()}”` : ""}`;
   const labels = [
     ...values.repositories.map((repository) => [...filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")].find((input) => input.value === repository)?.closest("label")?.textContent?.trim() ?? repository),
     ...(words.length > 0 ? [`“${values.q.trim()}”`] : []),
-    ...(values.state ? [filter.querySelector(`[data-state-filter="${values.state}"] span`)?.textContent?.trim() ?? values.state] : []),
+    ...(values.state ? [filter.querySelector(`[data-filter-state="${values.state}"]`)?.textContent?.trim() ?? values.state] : []),
   ];
   const summary = filter.querySelector("[data-filter-summary]");
   if (summary) summary.textContent = `Showing ${visibleOpen.length} of ${openCards.length} active board items${labels.length ? ` · ${labels.join(", ")}` : ""}`;
@@ -330,26 +325,12 @@ function applyTrace(root: ParentNode): void {
   text.textContent = `#${focusNode.element.getAttribute("data-number") ?? ""}${state ? ` (${state})` : ""}: ${held ? `${held}. ` : "Nothing waits on it. "}${holding}`;
 }
 
-let observedSticky: { element: Element; observer: ResizeObserver } | null = null;
-
-function measureSticky(sticky: Element): void {
-  const dashboard = sticky.closest("main.dashboard");
-  if (!(dashboard instanceof HTMLElement)) return;
-  const box = sticky.getBoundingClientRect();
-  dashboard.style.setProperty("--dashboard-sticky-height", `${box.height}px`);
-  // The item page starts where the header ends on screen; the page behind it does not scroll while it is open.
-  dashboard.style.setProperty("--dashboard-sticky-bottom", `${Math.max(0, box.bottom)}px`);
-}
-
-/** Keeps `--dashboard-sticky-height` and `--dashboard-sticky-bottom` true to the header, also when it changes between redraws (a font that loads late). */
 function syncStickyHeight(root: ParentNode): void {
-  const sticky = root.querySelector("main.dashboard .dashboard-sticky");
-  if (!sticky) return;
-  measureSticky(sticky);
-  if (observedSticky?.element === sticky) return;
-  observedSticky?.observer.disconnect();
-  observedSticky = { element: sticky, observer: new ResizeObserver(() => measureSticky(sticky)) };
-  observedSticky.observer.observe(sticky, { box: "border-box" });
+  const dashboard = root.querySelector("main.dashboard");
+  const sticky = dashboard?.querySelector(".dashboard-sticky");
+  if (dashboard instanceof HTMLElement && sticky instanceof HTMLElement) {
+    dashboard.style.setProperty("--dashboard-sticky-height", `${sticky.getBoundingClientRect().height}px`);
+  }
 }
 
 /** Applies a theme button's choice, remembers it and closes the theme control. */
@@ -364,23 +345,17 @@ function chooseTheme(root: ParentNode, theme: HTMLElement): void {
   if (control instanceof HTMLDetailsElement) control.open = false;
 }
 
-/** Switches between the light and the dark theme from the one the page shows, and remembers the choice. */
-function toggleTheme(root: ParentNode): void {
-  const next = shownTheme() === "dark" ? "light" : "dark";
-  document.documentElement.dataset.theme = next;
-  try { localStorage.setItem("conveyor-theme", next); } catch { /* Kept for the page. */ }
-  syncThemeControls(root);
-}
-
-/** Applies a click on the header's theme button or on a theme choice in Setup; false for any other click. */
-function themeClicked(root: ParentNode, target: Element): boolean {
-  if (element(target, "[data-theme-toggle]", HTMLButtonElement)) {
-    toggleTheme(root);
-    return true;
-  }
-  const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
-  if (theme) chooseTheme(root, theme);
-  return theme !== null;
+/** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
+function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
+  const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
+  if (!(section instanceof HTMLDetailsElement)) return;
+  section.open = true;
+  const heading = section.querySelector("summary");
+  const panel = section.closest("[data-detail-panel]");
+  const row = link.closest("[data-summary-links]");
+  if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
+  heading.focus({ preventScroll: true });
+  panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
 }
 
 /** The connection and server status in the header, from the live state. */
@@ -391,14 +366,7 @@ export function showConnection(root: ParentNode, state: LiveState): void {
   status.dataset.connected = state.connection === "live" ? "true" : "false";
   const word = status.querySelector("[data-connection-state]");
   if (word) word.textContent = label;
-  // The header says nothing while the stream is healthy.
-  const alert = root.querySelector("[data-connection-alert]");
-  if (alert instanceof HTMLElement) {
-    alert.hidden = state.connection === "live";
-    const text = alert.querySelector("[data-connection-alert-text]");
-    if (text) text.textContent = label;
-  }
-  const signIn = root.querySelector("[data-session-sign-in]");
+  const signIn = status.querySelector("[data-session-sign-in]");
   if (signIn instanceof HTMLAnchorElement) {
     signIn.hidden = state.connection !== "signed-out";
     signIn.href = `/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`;
@@ -410,7 +378,7 @@ export function showConnection(root: ParentNode, state: LiveState): void {
     metrics.classList.toggle("server-status-metrics--warning", pressure);
   }
   status.dataset.storagePressure = pressure ? "true" : "false";
-  const warning = root.querySelector("[data-storage-warning]");
+  const warning = status.querySelector("[data-storage-warning]");
   if (warning instanceof HTMLElement) warning.hidden = !pressure;
   status.querySelector("summary")?.setAttribute("aria-label", `Connection state: ${label}${pressure ? "; storage pressure warning" : ""}`);
 }
@@ -429,30 +397,6 @@ function restoreFocus(root: ParentNode): void {
   if (target instanceof HTMLElement || target instanceof SVGElement) target.focus({ preventScroll: true });
 }
 
-/**
- * Shows the open item as a page over the view it was opened from: the view stays where the reader left it,
- * inert and unscrollable, so Back returns to the same place.
- */
-function syncItemPage(page: Element | null): void {
-  document.documentElement.toggleAttribute("data-item-open", page !== null);
-  const main = document.querySelector("main.dashboard");
-  for (const child of main?.children ?? []) {
-    if (child !== page && !child.matches(".dashboard-sticky, .page-loader")) child.toggleAttribute("inert", page !== null);
-  }
-}
-
-/** Opens an agent's profile as a modal and an item as a page, so the header and its navigation stay usable, and focuses its tab (its first row on a phone). */
-function openDialog(dialog: HTMLDialogElement, modal: boolean): void {
-  if (modal) dialog.showModal();
-  else {
-    dialog.show();
-    dialog.scrollTop = 0;
-  }
-  // On a phone the tabs are rows, and the first row's heading takes the focus.
-  const tab = dialog.querySelector("[role='tab'][aria-selected='true'], .item-row > summary");
-  if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
-}
-
 /** Opens the selected item's (or agent's) dialog, closes any other, and marks the card behind it. */
 function syncDialog(root: ParentNode, agentId: string | null): void {
   const agent = agentId === null ? null : [...root.querySelectorAll("dialog[data-agent-id]")].find((dialog) => dialog.getAttribute("data-agent-id") === agentId) ?? null;
@@ -460,7 +404,6 @@ function syncDialog(root: ParentNode, agentId: string | null): void {
   // Only the dialogs the address opens are closed here; a stage's information stays open across redraws.
   for (const dialog of root.querySelectorAll("dialog.issue-details[open], dialog[data-agent-id][open]")) if (dialog !== selected && dialog instanceof HTMLDialogElement) dialog.close();
   for (const card of root.querySelectorAll(".issue.is-selected")) card.classList.remove("is-selected");
-  syncItemPage(agent ? null : selected);
   if (!(selected instanceof HTMLDialogElement)) {
     restoreFocus(root);
     return;
@@ -469,7 +412,9 @@ function syncDialog(root: ParentNode, agentId: string | null): void {
   for (const card of root.querySelectorAll(".issue[data-issue-id]")) if (card.getAttribute("data-issue-id") === issueId) card.classList.add("is-selected");
   if (!selected.open) {
     opener ??= { element: document.activeElement === document.body ? null : document.activeElement, issueId };
-    openDialog(selected, agent !== null);
+    selected.showModal();
+    const tab = selected.querySelector("[role='tab'][aria-selected='true']");
+    if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
   }
   const heading = selected.querySelector(".details-header h2");
   if (heading) document.title = `${agent ? "" : `#${selected.getAttribute("data-issue-number") ?? ""} `}${heading.textContent ?? ""} · Conveyor`;
@@ -563,51 +508,9 @@ function itemState(): { conveyorItem: true; from: string } {
 }
 
 function openItem(repository: string, number: string, redraw: () => void): void {
-  view.tab = "story";
-  view.storyFilter = "all";
+  view.tab = "summary";
   history.pushState(itemState(), "", `/issues/${encodeURIComponent(repository)}/${encodeURIComponent(number)}${location.search}`);
   redraw();
-}
-
-/** Escape closes an open header menu, else returns from the item page, else clears a trace. */
-function escapePressed(root: ParentNode, event: KeyboardEvent, redraw: () => void): void {
-  const open = root.querySelector(".dashboard-header details[open], [data-repository-menu][open]");
-  if (open instanceof HTMLDetailsElement) {
-    event.preventDefault();
-    open.open = false;
-    open.querySelector("summary")?.focus();
-    return;
-  }
-  if (returnsFromItem(root, event.target)) {
-    event.preventDefault();
-    leaveItem(root, redraw);
-    return;
-  }
-  if (!root.querySelector("dialog[open]") && view.trace !== null) {
-    view.trace = null;
-    applyTrace(root);
-  }
-}
-
-/** Escape returns from the item page unless a field or a dialog over the page has the focus. */
-function returnsFromItem(root: ParentNode, target: EventTarget | null): boolean {
-  if (!root.querySelector("dialog[data-selected-issue='true'][open]") || document.querySelector(":modal")) return false;
-  return !(target instanceof Element && target.closest("input, textarea, select, [contenteditable='true']"));
-}
-
-/** Handles the theme controls and the item page's Back; true when the click was one of them. */
-function pageControlClicked(root: ParentNode, target: Element, redraw: () => void): boolean {
-  if (themeClicked(root, target)) return true;
-  if (!target.closest("[data-item-back]")) return false;
-  leaveItem(root, redraw);
-  return true;
-}
-
-/** Closes the item page; its close event then moves the address back, as it did for the modal. */
-function leaveItem(root: ParentNode, redraw: () => void): void {
-  const page = root.querySelector("dialog[data-selected-issue='true'][open]");
-  if (page instanceof HTMLDialogElement) page.close();
-  else closeItem(redraw);
 }
 
 function closeItem(redraw: () => void): void {
@@ -769,8 +672,7 @@ async function submitStopForm(form: HTMLFormElement, csrfToken: string): Promise
   const fields = new URLSearchParams({ csrf: csrfToken });
   if (answer) fields.set("text", text instanceof HTMLTextAreaElement ? text.value : "");
   else {
-    const option = form.querySelector("input[name='optionId']:checked");
-    fields.set("optionId", option instanceof HTMLInputElement ? option.value : "");
+    fields.set("optionId", form.querySelector("input[name='optionId']")?.getAttribute("value") ?? "");
     fields.set("note", note instanceof HTMLTextAreaElement ? note.value : "");
   }
   button.disabled = true;
@@ -931,7 +833,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     return true;
   }
   if (form.matches("[data-conversation-form]")) {
-    const status = form.querySelector("[data-conversation-status]");
+    const panel = form.closest("[data-detail-panel='conversation']");
     const issueId = form.closest("dialog[data-issue-id]")?.getAttribute("data-issue-id");
     const url = issueId ? `/api/issues/${encodeURIComponent(issueId)}/conversation` : null;
     const button = form.querySelector("button[type='submit']");
@@ -941,12 +843,12 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     if (button instanceof HTMLButtonElement) button.disabled = true;
     field.value = "";
     field.disabled = true;
-    status?.replaceChildren();
     try {
       // The conversation reloads itself when the patch for the new message arrives.
       await post(url, new URLSearchParams({ message, csrf: csrfToken }));
     } catch (error) {
       field.value = message;
+      const status = panel?.querySelector("[data-conversation-status]");
       if (status) status.textContent = error instanceof Error ? error.message : "Message could not be sent. Please try again.";
     } finally {
       if (button instanceof HTMLButtonElement) button.disabled = false;
@@ -1028,14 +930,13 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   const { root, store, redraw } = options;
   const csrf = () => store.state?.csrfToken ?? "";
   const closeHeaderPopovers = (except: Element | null = null) => {
-    // A menu stays open around one opened inside it, such as System in Setup; the board's repository menu closes with them.
-    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open], [data-repository-menu][open]")) if (!details.contains(except)) details.open = false;
+    for (const details of root.querySelectorAll<HTMLDetailsElement>(".dashboard-header details[open]")) if (details !== except) details.open = false;
   };
 
   root.addEventListener("click", (event) => {
     const target = event.target;
     if (!(target instanceof Element)) return;
-    closeHeaderPopovers(target.closest(".dashboard-header details, [data-repository-menu]"));
+    closeHeaderPopovers(target.closest(".dashboard-header details"));
 
     const trace = element(target, "[data-trace]", HTMLButtonElement);
     if (trace) {
@@ -1098,7 +999,11 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       void cardAction(resume, resume.getAttribute("data-resume-rollup-url") ?? "", "Waiting resumed", "Resume failed · try again", csrf());
       return;
     }
-    if (pageControlClicked(root, target, redraw)) return;
+    const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
+    if (theme) {
+      chooseTheme(root, theme);
+      return;
+    }
     const fullResult = target.closest("[data-full-result-open]")?.getAttribute("data-full-result-open");
     if (fullResult) {
       const fullDialog = document.getElementById(fullResult);
@@ -1107,6 +1012,12 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const dialog = target.closest("dialog");
     if (dialog instanceof HTMLDialogElement) {
+      const jump = target.closest("[data-summary-link]");
+      if (jump instanceof HTMLAnchorElement) {
+        event.preventDefault();
+        jumpToSection(dialog, jump);
+        return;
+      }
       const tab = target.closest("[data-detail-tab]");
       if (tab) {
         view.tab = detailTab(tab.getAttribute("data-detail-tab"));
@@ -1131,7 +1042,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       if (destination) {
         event.preventDefault();
         const item = isItemPath(destination);
-        if (item) [view.tab, view.storyFilter] = [itemTabOf(destination), storyFilterOf(destination)];
+        if (item) view.tab = itemTabOf(destination);
         // An item opens over the current view; any other view starts at the top.
         history.pushState(item ? itemState() : {}, "", `${destination}${item ? location.search : url.search}${url.hash}`);
         closeHeaderPopovers();
@@ -1193,7 +1104,17 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   root.addEventListener("keydown", (event) => {
     const target = event.target;
     if (event.key === "Escape") {
-      escapePressed(root, event, redraw);
+      const open = root.querySelector(".dashboard-header details[open]");
+      if (open instanceof HTMLDetailsElement) {
+        event.preventDefault();
+        open.open = false;
+        open.querySelector("summary")?.focus();
+        return;
+      }
+      if (!root.querySelector("dialog[open]") && view.trace !== null) {
+        view.trace = null;
+        applyTrace(root);
+      }
       return;
     }
     const tab = target instanceof Element ? target.closest("[role='tab'][data-detail-tab]") : null;
@@ -1211,12 +1132,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       redraw();
       requestAnimationFrame(() => next.focus());
     }
-  });
-
-  // With the focus on nothing, the key goes to the body, outside the root: a focused button that became
-  // disabled while its request runs leaves it there.
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !(event.target instanceof Node && root.contains(event.target))) escapePressed(root, event, redraw);
   });
 
   root.addEventListener("toggle", (event) => {
@@ -1253,6 +1168,9 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     const next = currentFilters();
     if (input.matches("[data-filter-repository]")) {
       next.repositories = [...root.querySelectorAll<HTMLInputElement>("[data-filter-repository]:checked")].map((choice) => choice.value);
+    } else if (input.name === "state") {
+      // Choosing the selected state again clears it.
+      next.state = input.value === filtersFromUrl().state ? null : input.value;
     } else return;
     writeBoardFilters(root, next, redraw);
   });
@@ -1265,11 +1183,11 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       if (search instanceof HTMLInputElement) search.value = "";
       writeBoardFilters(root, { repositories: [], q: "", state: null }, redraw);
     }
-    const stateFilter = target.closest("[data-state-filter]");
-    if (stateFilter) {
-      // Choosing the chosen state again clears it.
-      const state = stateFilter.getAttribute("data-state-filter");
-      writeBoardFilters(root, { ...currentFilters(), state: state === filtersFromUrl().state ? null : state }, redraw);
+    const more = target.closest("[data-filter-more]");
+    if (more) {
+      const expanded = more.getAttribute("aria-expanded") === "true";
+      more.setAttribute("aria-expanded", expanded ? "false" : "true");
+      more.closest("[data-board-filters]")?.toggleAttribute("data-filters-open", !expanded);
     }
   });
 

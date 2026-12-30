@@ -318,13 +318,11 @@ describe("runJsonProcess", () => {
       timeoutMs: 30,
       interruptGraceMs: 50,
     });
-    // The timeout can end the run before the pid file is seen, so the rejection is awaited from the start.
-    const timedOut = expect(execution).rejects.toThrow(/timed out/i);
 
     await waitForFile(pidFile);
     const pid = Number((await readFile(pidFile, "utf8")).trim());
 
-    await timedOut;
+    await expect(execution).rejects.toThrow(/timed out/i);
     await waitForProcessExit(pid);
   });
 

@@ -9,9 +9,9 @@ cleanFixtures();
 
 describe("the machine and the worker wait as the board and Active work draw them", () => {
   const long = "w".repeat(60);
-  // Active work is drawn once, in the System panel, on every screen width.
   const sections = (page: string) => [
-    page.slice(page.indexOf('class="runner-status"'), page.indexOf("</section>", page.indexOf('class="runner-status"'))),
+    page.slice(page.indexOf('class="runner-status"'), page.indexOf("</details>", page.indexOf('class="runner-status"'))),
+    page.slice(page.indexOf('class="mobile-active-work"')),
   ];
   const rows = (section: string) => section.split("<li").slice(1).map((row) => row.split("</li>")[0]!);
   const rowOf = (section: string, number: number) => rows(section).find((row) => row.includes(`/issues/repo/${number}"`)) ?? "";
@@ -41,7 +41,7 @@ describe("the machine and the worker wait as the board and Active work draw them
     expect(article(29)).not.toContain("issue-machine");
   });
 
-  test("AC-3.1 AC-3.2 AC-4.1 Active work names each entry's machine in its list, escaped, producer and orchestration alike", async () => {
+  test("AC-3.1 AC-3.2 AC-4.1 Active work names each entry's machine in both lists, escaped, producer and orchestration alike", async () => {
     const { page } = await drawn({ 31: "pi", 32: "<b>x</b>", 29: "coordinator" });
     for (const section of sections(page)) {
       expect(rowOf(section, 29)).toContain("#29");
@@ -54,7 +54,7 @@ describe("the machine and the worker wait as the board and Active work draw them
     }
   });
 
-  test("AC-3.1 AC-3.2 AC-4.1 each row of the real Active work names its own machine", async () => {
+  test("AC-3.1 AC-3.2 AC-4.1 each row of the real Active work names its own machine, in both lists", async () => {
     const t = await fixture();
     const pi = t.worker("pi"); const alpha = t.worker("alpha");
     t.running(31); t.running(32); t.running(27);
@@ -91,9 +91,9 @@ describe("the machine and the worker wait as the board and Active work draw them
 
 describe("the worker wait and the machine as the stylesheet wraps them", () => {
   const long = "w".repeat(60);
-  // Active work is drawn once, in the System panel, on every screen width.
   const sections = (page: string) => [
-    page.slice(page.indexOf('class="runner-status"'), page.indexOf("</section>", page.indexOf('class="runner-status"'))),
+    page.slice(page.indexOf('class="runner-status"'), page.indexOf("</details>", page.indexOf('class="runner-status"'))),
+    page.slice(page.indexOf('class="mobile-active-work"')),
   ];
 
   test("AC-7.3 a wait reason with markup or a long label is escaped inside the waiting line", async () => {

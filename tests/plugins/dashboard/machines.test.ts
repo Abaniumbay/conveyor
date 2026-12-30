@@ -288,7 +288,7 @@ describe("a step that waits for a worker", () => {
       expect(board.selectedIssue?.id).toBe(issueId);
       expect(board.selectedIssue?.waiting).toMatchObject({ since: SINCE, missing: "every worker that fits is busy" });
       expect(dashboardViews(t.service).issueJourney(issueId)?.now).toMatchObject({ since: SINCE });
-      const detail = renderDashboard(board).match(/<section class="state-card[^"]*" data-state-card="waiting"[\s\S]*?<\/section>/)?.[0] ?? "";
+      const detail = renderDashboard(board).match(/<p class="waiting-detail worker-wait">.*?<\/p>/)?.[0] ?? "";
       expect(occurrences(detail, "every worker that fits is busy")).toBe(1);
       expect(detail).toContain(`<time datetime="${SINCE}"`);
       t.store.close();
