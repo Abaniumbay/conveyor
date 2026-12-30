@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, returnArcs, stationTimes, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, returnArcs, stationTimes, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -379,5 +379,31 @@ describe("the time at each station and the returns, from the Journey", () => {
       move("review", "build", 4, "correction"), move("quality", "plan", 5, "correction"), move("review", "build", 6, "correction", "planned"),
     ];
     expect(returnArcs(journey)).toEqual([{ from: "review", to: "build", count: 3 }, { from: "quality", to: "plan", count: 1 }]);
+  });
+});
+
+describe("the stations of an item's track", () => {
+  const stages = [{ id: "plan", name: "Planning" }, { id: "build", name: "Build" }, { id: "review", name: "Review" }];
+  const statuses = (placement: "backlog" | "stage" | "attention" | "done", column: string | null = null) =>
+    trackStations({ placement, column }, stages).map((station) => `${station.name}:${station.status}`);
+
+  test("Backlog, the pipeline's stages in order, then Done", () => {
+    expect(trackStations({ placement: "backlog", column: null }, stages).map((station) => [station.kind, station.stageId, station.name])).toEqual([
+      ["backlog", null, "Backlog"], ["stage", "plan", "Planning"], ["stage", "build", "Build"], ["stage", "review", "Review"], ["done", null, "Done"],
+    ]);
+  });
+
+  test("an item at a stage has passed the stations before it", () => {
+    expect(statuses("stage", "build")).toEqual(["Backlog:passed", "Planning:passed", "Build:current", "Review:ahead", "Done:ahead"]);
+  });
+
+  test("an item in the Backlog is at the first station and a finished one at Done", () => {
+    expect(statuses("backlog")).toEqual(["Backlog:current", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
+    expect(statuses("done")).toEqual(["Backlog:passed", "Planning:passed", "Build:passed", "Review:passed", "Done:current"]);
+  });
+
+  test("an item outside the track (label problems, or a stage its pipeline no longer has) is at no station", () => {
+    expect(statuses("attention")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
+    expect(statuses("stage", "gone")).toEqual(["Backlog:ahead", "Planning:ahead", "Build:ahead", "Review:ahead", "Done:ahead"]);
   });
 });

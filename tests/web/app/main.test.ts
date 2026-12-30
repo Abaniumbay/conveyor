@@ -6,7 +6,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, WorkerStepViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyTransitionViewModel, WorkerStepViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -72,7 +72,12 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
+/** The board with the sample repository's pipeline stages replaced, for a test that draws an item's track. */
+function withTrack(track: { stages: DashboardViewModel["repositories"][number]["stages"] } | undefined, model: DashboardViewModel): DashboardViewModel {
+  return track ? { ...model, repositories: model.repositories.map((repository) => ({ ...repository, stages: track.stages })) } : model;
+}
+
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean; track?: { stages: DashboardViewModel["repositories"][number]["stages"]; transitions: IssueJourneyTransitionViewModel[] } } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
@@ -88,7 +93,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) }), settleMs: 5, maxWaitMs: 20 });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(withTrack(options.track, options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) })), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -162,7 +167,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
-      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
+      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: options.track?.transitions ?? [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", priority: "P2", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
@@ -303,6 +308,39 @@ describe("dashboard application", () => {
       await page.locator(".app-nav-link", { hasText: "History" }).click();
       await page.waitForURL((url) => url.pathname === "/recent");
       await page.waitForFunction(() => document.querySelector("dialog[open]") === null && !document.documentElement.hasAttribute("data-item-open"), undefined, { timeout: 3000 });
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("draws the item's own track with the time at each stage and the returns between them", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 9, 20, 10, minute)).toISOString();
+    const move = (id: string, fromStage: string | null, toStage: string, minute: number, kind = "advance") =>
+      ({ id, fromStage, toStage, kind, status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor", createdAt: at(minute), completedAt: at(minute) });
+    const app = startApp({
+      track: {
+        stages: [{ id: "plan", name: "Planning", count: 0 }, { id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 1 }],
+        transitions: [
+          move("t1", null, "plan", 0), move("t2", "plan", "implementation", 10), move("t3", "implementation", "review", 40),
+          move("t4", "review", "implementation", 45, "correction"), move("t5", "implementation", "review", 50), move("t6", "review", "implementation", 52, "correction"),
+        ],
+      },
+    });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, app.url);
+      await page.locator(".issue-title", { hasText: "Before" }).click();
+      const track = page.locator("dialog.item-page[open] [data-item-track]");
+      await track.locator("[data-item-return]").waitFor();
+
+      expect(await track.locator("[data-item-station] .item-station-name").allTextContents()).toEqual(["Backlog", "Planning", "Implementation", "Review", "Done"]);
+      expect(await track.locator('[aria-current="step"]').getAttribute("data-item-station")).toBe("implementation");
+      expect(await track.locator('[data-item-station="plan"] .item-station-time').textContent()).toBe("10m");
+      expect(await track.locator('[data-item-station="review"] .item-station-time').textContent()).toBe("7m");
+      expect(await track.locator('[data-item-station="backlog"] .item-station-time').count()).toBe(0);
+      expect(await track.locator('[data-item-return="review:implementation"]').textContent()).toBe("2× sent back from Review to Implementation");
+      expect(await track.getAttribute("class")).toContain("item-track--waiting");
     } finally {
       app.stop();
     }

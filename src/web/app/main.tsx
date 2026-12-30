@@ -7,8 +7,8 @@ import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, t
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
-import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
+import { boardSelectionFromUrl, boardViewModel, itemState, itemTabOf, runningWorkerJobs, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
+import { ActivityPanel, ConversationPanel, ItemTrack, JourneyPanel } from "./details";
 import { LiveStore } from "./store";
 
 const root = document.getElementById("app");
@@ -30,7 +30,16 @@ function liveDetails(issue: IssueCardViewModel): LiveDetails {
     conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} />,
     journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
     activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} />,
+    track: itemTrack(issue, item),
   };
+}
+
+/** The open item's track along its own pipeline; none for an item the live model does not hold. */
+function itemTrack(issue: IssueCardViewModel, item: DashboardItem | undefined) {
+  const model = store.state?.model;
+  const stages = model?.repositories[issue.repository]?.stages;
+  if (!item || !model || !stages) return null;
+  return <ItemTrack issueId={issue.id} stations={trackStations(item, stages)} tone={itemState(item, Object.values(model.questions))} revision={[issue.stage, issue.state, issue.stateChangedAt]} />;
 }
 
 let frame: number | null = null;
