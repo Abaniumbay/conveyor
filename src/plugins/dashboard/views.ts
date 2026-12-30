@@ -425,8 +425,6 @@ export class DashboardViews {
           dependencyReason ?? issue.warning ?? options.reason ??
           "Conveyor received the stopped state, but no blocking reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item."
         : null;
-      const acceptanceCriteria = this.#sources.criterionApprovalStates(issue);
-      const todoItems = todos.get(issue.id)?.items ?? [];
       const viewIssue = { ...issue, projectedState };
       const retryable = this.#sources.retryableStoppedIssue(viewIssue, children.length, activeIssueIds.has(issue.id));
       const resumable = this.#resumablePausedIssue(viewIssue, activeIssueIds.has(issue.id));
@@ -443,12 +441,11 @@ export class DashboardViews {
         labels: issue.labels,
         issueType: issue.metadata.type,
         issueFields: this.#issueFieldValues(issue),
-        acceptanceCriteria,
+        acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
         testPlan: testPlanView(issue.body),
         manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNames),
         csrfToken,
-        todos: todosView(todoItems),
-        evidence: this.#evidenceOf(issue, todoItems, acceptanceCriteria),
+        ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
         stage: issue.projectedStage,
         stageBadge: stageBadgeFor(issue, state),
         searchActors: issue.projectedStage
@@ -1224,8 +1221,7 @@ export class DashboardViews {
       return [...new Map(actors.map((actor) => [`${actor.type}:${actor.name}:${actor.title ?? ""}`, actor])).values()];
     };
     const cursor = this.#store.executions().getCursor(issue.id);
-    const todoItems = this.#store.todos().get(issue.id)?.items ?? [];
-    const acceptanceCriteria = this.#sources.criterionApprovalStates(issue);
+    const todos = this.#store.todos();
     const tone = (itemState: string): IssueTone => {
       if (itemState === "done" || itemState === "completed") return "success";
       if (["blocked", "error", "rejected", "needs-intervention", "inconsistent"].includes(itemState)) return "danger";
@@ -1244,12 +1240,11 @@ export class DashboardViews {
       labels: issue.labels,
       issueType: issue.metadata.type,
       issueFields: this.#issueFieldValues(issue),
-      acceptanceCriteria,
+      acceptanceCriteria: this.#sources.criterionApprovalStates(issue),
       testPlan: testPlanView(issue.body),
       manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken,
-      todos: todosView(todoItems),
-      evidence: this.#evidenceOf(issue, todoItems, acceptanceCriteria),
+      ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
       stage: issue.projectedStage,
       stageBadge,
       searchActors: issue.projectedStage ? actorsForStage(issue.projectedStage) : [],
@@ -1478,10 +1473,10 @@ export class DashboardViews {
     return warnings.length > 0 ? { approvalWarnings: warnings } : {};
   }
 
-  /** The criteria-with-tests progress an implementation item shows while it has no todo list; null otherwise. */
-  #evidenceOf(issue: StoredIssue, todoItems: readonly TodoItem[], criteria: ReadonlyArray<{ manual: boolean; tests: readonly unknown[] }>): IssueEvidenceViewModel | null {
-    if (todoItems.length > 0 || !stageIdHasRole(this.#config, issue.repositoryId, issue.projectedStage ?? undefined, "implementation")) return null;
-    return evidenceView(criteria);
+  /** The todo progress, or the criteria-with-tests progress an implementation item shows while it has no todo list. */
+  #progressOf(issue: StoredIssue, items: readonly TodoItem[]): { todos: IssueTodosViewModel | null; evidence: IssueEvidenceViewModel | null } {
+    const implementing = items.length === 0 && stageIdHasRole(this.#config, issue.repositoryId, issue.projectedStage ?? undefined, "implementation");
+    return { todos: todosView(items), evidence: implementing ? evidenceView(this.#sources.criterionApprovalStates(issue)) : null };
   }
 
   /** Whether an open paused item can safely be resumed by removing the paused label. */
