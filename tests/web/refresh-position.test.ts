@@ -2175,7 +2175,7 @@ describe("dashboard live refresh position", () => {
     label: document.querySelector(`[data-fold-toggle="${section}"]`)?.textContent?.replace(/\s+/g, " ").trim(),
   }), name);
 
-  test("the Board stacks the state counts and filters, the Needs you cards and the track, and the cards' area shrinks when nothing needs the reader", async () => {
+  test("the Board stacks the state counts and filters, the Needs you cards and the track from Backlog to Done, and the cards' area shrinks when nothing needs the reader", async () => {
     let revision = "empty";
     let questions: ReturnType<typeof sampleQuestion>[] = [];
     const server = startDashboard({
@@ -2189,6 +2189,11 @@ describe("dashboard live refresh position", () => {
       const tops = await page.evaluate(() => ["[data-board-filters]", "[data-needs-you]", ".track"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
       expect(tops).toEqual([...tops].sort((a, b) => a - b));
       expect(new Set(tops).size).toBe(3);
+      // The line starts at Backlog and ends at Done: nothing is drawn before the first station or after the last.
+      const halves = await page.evaluate(() => [...document.querySelectorAll(".track-rail")].map((rail) => [getComputedStyle(rail, "::before").display, getComputedStyle(rail, "::after").display]));
+      expect(halves[0]![0]).toBe("none");
+      expect(halves.at(-1)![1]).toBe("none");
+      expect(halves.slice(1, -1).flat()).not.toContain("none");
       const height = () => page.locator("[data-needs-you]").evaluate((area) => area.getBoundingClientRect().height);
       expect(await page.locator(".needs-you-empty").textContent()).toBe("Nothing needs you");
       expect(await height()).toBe(56);
@@ -2237,16 +2242,21 @@ describe("dashboard live refresh position", () => {
       await page.locator(".needs-you-card").nth(2).waitFor();
       const boxes = await page.evaluate(() => {
         const track = document.querySelector(".board .track")!.getBoundingClientRect();
-        return { track: { left: track.left, right: track.right }, cards: [...document.querySelectorAll(".needs-you-card")].map((card) => { const box = card.getBoundingClientRect(); return { left: box.left, right: box.right }; }) };
+        const dotTop = Math.min(...[...document.querySelectorAll(".track-dot")].map((dot) => dot.getBoundingClientRect().top));
+        return { track: { left: track.left, right: track.right }, dotTop, cards: [...document.querySelectorAll(".needs-you-card")].map((card) => { const box = card.getBoundingClientRect(); return { left: box.left, right: box.right, bottom: box.bottom }; }) };
       });
       expect(boxes.cards).toHaveLength(3);
       boxes.cards.forEach((card, index) => {
         expect(card.left).toBeGreaterThanOrEqual(boxes.track.left - 0.5);
         expect(card.right).toBeLessThanOrEqual(boxes.track.right + 0.5);
         if (index > 0) expect(card.left).toBeGreaterThan(boxes.cards[index - 1]!.right);
+        expect(card.bottom).toBeLessThanOrEqual(boxes.dotTop);
       });
 
       const reader = page.locator('[data-needs-you-station="stage:reader"]');
+      // A card draws one of its station's items; the others wait behind the pager.
+      expect(await reader.locator("[data-needs-you-entry]").count()).toBe(2);
+      expect(await reader.locator("[data-needs-you-entry]:visible").count()).toBe(1);
       const shown = () => reader.locator("[data-needs-you-entry]:not([hidden]) .needs-you-title").textContent();
       expect(await shown()).toBe("Stopped 5");
       await reader.locator("[data-needs-you-entry]:not([hidden]) [data-needs-you-pager]").click();
