@@ -885,8 +885,9 @@ describe("dashboard live refresh position", () => {
       await page.locator('article.issue[data-issue-id="above-0"] .card-open').click();
       await page.waitForFunction(() => document.querySelector("dialog[open]"));
       expect(await page.locator("dialog[open]").count()).toBe(1);
-      expect(await page.locator("dialog[open] [role=tab][aria-selected=true]").evaluate((element) => document.activeElement === element)).toBe(true);
-      await page.locator('dialog[open] [data-detail-tab="story"]').click();
+      // On a phone the item's tabs are rows: the first row's heading has the focus.
+      expect(await page.locator('dialog[open] [data-summary-section="story"] > summary').evaluate((element) => document.activeElement === element)).toBe(true);
+      await page.locator('dialog[open] [data-summary-section="story"] > summary').click();
       const draft = page.locator('dialog[open] textarea[name="message"]');
       await draft.fill("Keep this draft while the board changes");
       await armReplacement(page);
@@ -896,10 +897,10 @@ describe("dashboard live refresh position", () => {
         [issue("before-inserted", 200), ...offscreenIssues],
       );
       revision = "revision-4";
-      // The board redraws around the open dialog, which keeps its tab and the draft.
+      // The board redraws around the open dialog, which keeps its open row and the draft.
       await waitForArmedReplacement(page);
       expect(await page.locator("dialog[open]").count()).toBe(1);
-      expect(await page.locator('dialog[open] [data-detail-tab="story"]').getAttribute("aria-selected")).toBe("true");
+      expect(await page.locator('dialog[open] [data-summary-section="story"]').evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
       expect(await draft.inputValue()).toBe("Keep this draft while the board changes");
     } finally {
       server.stop(true);
@@ -1004,13 +1005,13 @@ describe("dashboard live refresh position", () => {
       await page.locator('article.issue[data-issue-id="target"] .card-open').click();
       await page.waitForURL("**/issues/sample/20");
       await page.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Build"));
-      await page.locator('[data-detail-tab="story"]').click();
+      await page.locator('[data-summary-section="story"] > summary').click();
 
       target = { ...target, stageBadge: { name: "Review", icon: "🔍" } };
       revision = "stage-badge-2";
       await page.waitForFunction(() => document.querySelector('[data-details-stage-badge]')?.textContent?.includes("Stage: Review"));
 
-      expect(await page.locator('[data-detail-tab="story"]').getAttribute("aria-selected")).toBe("true");
+      expect(await page.locator('[data-summary-section="story"]').evaluate((element) => (element as HTMLDetailsElement).open)).toBe(true);
       expect(await page.evaluate(() => {
         const dialog = document.querySelector<HTMLElement>("dialog.issue-details[open]");
         return document.documentElement.scrollWidth <= window.innerWidth && (dialog === null || dialog.scrollWidth <= dialog.clientWidth);

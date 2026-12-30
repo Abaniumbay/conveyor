@@ -447,14 +447,15 @@ function syncItemPage(page: Element | null): void {
   }
 }
 
-/** Opens an agent's profile as a modal and an item as a page, so the header and its navigation stay usable, and focuses its tab. */
+/** Opens an agent's profile as a modal and an item as a page, so the header and its navigation stay usable, and focuses its tab (its first row on a phone). */
 function openDialog(dialog: HTMLDialogElement, modal: boolean): void {
   if (modal) dialog.showModal();
   else {
     dialog.show();
     dialog.scrollTop = 0;
   }
-  const tab = dialog.querySelector("[role='tab'][aria-selected='true']");
+  // On a phone the tabs are rows, and the first row's heading takes the focus.
+  const tab = dialog.querySelector("[role='tab'][aria-selected='true'], .item-row > summary");
   if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
 }
 

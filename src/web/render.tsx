@@ -219,6 +219,8 @@ export interface LiveDetails {
   track?: ComponentChildren;
   /** The agent's open question for the item and its run, which the state card shows. */
   state?: StateCardLive;
+  /** The page is drawn for a phone: one column of rows, with the item's actions in Details. */
+  phone?: boolean;
 }
 
 export const LiveDetailsContext = createContext<((issue: IssueCardViewModel) => LiveDetails) | null>(null);
@@ -244,12 +246,12 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const live = useContext(LiveDetailsContext)?.(issue) ?? null;
   return (
     <dialog class="issue-details item-page" id={id} aria-labelledby={`${id}-title`} data-issue-id={issue.id} data-repository-id={issue.repository} data-issue-number={issue.number} data-selected-issue={selected ? "true" : undefined}>
-      <ItemHeader issue={issue} id={id} canManage={canManage} />
+      <ItemHeader issue={issue} id={id} canManage={canManage && !live?.phone} />
       {issue.approvalWarnings && issue.approvalWarnings.length > 0 && <ul class="issue-label-warnings" aria-label="Label warnings" data-approval-warnings>{issue.approvalWarnings.map((warning) => <li key={warning} class="issue-label-warning" role="alert">Warning: {warning}</li>)}</ul>}
       {live?.track}<StateCard issue={issue} id={id} canManage={canManage} {...(live?.state ? { live: live.state } : {})} /><ChildrenCard issue={issue} id={id} />
       <div class="item-body">
         <ItemTabs id={id} live={live} />
-        <ItemFacts issue={issue} id={id} canManage={canManage} />
+        <ItemFacts issue={issue} id={id} canManage={canManage} phone={live?.phone === true} />
       </div>
       {(issue.blocked || issue.stopExplanation) && issue.reason && (
         <dialog class="full-result" id={`${id}-full-result`} aria-labelledby={`${id}-full-result-title`}>
@@ -297,6 +299,11 @@ function ItemHeader({ issue, id, canManage }: { issue: IssueCardViewModel; id: s
   );
 }
 
+/** Whether the source says anything about the item beyond its title: a type, fields or labels. */
+function hasSourceDetails(issue: IssueCardViewModel): boolean {
+  return Boolean(issue.issueType) || issue.issueFields.length > 0 || issue.labels.length > 0;
+}
+
 /** A superuser's actions on the item, each only when its field allows it. */
 function ItemActions({ issue }: { issue: IssueCardViewModel }) {
   const route = `/api/issues/${encodeURIComponent(issue.id)}`;
@@ -328,7 +335,7 @@ function ItemTabs({ id, live }: { id: string; live: LiveDetails | null }) {
 }
 
 /** The facts beside the tabs, as rows that open: criteria, todos, checks, approvals, linked items, constraints and details. */
-function ItemFacts({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+function ItemFacts({ issue, id, canManage, phone }: { issue: IssueCardViewModel; id: string; canManage: boolean; phone: boolean }) {
   const rollup = issue.children.length > 0;
   const shownIds = new Set((rollup ? [] : issue.acceptanceCriteria).map((criterion) => criterion.id));
   const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
@@ -345,19 +352,20 @@ function ItemFacts({ issue, id, canManage }: { issue: IssueCardViewModel; id: st
         <Relationships issue={issue} />
         {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
         {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
-        <DetailsSection issue={issue} id={id} canManage={canManage} />
+        <DetailsSection issue={issue} id={id} canManage={canManage} actions={canManage && phone} />
       </SectionScope.Provider>
     </aside>
   );
 }
 
 /** What else is known about the item: its step, usage and times, its type and fields, its source labels, and a retry. */
-function DetailsSection({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
+function DetailsSection({ issue, id, canManage, actions }: { issue: IssueCardViewModel; id: string; canManage: boolean; actions: boolean }) {
   const facts = itemFacts(issue);
   const retry = canManage && issue.retryable;
-  if (facts.length === 0 && !issue.issueType && issue.issueFields.length === 0 && issue.labels.length === 0 && !retry) return null;
+  if (facts.length === 0 && !hasSourceDetails(issue) && !retry && !actions) return null;
   return (
     <SummarySection name="details" class="details-facts-section" title="Details">
+      {actions && <ItemActions issue={issue} />}
       {facts.length > 0 && <dl class="details-facts">
         {facts.map((fact) => <Fragment key={fact.label}><dt>{fact.label}</dt><dd>{fact.value}</dd></Fragment>)}
       </dl>}

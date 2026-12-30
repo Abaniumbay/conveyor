@@ -13,7 +13,7 @@ export function sectionDomId(scope: string, name: string): string {
   return `${scope}-section-${name}`;
 }
 
-export function SummarySection({ name, title, meta, open = false, class: className, label, children }: {
+export function SummarySection({ name, title, meta, open = false, class: className, label, onToggle, children }: {
   name: string;
   title: ComponentChildren;
   /** What is inside, shown in the heading so a collapsed section still says something. */
@@ -22,12 +22,14 @@ export function SummarySection({ name, title, meta, open = false, class: classNa
   open?: boolean;
   class?: string;
   label?: string;
+  /** Told whenever the reader opens or closes the section. */
+  onToggle?: (open: boolean) => void;
   children: ComponentChildren;
 }) {
   const initial = useRef(open);
   const scope = useContext(SectionScope);
   return (
-    <details id={scope ? sectionDomId(scope, name) : undefined} class={`summary-section${className ? ` ${className}` : ""}`} data-summary-section={name} aria-label={label} open={initial.current}>
+    <details id={scope ? sectionDomId(scope, name) : undefined} class={`summary-section${className ? ` ${className}` : ""}`} data-summary-section={name} aria-label={label} open={initial.current} {...(onToggle ? { onToggle: (event: Event) => { if (event.currentTarget instanceof HTMLDetailsElement) onToggle(event.currentTarget.open); } } : {})}>
       <summary class="summary-heading">
         <span class="summary-title">{title}</span>
         {meta !== undefined && meta !== null && meta !== "" && <span class="summary-meta">{meta}</span>}

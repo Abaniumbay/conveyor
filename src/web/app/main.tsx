@@ -41,12 +41,18 @@ function liveDetails(issue: IssueCardViewModel): LiveDetails {
         }}
         csrfToken={store.state?.csrfToken ?? ""}
         canReclassify={store.state?.account.role === "superuser"}
+        phone={phoneLayout.matches}
       />
     ),
     track: itemTrack(issue, item),
     state: itemStateLive(issue),
+    phone: phoneLayout.matches,
   };
 }
+
+/** At phone width the item page is one column of rows; the page is drawn again when the width crosses it. */
+const phoneLayout = matchMedia("(max-width: 760px)");
+phoneLayout.addEventListener("change", () => schedule());
 
 /** The agent's open question for the item and the item's run, from the live model. */
 function itemStateLive(issue: IssueCardViewModel): StateCardLive {
