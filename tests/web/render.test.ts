@@ -3137,7 +3137,8 @@ describe("the item page's state cards for a person's decision, a run and a paren
     expect(html.indexOf('data-state-card="stopped"')).toBeLessThan(html.indexOf('data-state-card="parent"'));
     expect(parentCard).toContain(">1 of 3 parts done</h3>");
     expect([...parentCard.matchAll(/class="child-mark child-mark--([a-z]+)" aria-label="([^"]+)"/g)].map((match) => `${match[1]}:${match[2]}`)).toEqual(["done:Done", "stop:Blocked", "run:Open"]);
-    expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="state-card-note"> · Review</span>');
+    // Each child has a small track, filled up to its own station, and the stage name.
+    expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="child-track" aria-hidden="true"><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--here"></span><span class="child-track-dot"></span></span><span class="state-card-note">Review</span>');
     expect(renderIssueDetails(cardIssue({ children, state: "done" }))).not.toContain('data-state-card="parent"');
   });
 });

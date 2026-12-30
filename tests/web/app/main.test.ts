@@ -369,6 +369,24 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("a parent's track shows how many of its children stand at each station", async () => {
+    const child = (number: number, index: number, name: string) => ({ id: `c${number}`, repository: "sample", number, title: `Part ${number}`, url: null, satisfied: index === 3, station: { index, count: 4, name } });
+    const app = startApp({
+      issue: { children: [child(51, 1, "Implementation"), child(52, 1, "Implementation"), child(53, 3, "Done")] },
+      track: { stages: [{ id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 0 }], transitions: [] },
+    });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20`);
+      await page.locator("dialog[open] [data-item-track]").waitFor();
+      expect(await page.locator("dialog[open] [data-item-station]").evaluateAll((stations) => stations.map((station) => station.querySelector("[data-station-parts]")?.textContent ?? ""))).toEqual(["", "2 parts", "", "1 part"]);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
   test("the item page's state card shows the agent's open question from the live model, and the run of a working item", async () => {
     const question = { id: "q-7", issueId: "github:sample/repo#20", repository: "sample", repositoryColor: 1, issueNumber: 20, issueTitle: "Before", prompt: "Which layout should the page use?", reason: "The issue names two.", options: [{ id: "compact", label: "Compact" }], allowFreeText: false, answerError: null };
     const asked = startApp({ questions: [question], issue: { blocked: true, state: "needs-input" } });

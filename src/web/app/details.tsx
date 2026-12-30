@@ -523,7 +523,14 @@ function ReturnArc({ from, to, count }: { from: number; to: number; count: numbe
  * The item's own track: its stations with the time it spent at each, and the returns between them, from its Journey.
  * `tone` colours the station it is at.
  */
-export function ItemTrack({ issueId, stations, tone, revision }: { issueId: string; stations: readonly TrackStation[]; tone: ItemState; revision: unknown }) {
+export function ItemTrack({ issueId, stations, children = [], tone, revision }: {
+  issueId: string;
+  stations: readonly TrackStation[];
+  /** For a parent: how many of its children stand at each station. */
+  children?: readonly number[];
+  tone: ItemState;
+  revision: unknown;
+}) {
   const { data } = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, true, revision);
   const times = stationTimes(data?.transitions ?? [], Date.now());
   const index = (stageId: string) => stations.findIndex((station) => station.kind === "stage" && station.stageId === stageId);
@@ -547,13 +554,15 @@ export function ItemTrack({ issueId, stations, tone, revision }: { issueId: stri
         </div>
       ) : null}
       <ol>
-        {stations.map((station) => {
+        {stations.map((station, position) => {
           const spent = station.stageId === null ? undefined : times.get(station.stageId);
+          const parts = children[position] ?? 0;
           return (
             <li class={`item-station item-station--${station.status}`} aria-current={station.status === "current" ? "step" : undefined} data-item-station={station.stageId ?? station.kind}>
               <span class="item-station-dot" aria-hidden="true" />
               {spent === undefined ? null : <strong class="item-station-time">{formatElapsed(spent / 1000)}</strong>}
               <span class="item-station-name">{station.name}</span>
+              {parts > 0 && <span class="item-station-parts" data-station-parts>{parts === 1 ? "1 part" : `${parts} parts`}</span>}
             </li>
           );
         })}

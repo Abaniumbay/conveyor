@@ -341,8 +341,17 @@ function ChildRow({ child }: { child: IssueRelationViewModel }) {
     <li data-child={child.number}>
       <span class={`child-mark child-mark--${child.satisfied ? "done" : child.signal ?? "wait"}`} aria-label={child.satisfied ? "Done" : child.state ?? "Open"} role="img">{child.satisfied ? "✓" : child.signal === "stop" ? "■" : child.signal === "run" ? "●" : "○"}</span>
       <a href={`/issues/${encodeURIComponent(child.repository)}/${child.number}`}>#{child.number}</a> {child.title}
-      {child.station && <span class="state-card-note"> · {child.station.name}</span>}
+      {child.station && <><ChildTrack index={child.station.index} count={child.station.count} /><span class="state-card-note">{child.station.name}</span></>}
     </li>
+  );
+}
+
+/** A child's small track: one dot per station, filled up to the child's own. */
+function ChildTrack({ index, count }: { index: number; count: number }) {
+  return (
+    <span class="child-track" aria-hidden="true">
+      {Array.from({ length: count }, (_, position) => <span key={position} class={`child-track-dot${position < index ? " child-track-dot--passed" : position === index ? " child-track-dot--here" : ""}`} />)}
+    </span>
   );
 }
 

@@ -8,7 +8,7 @@ import type { StateCardLive } from "../state-card";
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, itemState, itemTabOf, runningWorkerJobs, storyFilterOf, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
+import { boardSelectionFromUrl, boardViewModel, childrenPerStation, itemState, itemTabOf, runningWorkerJobs, storyFilterOf, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
 import { ItemTabsLive, ItemTrack } from "./details";
 import { LiveStore } from "./store";
 
@@ -67,7 +67,8 @@ function itemTrack(issue: IssueCardViewModel, item: DashboardItem | undefined) {
   const model = store.state?.model;
   const stages = model?.repositories[issue.repository]?.stages;
   if (!item || !model || !stages) return null;
-  return <ItemTrack issueId={issue.id} stations={trackStations(item, stages)} tone={itemState(item, Object.values(model.questions))} revision={[issue.stage, issue.state, issue.stateChangedAt]} />;
+  const stations = trackStations(item, stages);
+  return <ItemTrack issueId={issue.id} stations={stations} children={childrenPerStation(issue.children, stations.length)} tone={itemState(item, Object.values(model.questions))} revision={[issue.stage, issue.state, issue.stateChangedAt]} />;
 }
 
 let frame: number | null = null;

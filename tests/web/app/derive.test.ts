@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -436,5 +436,16 @@ describe("the item page's Story and Findings", () => {
     const finding = (id: string, state: string, priority?: string) => ({ id, type: "general", state, author: "r", location: null, url: "https://example.com", summary: id, ...(priority ? { priority } : {}) });
     const ordered = orderedFindings([finding("resolved-p1", "resolved", "P1"), finding("open-none", "open"), finding("open-p3", "open", "P3"), finding("open-p1", "open", "P1"), finding("dismissed-p2", "dismissed", "P2")]);
     expect(ordered.map((entry) => entry.id)).toEqual(["open-p1", "open-p3", "open-none", "resolved-p1", "dismissed-p2"]);
+  });
+});
+
+describe("childrenPerStation", () => {
+  test("counts a parent's children at each station of its track", () => {
+    const at = (index: number) => ({ station: { index, count: 4 } });
+    expect(childrenPerStation([at(1), at(1), at(3)], 4)).toEqual([0, 2, 0, 1]);
+  });
+
+  test("leaves out a child without a station, and one whose line has another length", () => {
+    expect(childrenPerStation([{}, { station: { index: 1, count: 5 } }], 4)).toEqual([0, 0, 0, 0]);
   });
 });
