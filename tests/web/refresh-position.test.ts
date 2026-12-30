@@ -432,6 +432,7 @@ describe("dashboard live refresh position", () => {
     const paused = {
       ...issue("paused-refinement", 58, "Paused refinement item"),
       state: "paused" as const,
+      paused: true,
       resumable: true,
     };
     const server = startDashboard({ dashboard: () => dashboard("inspector-resume", [paused]), revision: () => "inspector-resume" });
