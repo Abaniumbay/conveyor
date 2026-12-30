@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { ConveyorService } from "../../src/app/service";
 import { Steering } from "../../src/app/steering";
+import { systemClock } from "../../src/app/clock";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
 import type { Harness, SteeringRunInput } from "../../src/harness/types";
@@ -843,6 +844,7 @@ describe("Steering", () => {
     const state = { draining: false, reconciledAt: "2026-11-01T00:00:00Z" as string | null, errors: new Map<string, string>() };
     const calls = { leases: [] as string[][], closed: 0, retries: [] as string[], moves: [] as string[] };
     const steering: Steering = new Steering({
+      clock: systemClock,
       config: world.config,
       store: world.store,
       source: world.items.client,

@@ -83,6 +83,8 @@ export interface RecoveryOptions {
   root?: string;
   /** The Claude Code runner's command and login directory (`fallback`, and `standby`'s runner). */
   claude?: { command: string; configDir?: string };
+  /** The time and delays of stop recovery; the real clock by default. */
+  clock?: import("../../src/app/clock").Clock;
   /** Run the Operator on its real harness (`harnesses`) instead of the scripted run body. */
   realOperator?: true;
 }
@@ -201,6 +203,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     const plugins = githubPlugins(config, github as never, undefined, [{ role: "ci", configSchema: z.object({ type: z.string() }).passthrough(), type: DEFAULT_CI_TYPE, create: () => ci }]);
     return new ConveyorService(config, forStore, github as never, {
       plugins,
+      ...(options.clock ? { clock: options.clock } : {}),
       ...(options.harnesses ? { harnesses: options.harnesses } : {}),
       ...(options.execution ? { execution: options.execution } : {}),
       codeHosts: new CodeHostRegistry().register("github", host),

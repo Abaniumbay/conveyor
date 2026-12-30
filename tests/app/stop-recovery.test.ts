@@ -7,7 +7,9 @@ import { causeKey, externalCauseKey } from "../../src/app/recovery";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { keepScriptLog } from "../../src/tasks/script-log";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
-import { until as waitUntil } from "../support/wait";
+import { afterReactions, until as waitUntil } from "../support/wait";
+import { ControlledClock } from "../support/controlled-clock";
+import { systemClock } from "../../src/app/clock";
 
 const worlds: RecoveryWorld[] = [];
 afterEach(async () => { setSystemTime(); await Promise.all(worlds.splice(0).map((world) => world.close())); });
@@ -1325,37 +1327,36 @@ describe("the Operator's availability", () => {
   });
 
   test("AC-49.1 without a usable fallback a usage-limited run runs again after a delay, spending no attempt", async () => {
-    const w = await make({ backoff: 40 });
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 40, clock });
     w.seed("item", 1);
-    const started: number[] = [];
     w.setBody(async ({ index, call }) => {
-      started.push(Date.now());
       if (index === 0) throw usageLimit();
       await call("operator.handOver", { itemId: "item", reason: "Needs the owner" });
     });
     w.stop("stop-1", "item");
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
     await w.settle();
-    expect(started).toHaveLength(2);
-    expect(started[1]! - started[0]!).toBeGreaterThanOrEqual(35);
+    expect(w.runs).toHaveLength(2);
+    expect(clock.fired).toEqual([40]);
     expect(w.store.listRecoveryAttempts("item")).toEqual([]);
     expect(w.store.recoveryStop("stop-1")).toMatchObject({ status: "handed-over", runs: 2 });
   });
 
   test("AC-51.1 repeated transient failures wait longer each time, within the window", async () => {
-    const w = await make({ backoff: 30, recovery: { windowMs: 5_000 } });
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 30, recovery: { windowMs: 5_000 }, clock });
     w.seed("item", 1);
-    const started: number[] = [];
     w.setBody(async ({ index, call }) => {
-      started.push(Date.now());
       if (index < 3) throw new Error("the harness exited 1");
       await call("operator.handOver", { itemId: "item", reason: "Needs the owner" });
     });
     w.stop("stop-1", "item");
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
     await w.settle();
-    expect(started).toHaveLength(4);
-    const gaps = started.slice(1).map((time, index) => time - started[index]!);
-    expect(gaps[0]).toBeGreaterThanOrEqual(25);
-    expect(gaps[1]).toBeGreaterThanOrEqual(55);
+    expect(w.runs).toHaveLength(4);
+    expect(clock.fired).toEqual([30, 60, 120]);
+    expect(w.store.recoveryStop("stop-1")).toMatchObject({ status: "handed-over", runs: 4 });
   });
 
   test("AC-52.1 a configured harness other than Codex performs the recovery", async () => {
@@ -1373,21 +1374,79 @@ describe("the Operator's availability", () => {
   });
 
   test("AC-53.1 temporary failures that outlast the window hand the stop to the owner, naming the last error", async () => {
-    const w = await make({ backoff: 20, recovery: { windowMs: 150 } });
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 20, recovery: { windowMs: 150 }, clock });
     const owner = subscriber(w.store);
     w.seed("item", 1);
     w.setBody(async () => { throw new Error("harness exited 1"); });
     w.stop("stop-1", "item");
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
     await w.settle();
+    // Runs start at 0, 20, 60 and 140 ms of the window; the fourth failure's next backoff (80) would end at 220 > 150.
+    expect(w.runs).toHaveLength(4);
+    expect(clock.fired).toEqual([20, 40, 80]);
     expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
     expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable: harness exited 1");
-    const count = w.runs.length;
-    expect(count).toBeGreaterThan(1);
     expect(w.store.listRecoveryAttempts("item")).toEqual([]);
     await owner.deliver();
     expect(owner.sent).toHaveLength(2);
     await w.settle();
-    expect(w.runs).toHaveLength(count);
+    expect(w.runs).toHaveLength(4);
+  });
+
+  test("AC-53.4 a run that fails once the clock is at the deadline hands the stop over at once, with no backoff", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 20, recovery: { windowMs: 150 }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { clock.jump(150); throw new Error("harness exited 1"); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable: harness exited 1");
+    expect(clock.log.map((timer) => timer.state)).toEqual(["cancelled"]);
+  });
+
+  test("AC-53.5 a backoff that would end after the deadline hands the stop over at once, without waiting", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 60, recovery: { windowMs: 50 }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { throw new Error("harness exited 1"); });
+    w.stop("stop-1", "item");
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable: harness exited 1");
+    expect(clock.log.map((timer) => timer.state)).toEqual(["cancelled"]);
+  });
+
+  test("AC-53.6 a backoff ending exactly at the deadline is waited, but no run starts at the deadline", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 60, recovery: { windowMs: 60 }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { throw new Error("harness exited 1"); });
+    w.stop("stop-1", "item");
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
+    await w.settle();
+    expect(clock.fired).toEqual([60]);
+    expect(w.runs).toHaveLength(1);
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable: harness exited 1");
+  });
+
+  test("AC-53.7 a service shutdown while recovery waits for a backoff cancels the wait", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ backoff: 20, recovery: { windowMs: 5_000 }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { throw new Error("harness exited 1"); });
+    w.stop("stop-1", "item");
+    await waitUntil(() => w.runs.length === 1 && clock.pending.length === 1 && clock.pending[0]!.delay === 20);
+    const { store } = await w.restart();
+    expect(clock.pending).toEqual([]);
+    clock.advance(100);
+    await afterReactions();
+    expect(w.runs).toHaveLength(1);
+    expect(store.recoveryStop("stop-1")?.status).toBe("owned");
   });
 });
 
@@ -1534,7 +1593,9 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
   });
 
   test("AC-16.4 a rerun the provider never shows hands the stop over once the recovery window has passed", async () => {
-    const w = await make({ recovery: { windowMs: 300 } });
+    // The store stamps the rerun request with the real time, so the controlled clock starts there.
+    const clock = new ControlledClock(systemClock.now());
+    const w = await make({ recovery: { windowMs: 300 }, clock });
     const owner = subscriber(w.store);
     w.seed("item", 1);
     w.withChange("item");
@@ -1543,7 +1604,18 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     w.setBody(async ({ attempt, index }) => { if (index === 0) await attempt("operator.requestCiRerun", rerunOf("build")); });
     w.stop("stop-1", "item");
     await w.settle();
+    const requested = Date.parse(w.store.listRecoveryAttempts("item")[0]!.createdAt);
+    const scheduledAt = clock.now();
+    clock.advance(requested + 299 - clock.now());
+    await afterReactions();
     expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+    expect(w.ci.reruns).toEqual(["id-build"]);
+    expect(clock.pending).toHaveLength(1);
+    expect(clock.pending[0]!.delay).toBeGreaterThanOrEqual(requested + 300 - scheduledAt);
+    expect(clock.pending[0]!.delay).toBeLessThanOrEqual(requested + 300 - scheduledAt + 5);
+    await owner.deliver();
+    expect(owner.sent).toEqual([]);
+    clock.advance(requested + 300 + 5 - clock.now() + 5);
     await until(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
     await w.settle();
     expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
@@ -1730,18 +1802,42 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable");
   });
 
-  test("AC-53.3 an Operator run still going when the window ends is interrupted and the fallback does not start", async () => {
-    const w = await make({ recovery: { windowMs: 250, fallbackAgent: "standby" } });
-    const owner = subscriber(w.store);
-    w.seed("item", 1);
-    w.setBody(async ({ agent }) => { if (agent === "primary") await new Promise<never>(() => {}); });
-    w.stop("stop-1", "item");
-    await w.settle();
-    expect(w.runs.map((run) => run.agent)).toEqual(["primary"]);
-    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
-    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable");
-    await owner.deliver();
-    expect(owner.sent).toHaveLength(2);
+  describe("AC-53.3 an Operator run still going when the window ends", () => {
+    async function held() {
+      const clock = new ControlledClock(1_000_000);
+      const w = await make({ recovery: { windowMs: 250, fallbackAgent: "standby" }, clock });
+      const owner = subscriber(w.store);
+      w.seed("item", 1);
+      w.setBody(async ({ agent }) => { if (agent === "primary") await new Promise<never>(() => {}); });
+      w.stop("stop-1", "item");
+      await waitUntil(() => w.runs.length === 1 && clock.pending.length === 1 && clock.pending[0]!.delay === 250);
+      return { clock, w, owner };
+    }
+    const handedOver = async (w: RecoveryWorld, owner: ReturnType<typeof subscriber>) => {
+      await w.settle();
+      expect(w.runs.map((run) => run.agent)).toEqual(["primary"]);
+      expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+      expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("Operator unavailable");
+      await owner.deliver();
+      expect(owner.sent).toHaveLength(2);
+    };
+
+    test("is interrupted at the deadline and the fallback does not start", async () => {
+      const { clock, w, owner } = await held();
+      expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+      clock.advance(250);
+      await handedOver(w, owner);
+    });
+
+    test("is not interrupted a millisecond before the deadline", async () => {
+      const { clock, w, owner } = await held();
+      clock.advance(249);
+      await afterReactions();
+      expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+      expect(w.runs).toHaveLength(1);
+      clock.advance(1);
+      await handedOver(w, owner);
+    });
   });
 
   test("AC-63.2 a stop whose transition is still being recorded keeps its notification withheld; a source-only stop releases it", async () => {
