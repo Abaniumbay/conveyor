@@ -296,7 +296,7 @@ describe("createWebHandler", () => {
     expect(policy).toBe("default-src 'none'; manifest-src 'self'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; font-src 'self'; img-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'");
     expect(cspAllows(policy, "script", new URL("http://localhost/assets/app.js"), "http://localhost")).toBe(true);
     expect(cspAllows(policy, "style", "inline", "http://localhost")).toBe(true);
-    expect(cspAllows(policy, "font", new URL("http://localhost/assets/fonts/ibm-plex-sans-400.woff2"), "http://localhost")).toBe(true);
+    expect(cspAllows(policy, "font", new URL("http://localhost/assets/fonts/archivo.woff2"), "http://localhost")).toBe(true);
     expect(cspAllows(policy, "image", new URL("http://localhost/favicon.svg"), "http://localhost")).toBe(true);
     expect(cspAllows(policy, "manifest", new URL("http://localhost/manifest.webmanifest"), "http://localhost")).toBe(true);
     expect(cspAllows(policy, "worker", new URL("http://localhost/service-worker.js"), "http://localhost")).toBe(true);
@@ -847,9 +847,7 @@ describe("createWebHandler", () => {
     expect(loginPage).toContain('<script src="/assets/theme.js"></script>');
     expect(loginPage).not.toMatch(/<script>[^<]/);
     for (const font of [
-      "ibm-plex-sans-400.woff2",
-      "ibm-plex-sans-500.woff2",
-      "ibm-plex-sans-600.woff2",
+      "archivo.woff2",
       "ibm-plex-mono-400.woff2",
     ]) {
       const response = await handler(new Request(`http://localhost/assets/fonts/${font}`));

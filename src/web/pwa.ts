@@ -6,8 +6,8 @@ export const pwaManifest = {
   start_url: "/board",
   scope: "/",
   display: "standalone",
-  background_color: "#e8ebe8",
-  theme_color: "#087f72",
+  background_color: "#f1f4fb",
+  theme_color: "#f1f4fb",
   icons: [
     { src: "/icons/conveyor-192.svg", sizes: "192x192", type: "image/svg+xml", purpose: "any maskable" },
     { src: "/icons/conveyor-512.svg", sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" },
