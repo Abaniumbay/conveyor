@@ -8,6 +8,7 @@ import { SectionScope, SummarySection, plural, sectionDomId } from "./disclosure
 import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
+import { AppHeader, HarnessUsage } from "./header";
 import type { StopExplanationView } from "../core/stop-explanation";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
@@ -1507,28 +1508,6 @@ function needsYouItems(model: DashboardViewModel) {
   return { approvals, stopped, followUps, total: model.questions.length + approvals.length + followUps.length + stopped.length };
 }
 
-function Navigation({ model }: { model: DashboardViewModel }) {
-  const tabs: Array<{ view: DashboardView; label: string; count: number | null }> = [
-    { view: "board", label: "Board", count: model.counts.board },
-    { view: "graph", label: "Graph", count: null },
-    { view: "recent", label: "Recent", count: null },
-    { view: "team", label: "Team", count: null },
-    { view: "reports", label: "Reports", count: null },
-    { view: "repositories", label: "Repositories", count: null },
-    { view: "agent", label: "Operator", count: null },
-  ];
-  if (model.counts.attention > 0 || model.view === "attention") tabs.splice(1, 0, { view: "attention", label: "Label problems", count: model.counts.attention });
-  return (
-    <nav class="tabs" aria-label="Dashboard views">
-      {tabs.map((tab) => (
-        <a href={viewHref(tab.view)} class={model.view === tab.view ? "tab tab--active" : "tab"} aria-current={model.view === tab.view ? "page" : undefined} key={tab.view}>
-          {tab.label}{tab.count !== null && <span class="tab-count">{tab.count}</span>}
-        </a>
-      ))}
-    </nav>
-  );
-}
-
 const recentTypeLabels: Record<RecentActivityType, string> = {
   done: "Done",
   stopped: "Stopped",
@@ -1888,17 +1867,20 @@ function Line({ model }: { model: DashboardViewModel }) {
   );
 }
 
-function RunnerStatus({ model }: { model: DashboardViewModel }) {
+/** What System in the Setup menu shows: the server, the runners and their work, the workers and the total usage. */
+function SystemPanel({ model }: { model: DashboardViewModel }) {
   const { runnerCount, runnerCapacity, runs } = model.activeWork;
-  return (
-    <details class="runner-status">
-      <summary><strong>{runnerCount} of {runnerCapacity}</strong> runners</summary>
-      <div class="header-popover">
-        <h2>Active work</h2>
-        <ActiveWorkList runs={runs} />
-      </div>
-    </details>
-  );
+  return <>
+    <p data-server-metrics>Waiting for server status…</p>
+    <p class="updated"><span>Dashboard updated</span> <LocalTime value={model.updatedAt} /></p>
+    <section class="runner-status" aria-label="Active work">
+      <h2><strong>{runnerCount} of {runnerCapacity}</strong> runners</h2>
+      <ActiveWorkList runs={runs} />
+    </section>
+    <Workers model={model} />
+    <div class="setup-phone-only"><HarnessUsage model={model} /></div>
+    <p class="total-usage" title={model.totalUsage}>{model.totalUsage}</p>
+  </>;
 }
 
 function ActiveWorkList({ runs }: { runs: DashboardViewModel["activeWork"]["runs"] }) {
@@ -1991,82 +1973,6 @@ function Workers({ model }: { model: DashboardViewModel }) {
   );
 }
 
-function HarnessUsage({ model }: { model: DashboardViewModel }) {
-  if (model.harnessUsage.length === 0) return null;
-  const names = { fiveHour: "5-hour", weekly: "weekly" } as const;
-  return (
-    <div class="harness-usage" aria-label="Harness usage remaining">
-      {model.harnessUsage.map((harness) => (
-        <section class="harness-quota" key={harness.id} aria-label={`${harness.name} usage`}>
-          <strong>{harness.name}</strong>
-          {Object.entries(names).map(([key, label]) => {
-            const window = harness.windows[key as keyof typeof names];
-            if (!window) return null;
-            const remaining = Math.floor(window.remaining);
-            const stale = Date.parse(window.resetsAt) <= Date.now();
-            return (
-              <span
-                class={`quota-window${!stale && remaining < 10 ? " quota-window--low" : ""}${stale ? " quota-window--stale" : ""}`}
-                data-quota-window
-                data-reset-at={window.resetsAt}
-                data-reported-at={window.reportedAt}
-                data-remaining={remaining}
-                data-window-name={label}
-                tabIndex={0}
-                aria-label={`${harness.name} ${label} usage`}
-                key={key}
-              >
-                <span class="quota-value">{stale ? "Stale" : `${remaining}% left`}</span>
-                {!stale && remaining < 10 && <span class="quota-low-label">Low capacity</span>}
-                <span class="quota-countdown" data-countdown>{stale ? "stale" : "resets in —"}</span>
-                <span class="quota-window-details"><span data-reset-detail></span><br /><span data-reported-detail></span></span>
-              </span>
-            );
-          })}
-          {Object.keys(harness.windows).length === 0 && <span class="quota-unavailable">Usage unavailable</span>}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function ThemeControl() {
-  return (
-    <details class="theme-control" data-theme-control>
-      <summary><span class="sr-only">Colour theme: </span><strong data-theme-label>System</strong></summary>
-      <div class="header-popover theme-popover">
-        <h2>Theme</h2>
-        <ThemeOptions />
-      </div>
-    </details>
-  );
-}
-
-function ThemeOptions() {
-  return <div class="theme-options">
-    {(["system", "light", "dark"] as const).map((theme) => (
-      <button type="button" data-theme-choice={theme} aria-pressed={theme === "system" ? "true" : "false"} key={theme}>
-        {theme[0]!.toUpperCase()}{theme.slice(1)}
-      </button>
-    ))}
-  </div>;
-}
-
-function MobileSystemControls({ model }: { model: DashboardViewModel }) {
-  const { runnerCount, runnerCapacity, runs } = model.activeWork;
-  return <div class="mobile-system-controls" data-theme-control>
-    <p><strong>{runnerCount} of {runnerCapacity}</strong> runners</p>
-    {runs.length > 0 && <section class="mobile-active-work"><h3>Active work</h3><ActiveWorkList runs={runs} /></section>}
-    <HarnessUsage model={model} />
-    <p class="mobile-total-usage" title={model.totalUsage}>{model.totalUsage}</p>
-    <a class="header-link" href="/settings/notifications">Notifications</a>
-    <section class="mobile-theme-options" aria-label="Theme">
-      <h3>Theme</h3>
-      <ThemeOptions />
-    </section>
-  </div>;
-}
-
 /** The view's name for the document title, which it returns to when an item's details are closed. */
 export function viewTitle(model: DashboardViewModel): string {
   if (model.view === "repository") return model.repositoryId ?? "Repository";
@@ -2129,37 +2035,8 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
     <a class="skip-link" href="#content">Skip to content</a>
     <main class="dashboard">
       <div class="dashboard-sticky">
-        <header class="dashboard-header">
-          <h1 class="wordmark"><a href="/board">Conveyor</a></h1>
-          <details class="server-status" data-server-status>
-            <summary aria-label="Connection state: Connecting"><span class="server-dot" aria-hidden="true" /><strong class="connection-state" data-connection-state>Connecting</strong><a data-session-sign-in hidden>Sign in again</a><span class="server-storage-warning" data-storage-warning hidden><span aria-hidden="true">!</span><span class="sr-only">Storage pressure warning</span></span></summary>
-          <div class="header-popover server-popover">
-            <h2>System</h2>
-            <p data-server-metrics>Waiting for server status…</p>
-            <p class="updated"><span>Dashboard updated</span> <LocalTime value={model.updatedAt} /></p>
-            <Workers model={model} />
-            <MobileSystemControls model={model} />
-          </div>
-          </details>
-          <a href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true" /><span><strong>{needsYouItems(model).total}</strong> {needsYouItems(model).total === 1 ? "needs" : "need"} you</span></a>
-          <StickyFilterSummary model={model} />
-          <span class="header-desktop-control"><RunnerStatus model={model} /></span>
-          <span class="header-desktop-control"><HarnessUsage model={model} /></span>
-          <span class="total-usage header-desktop-control" title={model.totalUsage}>{model.totalUsage}</span>
-          <span class="header-desktop-control"><ThemeControl /></span>
-          <a class={`header-link header-desktop-control${model.view === "notifications" ? " header-link--active" : ""}`} href="/settings/notifications" aria-current={model.view === "notifications" ? "page" : undefined}>Notifications</a>
-          <details class="account-menu">
-          <summary aria-label={`Account menu for ${model.account?.username ?? "user"}`}><span class="account-avatar">{model.account?.avatar ?? "🐼"}</span><span class="account-username">{model.account?.username}</span></summary>
-          <div class="header-popover account-popover">
-            <a href="/profile" class={model.view === "profile" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "profile" ? "page" : undefined}>Profile</a>
-            {canManageDashboard(model) && <a href="/accounts" class={model.view === "accounts" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "accounts" ? "page" : undefined}>Accounts</a>}
-            <a href="/about" class={model.view === "about" ? "account-menu-link account-menu-link--active" : "account-menu-link"} aria-current={model.view === "about" ? "page" : undefined}>About Conveyor</a>
-            <form class="logout-form" method="post" action="/logout"><input type="hidden" name="csrf" value={model.csrfToken} /><input type="hidden" name="pushEndpoint" value="" /><button class="logout action-button action-button--secondary" type="submit">Sign out</button></form>
-          </div>
-          </details>
-        </header>
+        <AppHeader model={model} needsYou={needsYouItems(model).total} superuser={canManage} system={<SystemPanel model={model} />} filters={<StickyFilterSummary model={model} />} />
         <DrainingNotice draining={model.draining} />
-        <Navigation model={model} />
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />

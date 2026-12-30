@@ -58,7 +58,7 @@ jobs:
           retention-days: 7
       # The baseline artifact name carries the Bun version: Bun versions count executable lines
       # differently, so a baseline from another Bun would show a false coverage drop.
-      - uses: Abaniumbay/quality-gate@v1.1.0
+      - uses: Abaniumbay/quality-gate@v1.2.0
         with:
           baseline-artifact: quality-baseline-bun-1.5.0
       - run: bun run benchmark:dashboard

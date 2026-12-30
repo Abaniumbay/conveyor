@@ -586,8 +586,8 @@ describe("renderDashboard", () => {
       ],
     });
 
-    expect(html).toContain('<a href="/graph" class="tab tab--active" aria-current="page">Graph</a>');
-    expect(html).toContain('<a href="/board" class="tab">Board<span class="tab-count">43</span></a>');
+    expect(html).toContain('<a href="/graph" aria-current="page">Graph</a>');
+    expect(html).toMatch(/<summary class="app-nav-link" aria-current="page">.*?<span>Setup<\/span><\/summary>/);
     expect(html).toContain('<svg class="graph-svg"');
     expect(html).toContain('role="group"');
     expect(html).not.toContain('role="img" aria-labelledby="graph-svg-title');
@@ -703,7 +703,7 @@ describe("renderDashboard", () => {
       },
     });
 
-    expect(html).toContain('<a href="/recent" class="tab tab--active" aria-current="page">Recent</a>');
+    expect(html).toMatch(/<a href="\/recent" class="app-nav-link[^"]*" aria-current="page"><svg[^>]*>.*?<\/svg><span>History<\/span><\/a>/);
     expect(html).toContain('name="type" value="done" checked');
     expect(html).toContain('datetime="2026-10-15T12:00:00.000Z" data-relative-time="true" title="2026-10-15T12:00:00.000Z" aria-label="2026-10-15T12:00:00.000Z" tabindex="0"');
     expect(html).toContain('href="/issues/sample/72"');
@@ -921,7 +921,7 @@ describe("renderDashboard", () => {
     const html = renderDashboard({ ...dashboard, view: "about" });
     expect(html).toContain(`Version ${BUILD.version}`);
     expect(html).toContain(`Development build, Bun ${BUILD.runtime}`);
-    expect(html).toContain('class="account-menu-link account-menu-link--active" aria-current="page">About Conveyor</a>');
+    expect(html).toContain('<a href="/about" aria-current="page">About Conveyor</a>');
     expect(html).toContain("<h2 id=\"about-heading\">About</h2>");
     expect(html).toContain("pre-1.0");
     expect(html).toContain('href="https://github.com/Abaniumbay/conveyor"');
@@ -939,29 +939,54 @@ describe("renderDashboard", () => {
     expect(quotaHeaderCss).toContain(".account-page .dashboard-header>.header-link{justify-self:start}");
   });
 
-  test("keeps phone header controls readable and overflowing tabs reachable", () => {
+  test("keeps the header's controls and the System panel's contents in the header", () => {
     const totalUsage = "19M in (13M cached) · 1.1M out · 48 runs";
     const html = renderDashboard({ ...dashboard, totalUsage });
 
-    expect(html).toContain(`<span class="total-usage header-desktop-control" title="${totalUsage}">${totalUsage}</span>`);
+    expect(html).toContain(`<p class="total-usage" title="${totalUsage}">${totalUsage}</p>`);
     expect(html).toContain('<a href="/board">Conveyor</a>');
     expect(html).toMatch(/data-connection-state(?:="true")?>Connecting/);
     expect(html).toContain('data-session-sign-in');
     expect(html).toContain('>Sign in again</a>');
     expect(html).toContain('1 of 4</strong> runners');
     expect(html).toContain('aria-label="Harness usage remaining"');
-    expect(html).toMatch(/data-theme-label(?:="true")?>System/);
+    expect(html).toContain('data-theme-choice="system"');
     expect(html).toContain('href="/settings/notifications"');
-    expect(html).toContain('class="account-menu"');
+    expect(html).toContain('class="setup-menu"');
     expect(html).toContain('href="/profile"');
     expect(html).toContain('>Profile</a>');
 
     expect(dashboardCss).toContain(".dashboard{min-width:0;max-width:100%;overflow-x:hidden;padding:.45rem .5rem 1rem}");
     expect(dashboardCss).toContain(".repository-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
     expect(dashboardCss).toContain(".dashboard-header{min-width:0;max-width:100%;gap:.2rem .9rem;padding:.45rem 0}");
-    expect(dashboardCss).toContain(".total-usage{order:11;flex-basis:100%;text-align:left}");
-    expect(dashboardCss).toContain(".tabs{min-width:0;margin-bottom:.7rem;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}");
-    expect(dashboardCss).toContain(".tab{flex:0 0 auto;padding:.55rem .65rem;white-space:nowrap}");
+  });
+
+  test("draws one usage ring per harness with its lowest share left, Low under 10% and Stale when no window is current", () => {
+    const later = new Date(Date.now() + 3_600_000).toISOString();
+    const reportedAt = "2026-10-03T14:04:00.000Z";
+    const html = renderDashboard({ ...dashboard, harnessUsage: [
+      { id: "codex", name: "Codex", windows: { fiveHour: { remaining: 62.9, resetsAt: later, reportedAt }, weekly: { remaining: 41, resetsAt: later, reportedAt } } },
+      { id: "claude", name: "Claude Code", windows: { fiveHour: { remaining: 7, resetsAt: later, reportedAt }, weekly: { remaining: 3, resetsAt: "2020-01-01T00:00:00.000Z", reportedAt } } },
+      { id: "stale", name: "Old", windows: { weekly: { remaining: 70, resetsAt: "2020-01-01T00:00:00.000Z", reportedAt } } },
+      { id: "none", name: "Silent", windows: {} },
+    ] });
+    const ring = /<div class="usage-ring[^"]*"[^>]*>.*?<span class="usage-ring-name">([^<]*)<\/span>(?:<span class="usage-ring-word">([^<]*)<\/span>)?/g;
+    const rings = [...html.matchAll(ring)].map((match) => ({ name: match[1], word: match[2] ?? null }));
+    expect(rings).toEqual([{ name: "Codex", word: null }, { name: "Claude Code", word: "Low" }, { name: "Old", word: "Stale" }, { name: "Silent", word: null }]);
+    expect(html).toContain('aria-label="Codex usage: 41% left"');
+    expect(html).toContain('aria-label="Claude Code usage: 7% left, low"');
+    expect(html).toContain('aria-label="Old usage: stale"');
+    expect(html).toContain('aria-label="Silent usage: unavailable"');
+    expect(html).toContain('class="usage-ring usage-ring--low"');
+    expect(html).toContain('class="usage-ring usage-ring--stale"');
+  });
+
+  test("shows the Operator button and bar entry only when an Operator is configured", () => {
+    const without = renderDashboard(dashboard);
+    const configured = renderDashboard({ ...dashboard, steering: { enabled: true, agent: "operator", selected: null, recent: [] } });
+    expect(without).not.toContain('href="/operator"');
+    expect(configured).toContain('<a href="/operator" class="icon-button operator-button app-header-wide" aria-label="Ask the Operator" title="Ask the Operator">');
+    expect(configured).toContain('<a href="/operator" class="app-nav-link app-nav-link--phone">');
   });
 
   test("renders harness quotas in the shared header with low-capacity and exact reset details", () => {
@@ -1231,7 +1256,7 @@ describe("renderDashboard", () => {
         generatedAt: "2026-10-03T00:00:00.000Z",
       },
     });
-    expect(html).toContain('<a href="/reports" class="tab tab--active" aria-current="page">Reports</a>');
+    expect(html).toMatch(/<a href="\/reports" class="app-nav-link[^"]*" aria-current="page"><svg[^>]*>.*?<\/svg><span>Reports<\/span><\/a>/);
     expect(html).toContain("Reports · sample");
     expect(html).toContain('href="/reports/sample?period=7d"');
     expect(html).toContain('href="/reports/sample?period=all"');
@@ -1262,7 +1287,8 @@ describe("renderDashboard", () => {
     expect(themeInitScript).toContain('localStorage.getItem("conveyor-line")');
     expect(themeInitScript).toContain("document.documentElement.dataset.line");
     expect(html).toContain('<meta name="color-scheme" content="light dark"');
-    expect(html).toContain('class="theme-control"');
+    expect(html).toContain('data-theme-toggle');
+    expect(html).toContain('<section class="setup-theme" aria-label="Theme">');
     expect(html).toContain('data-theme-choice="system"');
     expect(html).toContain('data-theme-choice="light"');
     expect(html).toContain('data-theme-choice="dark"');
@@ -1332,7 +1358,7 @@ describe("renderDashboard", () => {
     expect(board).not.toContain('name="repo" value="alpha-idle"');
 
     const list = renderDashboard({ ...dashboard, view: "repositories", repositories });
-    expect(list).toContain('class="tab tab--active" aria-current="page">Repositories</a>');
+    expect(list).toContain('<a href="/repositories" aria-current="page">Repositories</a>');
     expect(list).toContain('href="/repositories/space%2Fname"');
     expect(list).toContain('owner/space/name');
     expect(list).toContain('Webhook is unavailable');
@@ -1553,7 +1579,7 @@ describe("renderDashboard", () => {
     expect(html).toContain('href="/board"');
     expect(html).toContain('href="/attention"');
     expect(html).toContain('href="/team"');
-    expect(html).toContain('href="/operator"');
+    expect(operatorHtml).toContain('href="/operator"');
     expect(html).toContain('href="/issues/sample/41"');
     expect(html).toContain('href="/issues/foundation/40"');
     expect(html).toContain('href="/board?column=stage%3Abuild&amp;page=1"');
@@ -1573,22 +1599,25 @@ describe("renderDashboard", () => {
     });
 
     expect(secondary.indexOf('class="dashboard-sticky"')).toBeLessThan(secondary.indexOf('class="system-warnings"'));
-    expect(secondary.indexOf('class="tabs"')).toBeLessThan(secondary.indexOf('class="system-warnings"'));
+    expect(secondary.indexOf('class="app-nav"')).toBeLessThan(secondary.indexOf('class="system-warnings"'));
     expect(secondary.indexOf('class="system-warnings"')).toBeLessThan(secondary.indexOf('class="team"'));
     expect(secondary).not.toContain('id="line-heading"');
     expect(secondary).not.toContain('id="needs-you-heading"');
-    expect(secondary).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>2</strong> need you</span></a>');
-    expect(secondary).toContain('>Label problems<span class="tab-count">1</span>');
-    expect(secondary).not.toContain('href="/profile" class="tab');
-    expect(secondary).not.toContain('href="/accounts" class="tab');
-    expect(secondary).not.toContain('href="/about" class="tab');
-    expect(secondary).not.toContain('href="/accounts" class="account-menu-item"');
+    expect(secondary).toContain('href="/board#needs-you-heading" class="needs-you-link app-header-wide"><svg class="icon needs-you-mark"');
+    expect(secondary).toContain('<span><strong>2</strong> Needs you</span></a>');
+    expect(secondary).toContain('>Label problems <span class="tab-count">1</span>');
+    expect(secondary).not.toContain('href="/profile" class="app-nav-link');
+    expect(secondary).not.toContain('href="/accounts" class="app-nav-link');
+    expect(secondary).not.toContain('href="/about" class="app-nav-link');
     expect(secondary).toContain('>About Conveyor</a>');
-    expect(questionAndStopped).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>2</strong> need you</span></a>');
-    expect(empty).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>0</strong> need you</span></a>');
+    expect(questionAndStopped).toContain('href="/board#needs-you-heading" class="needs-you-link app-header-wide"><svg class="icon needs-you-mark"');
+    expect(questionAndStopped).toContain('<span><strong>2</strong> Needs you</span></a>');
+    expect(empty).toContain('href="/board#needs-you-heading" class="needs-you-link app-header-wide"><svg class="icon needs-you-mark"');
+    expect(empty).toContain('<span><strong>0</strong> Needs you</span></a>');
     expect(empty).not.toContain('href="/attention"');
-    expect(attention).toContain('href="/attention" class="tab tab--active" aria-current="page">Label problems<span class="tab-count">0</span>');
-    expect(renderDashboard(dashboard).indexOf('class="tabs"')).toBeLessThan(renderDashboard(dashboard).indexOf('id="line-heading"'));
+    expect(attention).toContain('<a href="/attention" aria-current="page">Label problems <span class="tab-count">0</span>');
+    expect(renderDashboard(dashboard).indexOf('class="app-nav"')).toBeLessThan(renderDashboard(dashboard).indexOf('id="line-heading"'));
+    expect(renderDashboard(dashboard)).not.toContain('class="needs-you-link');
   });
 
   test("keeps the dashboard navigation visible and gives an empty Needs you link a target", () => {
@@ -1602,13 +1631,13 @@ describe("renderDashboard", () => {
     expect(dashboardCss).toContain('#content,#needs-you-heading,[id^="station-"]{scroll-margin-top:calc(var(--dashboard-sticky-height) + .5rem)}');
   });
 
-  test("keeps active-run links in the mobile System popover", () => {
+  test("keeps active-run links in the System panel", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
-    expect(html).toContain('<section class="mobile-active-work"><h3>Active work</h3><ul><li><a href="/issues/sample/41"><span class="active-work-repository repo-color-1"><i class="repository-dot" aria-hidden="true"></i><span class="active-work-repository-id">sample</span></span><strong>#41 Build &lt;safe> &amp; sound</strong>');
+    expect(html).toContain('<section class="runner-status" aria-label="Active work"><h2><strong>1 of 4</strong> runners</h2><ul><li><a href="/issues/sample/41"><span class="active-work-repository repo-color-1"><i class="repository-dot" aria-hidden="true"></i><span class="active-work-repository-id">sample</span></span><strong>#41 Build &lt;safe> &amp; sound</strong>');
   });
 
-  test("shows each active run's repository as a colour dot and written id in the popover and the mobile section", () => {
+  test("shows each active run's repository as a colour dot and written id in the System panel", () => {
     const run = dashboard.activeWork.runs[0]!;
     const html = renderDashboard({
       ...dashboard,
@@ -1623,12 +1652,9 @@ describe("renderDashboard", () => {
     });
     const chip = (id: string, color: number) =>
       `<span class="active-work-repository repo-color-${color}"><i class="repository-dot" aria-hidden="true"></i><span class="active-work-repository-id">${id}</span></span>`;
-    const popover = html.slice(html.indexOf('class="runner-status"'), html.indexOf("</details>", html.indexOf('class="runner-status"')));
-    const mobile = html.slice(html.indexOf('class="mobile-active-work"'));
-    for (const section of [popover, mobile]) {
-      expect(section).toContain(chip("alpha", 3));
-      expect(section).toContain(chip("a-very-long-repository-identifier", 5));
-    }
+    const panel = html.slice(html.indexOf('class="runner-status"'), html.indexOf("</section>", html.indexOf('class="runner-status"')));
+    expect(panel).toContain(chip("alpha", 3));
+    expect(panel).toContain(chip("a-very-long-repository-identifier", 5));
     expect(html).not.toContain('class="active-work-repository repo-color-1"');
   });
 
@@ -1810,8 +1836,8 @@ describe("renderDashboard", () => {
     // The title is the control that opens the details, so assistive technology announces a button.
     expect(html).toContain('<button type="button" class="card-open" aria-haspopup="dialog">');
     expect(html).not.toContain('aria-label="Open details for issue #41"');
-    expect(html).toContain("<summary><strong>1 of 4</strong> runners</summary>");
-    expect(html).toContain("<h2>Active work</h2>");
+    expect(html).toContain("<h2><strong>1 of 4</strong> runners</h2>");
+    expect(html).toContain('<section class="runner-status" aria-label="Active work">');
     expect(html).toContain("Build &lt;safe> &amp; sound");
     expect(html).toContain('href="/issues/sample/41"');
     expect(html).toContain('<span class="repository-name">sample</span></a><span class="issue-number">#41</span>');
@@ -1940,11 +1966,10 @@ describe("renderDashboard", () => {
     expect(html).toContain("href=\"/profile\"");
     expect(html).toContain('action="/logout"');
     expect(html).toContain('class="logout action-button action-button--secondary" type="submit">Sign out</button>');
-    expect(html).toContain('<a class="header-link" href="/settings/notifications">Notifications</a>');
-    expect(html).toContain('class="account-menu"');
-    expect(html).toContain('aria-label="Account menu for reader &amp; friend"');
-    expect(html).not.toContain('href="/accounts" class="account-menu-link"');
-    expect(html).not.toContain('href="/profile#change-password" class="account-menu-link">Change password</a>');
+    expect(html).toContain('<a href="/settings/notifications">Notifications</a>');
+    expect(html).toContain('<p class="setup-account"><span class="account-avatar" aria-hidden="true">🦊</span><span class="account-username">reader &amp; friend</span></p>');
+    expect(html).not.toContain('href="/accounts"');
+    expect(html).not.toContain('Change password</a>');
     expect(html).toContain('href="/about"');
     expect(html).toContain('data-theme-choice="system"');
     expect(html).toContain('data-theme-choice="light"');
@@ -1962,7 +1987,7 @@ describe("renderDashboard", () => {
       account,
       accounts: [account, { id: "reader", username: "reader <safe>", role: "user", avatar: "🐸" }],
     });
-    expect(accountsHtml).toContain('href="/accounts" class="account-menu-link account-menu-link--active" aria-current="page">Accounts</a>');
+    expect(accountsHtml).toContain('<a href="/accounts" aria-current="page">Accounts</a>');
     expect(accountsHtml).toContain('data-account-list="true"');
     expect(accountsHtml).toContain('data-account-create-form="true"');
     expect(accountsHtml).toContain('<button type="submit" class="action-button action-button--primary">Create account</button>');
@@ -1978,7 +2003,7 @@ describe("renderDashboard", () => {
     expect(accountsHtml).not.toContain('class="account-page"');
 
     const profileHtml = renderDashboard({ ...dashboard, view: "profile", account });
-    expect(profileHtml).toContain('href="/profile" class="account-menu-link account-menu-link--active" aria-current="page"');
+    expect(profileHtml).toContain('<a href="/profile" aria-current="page">Profile</a>');
     expect(profileHtml).toContain('name="avatar" value="🦊" checked');
     expect(profileHtml).toContain('data-profile-avatar-form="true"');
     expect(profileHtml).toContain('<button type="submit" class="action-button action-button--primary">Save</button>');
@@ -1993,7 +2018,7 @@ describe("renderDashboard", () => {
       account: { id: "reader", username: "reader", role: "user", avatar: "🐸" },
       notifications: { questions: true, stopped: false, done: true },
     });
-    expect(html).toContain('class="header-link header-desktop-control header-link--active" href="/settings/notifications" aria-current="page"');
+    expect(html).toContain('<a href="/settings/notifications" aria-current="page">Notifications</a>');
     expect(html).toContain('id="notification-settings" class="settings-form notification-form"');
     expect(html).toContain('name="questions" checked');
     expect(html).toContain('name="done" checked');
@@ -2069,7 +2094,8 @@ describe("renderDashboard", () => {
       },
     });
 
-    expect(html).toContain(">Operator</a>");
+    expect(html).toMatch(/<a href="\/operator" class="app-nav-link[^"]*" aria-current="page"><svg[^>]*>.*?<\/svg><span>Operator<\/span><\/a>/);
+    expect(html).toContain('aria-label="Ask the Operator" title="Ask the Operator" aria-current="page"');
     expect(html).toContain("<h2>Operator</h2>");
     expect(html).toContain("Inspect the board");
     expect(html).toContain("Fixed <strong>the</strong> <code>labels</code>:");
@@ -2915,11 +2941,11 @@ describe("Approval needed", () => {
     expect(one).toContain('data-count="1"');
     expect(one).toContain("(1)");
     expect(rowsOf(one)).toHaveLength(1);
-    expect(one).toContain("<strong>1</strong> needs you");
+    expect(renderDashboard({ ...dashboard, view: "team", needsYou: [approving("a", 1)], questions: [] })).toContain("<strong>1</strong> Needs you");
     const all = board([approving("a", 1), approving("b", 2, "entry"), blocked, followUp], superuser, [question]);
     expect(all).toContain('data-count="5"');
     expect(all).toContain("(5)");
-    expect(all).toContain("<strong>5</strong> need you");
+    expect(renderDashboard({ ...dashboard, view: "team", needsYou: [approving("a", 1), approving("b", 2, "entry"), blocked, followUp], questions: [question] as never })).toContain("<strong>5</strong> Needs you");
     expect(rowsOf(all)).toHaveLength(5);
   });
 

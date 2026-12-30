@@ -905,48 +905,29 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("keeps a phone reader's tab strip position across a live refresh", async () => {
+  test("keeps a phone reader's Setup menu and System panel open across a live refresh", async () => {
     let revision = "revision-1";
-    const withOverflowingTabs = (nextRevision: string) => {
-      const base = dashboard(nextRevision, [issue("card-1", 1, `Card ${nextRevision}`)]);
-      return {
-        ...base,
-        attention: stage("attention", "Attention", [issue("attention-1", 2)]),
-        counts: { ...base.counts, attention: 1 },
-      };
-    };
-    let currentDashboard = withOverflowingTabs(revision);
+    const current = (nextRevision: string) => dashboard(nextRevision, [issue("card-1", 1, `Card ${nextRevision}`)]);
+    let currentDashboard = current(revision);
     const server = startDashboard({ dashboard: () => currentDashboard, revision: () => revision });
 
     try {
       browser = await chromium.launch({ headless: true });
-      const page = await browser.newPage({
-        viewport: { width: 390, height: 844 },
-        isMobile: true,
-      });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true });
       await signIn(page, server.port);
-      await page.evaluate(() => new Promise(requestAnimationFrame));
-
-      const tabPosition = await page.evaluate(() => {
-        const tabs = document.querySelector<HTMLElement>(".tabs");
-        if (!tabs) return null;
-        tabs.scrollLeft = tabs.scrollWidth;
-        return { scrollLeft: tabs.scrollLeft, maximum: tabs.scrollWidth - tabs.clientWidth };
-      });
-      expect(tabPosition?.maximum).toBeGreaterThan(0);
-      expect(tabPosition?.scrollLeft).toBeGreaterThan(0);
+      await page.locator(".setup-menu > summary").click();
+      await page.locator("[data-server-status] > summary").click();
+      await page.locator(".setup-system-panel").waitFor();
 
       await armReplacement(page);
       revision = "revision-2";
-      currentDashboard = withOverflowingTabs(revision);
+      currentDashboard = current(revision);
       await waitForArmedReplacement(page);
-      await page.locator(".issue-title", { hasText: "Card revision-2" }).waitFor();
-      await page.evaluate(() => new Promise(requestAnimationFrame));
+      await page.locator(".issue-title", { hasText: "Card revision-2" }).waitFor({ state: "attached" });
 
-      const refreshedScrollLeft = await page.evaluate(
-        () => document.querySelector<HTMLElement>(".tabs")?.scrollLeft,
-      );
-      expect(refreshedScrollLeft).toBe(tabPosition?.scrollLeft);
+      expect(await page.locator(".setup-menu").evaluate((menu) => (menu as HTMLDetailsElement).open)).toBe(true);
+      expect(await page.locator("[data-server-status]").evaluate((panel) => (panel as HTMLDetailsElement).open)).toBe(true);
+      expect(await page.locator(".setup-system-panel").isVisible()).toBe(true);
     } finally {
       server.stop(true);
     }
@@ -1541,7 +1522,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isHidden()).toBe(true);
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 0 of 5 active board items");
       expect(await page.locator('.needs-you').isVisible()).toBe(true);
-      expect(await page.locator('.needs-you-link').textContent()).toContain("1 needs you");
+      expect(await page.locator('[data-needs-you-count]').textContent()).toBe("(1)");
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
 
@@ -2426,6 +2407,7 @@ describe("a worker's load at 360 px", () => {
         await signIn(page, server.port);
         const fits = () => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
 
+        await page.locator(".setup-menu > summary").click();
         await page.locator("[data-server-status] summary").click();
         await page.locator(".worker-host").waitFor();
         expect(await page.locator(".worker-list").getByText("Reported", { exact: false }).count()).toBe(1);
