@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, QuestionViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, IssueJourneyTransitionViewModel, QuestionViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -34,6 +34,51 @@ export function itemState(
   if (item.paused || item.repositoryPaused) return "waiting";
   if (item.dependencies.some((dependency) => !dependency.satisfied)) return "blocked";
   return "waiting";
+}
+
+type Transition = Pick<IssueJourneyTransitionViewModel, "toStage" | "fromStage" | "kind" | "status" | "createdAt" | "completedAt">;
+
+/** The item's completed transitions, oldest first. */
+function completedInOrder(transitions: readonly Transition[]): Transition[] {
+  return transitions
+    .filter((transition) => transition.status === "completed")
+    .map((transition, index) => ({ transition, index, at: Date.parse(transition.completedAt ?? transition.createdAt) }))
+    .sort((left, right) => left.at - right.at || left.index - right.index)
+    .map(({ transition }) => transition);
+}
+
+/**
+ * How long the item stayed at each stage, in milliseconds, from its Journey: each completed transition into a stage
+ * starts a stay that the next transition into another stage ends, and the stays are summed per stage. The stage the
+ * item is at counts up to `now`. A stage it never entered has no entry.
+ */
+export function stationTimes(transitions: readonly Transition[], now: number): Map<string, number> {
+  const times = new Map<string, number>();
+  let current: { stage: string; since: number } | null = null;
+  const leave = (at: number) => {
+    if (current) times.set(current.stage, (times.get(current.stage) ?? 0) + Math.max(0, at - current.since));
+  };
+  for (const transition of completedInOrder(transitions)) {
+    if (current && transition.toStage === current.stage) continue;
+    const at = Date.parse(transition.completedAt ?? transition.createdAt);
+    leave(at);
+    current = transition.toStage ? { stage: transition.toStage, since: at } : null;
+  }
+  leave(now);
+  return times;
+}
+
+/** The returns the Journey records, one entry per pair of stages with how many times the item was sent from one to the other. */
+export function returnArcs(transitions: readonly Transition[]): { from: string; to: string; count: number }[] {
+  const arcs = new Map<string, { from: string; to: string; count: number }>();
+  for (const transition of completedInOrder(transitions)) {
+    if (transition.kind !== "correction" || !transition.fromStage || !transition.toStage) continue;
+    const key = JSON.stringify([transition.fromStage, transition.toStage]);
+    const arc = arcs.get(key) ?? { from: transition.fromStage, to: transition.toStage, count: 0 };
+    arc.count += 1;
+    arcs.set(key, arc);
+  }
+  return [...arcs.values()];
 }
 
 /** What the address bar selects. */

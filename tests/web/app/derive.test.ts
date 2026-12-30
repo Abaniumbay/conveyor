@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, returnArcs, stationTimes, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -341,5 +341,43 @@ describe("the state of an unfinished item", () => {
   test("a queued item and a backlog item are Waiting", () => {
     expect(itemState(item(10, { placement: "stage", column: "review" }), [])).toBe("waiting");
     expect(itemState(item(11, { dependencies: [{ ...open, satisfied: true }] }), [])).toBe("waiting");
+  });
+});
+
+describe("the time at each station and the returns, from the Journey", () => {
+  const at = (minute: number) => new Date(Date.UTC(2026, 11, 30, 10, minute)).toISOString();
+  const move = (from: string | null, to: string | null, minute: number, kind = "advance", status = "completed") =>
+    ({ fromStage: from, toStage: to, kind, status, createdAt: at(minute), completedAt: at(minute) });
+  const minutes = (times: Map<string, number>) => Object.fromEntries([...times].map(([stage, ms]) => [stage, ms / 60_000]));
+
+  test("each stay lasts until the next move into another stage, and the stays of a stage are summed", () => {
+    const journey = [
+      move(null, "plan", 0), move("plan", "build", 10), move("build", "review", 40),
+      move("review", "build", 45, "correction"), move("build", "review", 65),
+    ];
+    expect(minutes(stationTimes(journey, Date.parse(at(70))))).toEqual({ plan: 10, build: 50, review: 10 });
+  });
+
+  test("a move into the stage the item is already at does not restart its stay", () => {
+    const journey = [move(null, "build", 0), move("build", "build", 5, "stopped"), move("build", "review", 20)];
+    expect(minutes(stationTimes(journey, Date.parse(at(30))))).toEqual({ build: 20, review: 10 });
+  });
+
+  test("a planned move counts for nothing, and without moves there are no times", () => {
+    expect(minutes(stationTimes([move(null, "build", 0), move("build", "review", 5, "advance", "planned")], Date.parse(at(9))))).toEqual({ build: 9 });
+    expect(stationTimes([], Date.parse(at(9))).size).toBe(0);
+  });
+
+  test("the moves are taken in time order whatever order they arrive in", () => {
+    const journey = [move("plan", "build", 10), move(null, "plan", 0)];
+    expect(minutes(stationTimes(journey, Date.parse(at(15))))).toEqual({ plan: 10, build: 5 });
+  });
+
+  test("each pair of stages has one return with the real number of corrections between them", () => {
+    const journey = [
+      move("review", "build", 1, "correction"), move("build", "review", 2), move("review", "build", 3, "correction"),
+      move("review", "build", 4, "correction"), move("quality", "plan", 5, "correction"), move("review", "build", 6, "correction", "planned"),
+    ];
+    expect(returnArcs(journey)).toEqual([{ from: "review", to: "build", count: 3 }, { from: "quality", to: "plan", count: 1 }]);
   });
 });
