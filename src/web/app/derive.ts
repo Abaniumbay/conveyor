@@ -70,6 +70,50 @@ export function boardStateCounts(
   return counts;
 }
 
+/** A station on the board's track: what it counts, how its circle is filled and how wide it is. */
+export interface BoardTrackStation {
+  id: string;
+  name: string;
+  kind: "backlog" | "stage" | "done";
+  count: number;
+  /** Orange when an item there needs you, otherwise blue while one is worked on. */
+  fill: "needs-you" | "working" | "none";
+  working: number;
+  weight: number;
+}
+
+/**
+ * Each station's share of the track's width: an empty station 0.48, Done 0.6, a station with more than two
+ * items worked on 2.1, the one with the most items among the others 1.25, and any other station 1.
+ */
+export function stationWeights(stations: readonly { count: number; working: number; done: boolean }[]): number[] {
+  const weights: number[] = stations.map((station) => station.done ? 0.6 : station.count === 0 ? 0.48 : station.working > 2 ? 2.1 : 1);
+  let largest = -1;
+  stations.forEach((station, index) => {
+    if (weights[index] === 1 && (largest < 0 || station.count > stations[largest]!.count)) largest = index;
+  });
+  if (largest >= 0) weights[largest] = 1.25;
+  return weights;
+}
+
+type TrackCard = Pick<IssueCardViewModel, "boardState" | "children" | "working">;
+
+/** Backlog, the stages in order and Done, each with the items that stand at it by section 1: an open parent only when it needs you. */
+export function boardTrack(view: { backlog: readonly TrackCard[]; stages: readonly { id: string; name: string; issues: readonly TrackCard[] }[]; done: { totalIssues: number } }): BoardTrackStation[] {
+  const open = [
+    { id: "backlog", name: "Backlog", kind: "backlog" as const, issues: view.backlog },
+    ...view.stages.map((stage) => ({ id: stage.id, name: stage.name, kind: "stage" as const, issues: stage.issues })),
+  ].map(({ issues, ...station }) => {
+    const counted = issues.filter((issue) => issue.boardState && (issue.children.length === 0 || issue.boardState === "needs-you"));
+    const working = counted.filter((issue) => issue.boardState === "working").length;
+    const fill = counted.some((issue) => issue.boardState === "needs-you") ? "needs-you" as const : working > 0 ? "working" as const : "none" as const;
+    return { ...station, count: counted.length, fill, working };
+  });
+  const stations = [...open, { id: "done", name: "Done", kind: "done" as const, count: view.done.totalIssues, fill: "none" as const, working: 0 }];
+  const weights = stationWeights(stations.map((station) => ({ count: station.count, working: station.working, done: station.kind === "done" })));
+  return stations.map((station, index) => ({ ...station, weight: weights[index] ?? 1 }));
+}
+
 /** The board's filters as the address gives them, and the state counts they leave. */
 function boardFilterFields(items: readonly DashboardItem[], questions: readonly QuestionViewModel[], selection: BoardSelection): Pick<DashboardViewModel, "boardFilters" | "boardStates"> {
   return {

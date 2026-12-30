@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardStateCounts, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -461,6 +461,27 @@ describe("childrenPerStation", () => {
 
   test("leaves out a child without a station, and one whose line has another length", () => {
     expect(childrenPerStation([{}, { station: { index: 1, count: 5 } }], 4)).toEqual([0, 0, 0, 0]);
+  });
+});
+
+describe("stationWeights", () => {
+  const open = (count: number, working = 0) => ({ count, working, done: false });
+  test("an empty station takes 0.48", () => expect(stationWeights([open(0), open(1)])[0]).toBe(0.48));
+  test("Done takes 0.6, also when it holds the most items", () => expect(stationWeights([open(1), { count: 40, working: 0, done: true }])[1]).toBe(0.6));
+  test("a station with more than two items worked on takes 2.1", () => expect(stationWeights([open(3, 3), open(1)])[0]).toBe(2.1));
+  test("the station with the most items among the rest takes 1.25 and the others 1", () => expect(stationWeights([open(2), open(5, 2), open(9, 3), open(1)])).toEqual([1, 1.25, 2.1, 1]));
+});
+
+describe("boardTrack", () => {
+  test("lists Backlog, the stages in line order and Done, each counting the items section 1 puts there", () => {
+    const parentItem = item(5, { placement: "stage", column: "review", children: [{ id: "github:owner/repo#6", repository: "repo", number: 6, title: "Part", url: null, satisfied: false }] });
+    const view = board([item(1), item(2, { placement: "stage", column: "implementation", working: true }), item(3, { placement: "stage", column: "implementation", needsYou: true }), parentItem, item(7, { placement: "done", state: "done" })]);
+    expect(boardTrack(view).map(({ id, count, fill, working }) => ({ id, count, fill, working }))).toEqual([
+      { id: "backlog", count: 1, fill: "none", working: 0 },
+      { id: "stage:implementation", count: 2, fill: "needs-you", working: 1 },
+      { id: "stage:review", count: 0, fill: "none", working: 0 },
+      { id: "done", count: view.done.totalIssues, fill: "none", working: 0 },
+    ]);
   });
 });
 

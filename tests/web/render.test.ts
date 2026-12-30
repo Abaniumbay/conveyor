@@ -310,7 +310,6 @@ test("keeps dialog, line, row-fold, and theme controls out of action-button vari
   });
 
   expect(html).toContain('<button type="button" class="item-back" data-item-back="true" aria-label="Back">');
-  expect(html).toContain('<button type="button" class="line-toggle" data-line-toggle="true"');
   expect(html).toContain('<button type="button" class="row-fold" data-row-fold="family-family" aria-controls="family-family-cells" aria-expanded="true" aria-label="Fold the #172 family" data-fold-label="the #172 family">');
   expect(html).toContain('<button type="button" data-theme-choice="system" aria-pressed="true">System</button>');
   expect(html).toContain('<button type="button" data-theme-choice="light" aria-pressed="false">Light</button>');
@@ -1290,9 +1289,6 @@ describe("renderDashboard", () => {
     expect(themeScript).toBeLessThan(stylesheet);
     expect(themeInitScript).toContain('localStorage.getItem("conveyor-theme")');
     expect(themeInitScript).toContain('document.documentElement.dataset.theme');
-    // The line's open or closed choice is restored before the page draws, like the theme.
-    expect(themeInitScript).toContain('localStorage.getItem("conveyor-line")');
-    expect(themeInitScript).toContain("document.documentElement.dataset.line");
     expect(html).toContain('<meta name="color-scheme" content="light dark"');
     expect(html).toContain('data-theme-toggle');
     expect(html).toContain('<section class="setup-theme" aria-label="Theme">');
@@ -1657,7 +1653,7 @@ describe("renderDashboard", () => {
     expect(empty).toContain('<span><strong>0</strong> Needs you</span></a>');
     expect(empty).not.toContain('href="/attention"');
     expect(attention).toContain('<a href="/attention" aria-current="page">Label problems <span class="tab-count">0</span>');
-    expect(renderDashboard(dashboard).indexOf('class="app-nav"')).toBeLessThan(renderDashboard(dashboard).indexOf('id="line-heading"'));
+    expect(renderDashboard(dashboard).indexOf('class="app-nav"')).toBeLessThan(renderDashboard(dashboard).indexOf('<nav class="track"'));
     expect(renderDashboard(dashboard)).not.toContain('class="needs-you-link');
   });
 
@@ -1845,7 +1841,6 @@ describe("renderDashboard", () => {
     expect(html).toContain("next check");
     expect(html).toContain("gives up");
     expect(html).toContain('data-local-clock="true"');
-    expect(html).toContain('aria-label="1 waiting"');
     expect(html).toContain("Blocked by");
     expect(html).toContain("Required foundation");
     expect(html).toContain('<span class="relation-group relation-group--blocked">Waiting on</span><a class="dep-chip" href="/issues/foundation/39" title="Open foundation">#39</a>');
@@ -1907,10 +1902,8 @@ describe("renderDashboard", () => {
     expect(html).toContain("data-server-status");
     expect(html).toContain("data-local-time");
     expect(html).toContain("page-loader");
-    expect(html).toContain('<nav class="line" aria-labelledby="line-heading">');
-    expect(html).toContain('data-station-link="stage:build"');
-    expect(html).toContain('href="#station-stage-build"');
-    expect(html).toContain('class="line-station line-station--running"');
+    expect(html).toContain('<nav class="track" aria-label="Stations">');
+    expect(html).toContain('data-station="stage:build"');
     expect(html).toContain("andon--run");
     expect(html).toContain('<time datetime="2026-09-29T11:30:00Z" data-relative-time="true" title="2026-09-29T11:30:00Z" aria-label="2026-09-29T11:30:00Z" tabindex="0">recently</time>');
     expect(html).toContain('class="stage" id="station-stage-review"');
@@ -1924,7 +1917,7 @@ describe("renderDashboard", () => {
     // The item is a page under the header, not a side panel over the board.
     expect(html).toContain(".issue-details.item-page{position:fixed;top:var(--dashboard-sticky-bottom,var(--dashboard-sticky-height));right:0;bottom:0;left:0");
     expect(html).toContain(".conversation-compose{display:grid;flex:0 0 auto");
-    expect(html).toContain(".line ol{position:relative;display:grid}");
+    expect(html).toContain(".track{margin:1rem 0 1.2rem;overflow-x:auto");
     expect(html).toContain(".issue-details.item-page{bottom:calc(72px + env(safe-area-inset-bottom))");
     for (const token of ["--concrete:#F1F4FB", "--panel:#FFFFFF", "--ink:#121A3A", "--steel:#525C7D", "--line:#CBD3E8", "--track:#121A3A", "--belt:#9DB0FF", "--work:#2746EA", "--on-work:#FFFFFF", "--you:#FF9430", "--on-you:#121A3A", "--you-button-text:#FFFFFF", "--block:#B3123B"]) expect(html).toContain(token);
     for (const token of ["--concrete:#0C1122", "--panel:#171F3A", "--ink:#EEF1FF", "--steel:#9DA8CC", "--line:#2B365C", "--track:#41507F", "--belt:#C6D1FF", "--work:#7F98FF", "--on-work:#0A1130", "--you:#FF9D42", "--block:#FF86A0"]) expect(html).toContain(token);
@@ -3186,5 +3179,43 @@ describe("the item page's state cards for a person's decision, a run and a paren
     // Each child has a small track, filled up to its own station, and the stage name.
     expect(parentCard).toContain('<a href="/issues/sample/52">#52</a> Part 52<span class="child-track" aria-hidden="true"><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--passed"></span><span class="child-track-dot child-track-dot--here"></span><span class="child-track-dot"></span></span><span class="state-card-note">Review</span>');
     expect(renderIssueDetails(cardIssue({ children, state: "done" }))).not.toContain('data-state-card="parent"');
+  });
+});
+
+describe("the board's track", () => {
+  test("the track draws Backlog, every stage and Done, each with its count, fill, width and moving dashes", () => {
+    const at = (boardState: NonNullable<IssueCardViewModel["boardState"]>, id: string): IssueCardViewModel => ({ ...backlogIssue, id, boardState });
+    const stage = (id: string, issues: IssueCardViewModel[]) => ({ ...dashboard.stages[0]!, id: `stage:${id}`, name: `Stage ${id}`, issues, totalIssues: issues.length });
+    const html = renderDashboard({
+      ...dashboard,
+      backlog: [],
+      stages: [
+        stage("plan", [at("needs-you", "a"), at("working", "b")]),
+        stage("build", [at("working", "c"), at("working", "d"), at("working", "e"), at("blocked", "f")]),
+        stage("check", [at("waiting", "g")]),
+        // An open parent stands at its station only when it needs you.
+        stage("ship", [{ ...at("waiting", "h"), children: [{ id: "part", repository: "sample", number: 9, title: "Part", url: null, satisfied: false }] }]),
+      ],
+      done: { ...dashboard.done, totalIssues: 7 },
+    });
+    const track = html.slice(html.indexOf('<nav class="track"'), html.indexOf("</nav>", html.indexOf('<nav class="track"')));
+    const station = (id: string) => track.slice(track.indexOf(`data-station="${id}"`), track.indexOf("</li>", track.indexOf(`data-station="${id}"`)));
+    expect(track).toContain("grid-template-columns:minmax(56px,0.48fr) minmax(92px,1.25fr) minmax(92px,2.1fr) minmax(92px,1fr) minmax(56px,0.48fr) minmax(92px,0.6fr)");
+    expect(track).toMatch(/class="track-station track-station--none track-station--empty" data-station="backlog"/);
+    expect(station("backlog")).toContain('<span class="track-name">Backlog</span>');
+    expect(station("backlog")).not.toContain("track-count");
+    expect(track).toContain('class="track-station track-station--needs-you" data-station="stage:plan"');
+    expect(track).toContain('class="track-station track-station--working" data-station="stage:build"');
+    expect(track).toContain('class="track-station track-station--none" data-station="stage:check"');
+    expect(track).toContain('class="track-station track-station--none track-station--empty" data-station="stage:ship"');
+    expect(station("stage:build")).toContain('data-board-line-count="stage:build" data-board-total="4">4</strong><span class="track-name">Stage build</span>');
+    expect(station("done")).toContain('data-board-line-count="done" data-board-total="7">7</strong>');
+    // Dashes lead into a station where work runs: the end of the piece before it and its own first half.
+    expect(station("backlog")).toContain('class="track-rail track-rail--belt-out"');
+    expect(station("stage:plan")).toContain('class="track-rail track-rail--belt-in track-rail--belt-out"');
+    expect(station("stage:check")).toContain('class="track-rail"');
+    // The name and count are one button that opens the station's dialog.
+    expect(station("stage:check")).toContain('<button type="button" class="track-station-button card-open" data-dialog-open="stage-info-stage-check" aria-haspopup="dialog">');
+    expect(html).toContain('id="stage-info-stage-check"');
   });
 });

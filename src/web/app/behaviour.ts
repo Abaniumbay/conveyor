@@ -97,16 +97,7 @@ function applyRowFolds(root: ParentNode): void {
 }
 
 const narrow = () => window.matchMedia("(max-width: 760px)").matches;
-const lineOpen = () => document.documentElement.dataset.line === "open" || (document.documentElement.dataset.line !== "closed" && !narrow());
-
-function applyLineFold(root: ParentNode): void {
-  const open = lineOpen();
-  root.querySelector("[data-line-toggle]")?.setAttribute("aria-expanded", open ? "true" : "false");
-  const stations = document.getElementById("line-stations");
-  if (stations) stations.inert = !open;
-}
-
-/** The sections that fold like the line; each remembers the reader's choice in the browser. */
+/** The sections that fold; each remembers the reader's choice in the browser. */
 const FOLD_SECTIONS = {
   // The sections themselves: the root element carries the reader's choice as data-needs-you and data-filters.
   "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "section[data-needs-you]" },
@@ -195,13 +186,12 @@ function applyBoardFilters(root: ParentNode): void {
   // A family's finished children stand in its row; Done counts its own lane.
   const doneCards = cards.filter((card) => stationForCard(card) === "done" && !card.closest("[data-family-row]"));
   const byStation = new Map<string, number>();
-  const bySignal = new Map<string, number>();
+  const onTrack = new Map<string, number>();
   for (const card of visibleOpen) {
     const station = stationForCard(card) ?? "";
     byStation.set(station, (byStation.get(station) ?? 0) + 1);
-    const state = card.getAttribute("data-board-state");
-    const signal = state === "needs-you" ? "stop" : state === "running" ? "run" : "wait";
-    bySignal.set(`${station}:${signal}`, (bySignal.get(`${station}:${signal}`) ?? 0) + 1);
+    // The track counts an open parent only when it needs you, like its total.
+    if (!card.matches(".family-head") || card.getAttribute("data-board-state") === "needs-you") onTrack.set(station, (onTrack.get(station) ?? 0) + 1);
   }
   const active = values.repositories.length > 0 || words.length > 0 || values.state !== null;
   // Done holds the most recent finished items; a filter counts the ones loaded.
@@ -209,18 +199,9 @@ function applyBoardFilters(root: ParentNode): void {
   for (const count of root.querySelectorAll("[data-board-station-count], [data-board-line-count]")) {
     const station = count.getAttribute("data-board-station-count") ?? count.getAttribute("data-board-line-count");
     const total = Number(count.getAttribute("data-board-total") ?? 0);
-    const value = station === "done" ? doneShown : byStation.get(station ?? "") ?? 0;
+    const value = station === "done" ? doneShown : (count.hasAttribute("data-board-line-count") ? onTrack : byStation).get(station ?? "") ?? 0;
     count.textContent = active ? `${value} of ${total}` : String(total);
     if (count.hasAttribute("data-board-station-count")) count.setAttribute("aria-label", `${active ? `${value} of ${total}` : total} issues`);
-  }
-  for (const count of root.querySelectorAll("[data-board-signal-count]")) {
-    const station = count.getAttribute("data-board-station") ?? "";
-    const signal = count.getAttribute("data-board-signal-count") ?? "";
-    const total = Number(count.getAttribute("data-board-total") ?? 0);
-    const value = bySignal.get(`${station}:${signal}`) ?? 0;
-    const small = count.querySelector("small");
-    if (small) small.textContent = active ? `${value} of ${total}` : String(total);
-    count.setAttribute("aria-label", `${active ? `${value} of ${total}` : total} ${signal === "run" ? "running" : signal === "wait" ? "waiting" : "stopped"}`);
   }
   for (const input of filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")) {
     input.checked = repositories.has(input.value);
@@ -545,7 +526,6 @@ export function afterRender(root: ParentNode, agentId: string | null = null): vo
   updateQuotaCountdowns(root);
   syncThemeControls(root);
   applyRowFolds(root);
-  applyLineFold(root);
   applyFoldSections(root);
   applyBoardFilters(root);
   applyTrace(root);
@@ -1049,13 +1029,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       applyTrace(root);
       return;
     }
-    if (target.closest("[data-line-toggle]")) {
-      const open = !lineOpen();
-      document.documentElement.dataset.line = open ? "open" : "closed";
-      try { localStorage.setItem("conveyor-line", open ? "open" : "closed"); } catch { /* Kept for the page. */ }
-      applyLineFold(root);
-      return;
-    }
     const sectionToggle = element(target, "[data-fold-toggle]", HTMLButtonElement);
     if (sectionToggle) {
       const name = sectionToggle.getAttribute("data-fold-toggle") as FoldSection;
@@ -1379,7 +1352,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   });
 
   window.addEventListener("resize", () => syncStickyHeight(root));
-  window.matchMedia("(max-width: 760px)").addEventListener("change", () => { applyLineFold(root); applyFoldSections(root); });
+  window.matchMedia("(max-width: 760px)").addEventListener("change", () => applyFoldSections(root));
   // Relative times and quota countdowns move on without new data.
   setInterval(() => {
     localizeTimes(root);

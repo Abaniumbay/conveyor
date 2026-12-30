@@ -708,7 +708,7 @@ async function expectNonScrollerContentToFitPhoneViewport(
   width: number,
 ): Promise<void> {
   const outsideViewport = await page.evaluate(() => {
-    const intentionalHorizontalScrollers = ".board,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
+    const intentionalHorizontalScrollers = ".board,.track,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
     const root = document.documentElement;
     const previousScrollTop = window.scrollY;
     window.scrollTo({ top: root.scrollHeight });
@@ -907,18 +907,15 @@ async function verifyAnchorOffset(page: Page, baseUrl: string): Promise<void> {
 
   await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
   await stabilize(page);
-  const stationLink = page.locator("[data-station-link]").first();
-  const stationTarget = await stationLink.getAttribute("href");
-  if (!stationTarget?.startsWith("#"))
-    throw new Error("Expected the board to provide a line-station anchor link.");
-  await stationLink.focus();
+  // A station's name and count on the track open its dialog from the keyboard.
+  const stationButton = page.locator(".track-station-button").first();
+  const stationDialog = await stationButton.getAttribute("data-dialog-open");
+  if (!stationDialog)
+    throw new Error("Expected the track's station button to name its dialog.");
+  await stationButton.focus();
   await page.keyboard.press("Enter");
-  const station = await page.locator(stationTarget).evaluate((target) => {
-    const sticky = document.querySelector<HTMLElement>(".dashboard-sticky")!;
-    return { targetTop: target.getBoundingClientRect().top, stickyBottom: sticky.getBoundingClientRect().bottom };
-  });
-  if (station.targetTop < station.stickyBottom)
-    throw new Error(`Station anchor landed beneath sticky navigation: ${JSON.stringify(station)}`);
+  await page.locator(`dialog#${stationDialog}[open]`).waitFor();
+  await page.keyboard.press("Escape");
 }
 
 async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {

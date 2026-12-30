@@ -9,6 +9,7 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
+import { Track } from "./board-track";
 import { BoardBar, stateParam } from "./board-bar";
 import { boardSearchText } from "./app/derive";
 import { formatDuration, reasonSummary } from "./format";
@@ -1582,52 +1583,6 @@ function stateSignal(issue: IssueCardViewModel): "run" | "wait" | "stop" {
   return "wait";
 }
 
-function Line({ model }: { model: DashboardViewModel }) {
-  const stations = [
-    { id: "backlog", name: "Backlog", count: model.backlog.length, issues: model.backlog },
-    ...model.stages.map((stage) => ({ id: stage.id, name: stage.name, count: stage.totalIssues, issues: stage.issues })),
-    { id: "done", name: "Done", count: model.done.totalIssues, issues: model.done.issues },
-  ];
-  return (
-    <nav class="line" aria-labelledby="line-heading">
-      <h2 id="line-heading">
-        <button type="button" class="line-toggle" data-line-toggle aria-expanded="true" aria-controls="line-stations">
-          The line
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4" /></svg>
-        </button>
-      </h2>
-      <div class="line-body">
-      <ol id="line-stations">
-        {stations.map((station) => {
-          const signalCounts = station.issues.reduce<Record<"run" | "wait" | "stop", number>>((counts, issue) => {
-            counts[issueSignal(issue)] += 1;
-            return counts;
-          }, { run: 0, wait: 0, stop: 0 });
-          const signals = (["run", "wait", "stop"] as const).filter((signal) => signalCounts[signal] > 0);
-          const running = station.issues.some((issue) => issue.working);
-          return (
-            <li class={`line-station${running ? " line-station--running" : ""}`} key={station.id}>
-              <a href={`#${stationId(station.id)}`} data-station-link={station.id}>
-                <span class="line-station-name">{station.name}</span>
-                <span class="line-station-state">
-                  <strong data-board-line-count={station.id} data-board-total={station.count}>{station.count}</strong>
-                  <span class="andon-signals" aria-label={`${station.name} state signals`}>
-                    {signals.map((signal) => {
-                      const label = signal === "run" ? "running" : signal === "wait" ? "waiting" : "stopped";
-                      return <span class="andon-count" data-board-signal-count={signal} data-board-station={station.id} data-board-total={signalCounts[signal]} aria-label={`${signalCounts[signal]} ${label}`} key={signal}><i class={`andon andon--${signal}`} aria-hidden="true" /><small>{signalCounts[signal]}</small></span>;
-                    })}
-                  </span>
-                </span>
-              </a>
-            </li>
-          );
-        })}
-      </ol>
-      </div>
-    </nav>
-  );
-}
-
 /** What System in the Setup menu shows: the server, the runners and their work, the workers and the total usage. */
 function SystemPanel({ model }: { model: DashboardViewModel }) {
   const { runnerCount, runnerCapacity, runs } = model.activeWork;
@@ -1801,7 +1756,7 @@ export function DashboardBody({ model }: { model: DashboardViewModel }) {
       </div>
       {model.systemWarnings.length > 0 && <section class="system-warnings" role="alert"><h2>System attention</h2><ul>{model.systemWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></section>}
       <div class="content-anchor" id="content" tabIndex={-1} />
-      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /><Line model={model} /></>}
+      {model.view === "board" && <><RepositoryWarnings model={model} /><BoardBar model={model} /><NeedsYou model={model} /><Track model={model} /></>}
       {content}
       {model.selectedIssue && (
         <DetailsDialog

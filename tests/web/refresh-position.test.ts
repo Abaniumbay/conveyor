@@ -1570,8 +1570,8 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
       expect(await page.locator('article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
       expect(await page.locator('[data-board-station-count="stage:reader"]').first().textContent()).toBe("1 of 3");
-      expect(await page.locator('[data-board-line-count="stage:reader"]').first().textContent()).toBe("1 of 3");
-      expect(await page.locator('[data-board-signal-count="stop"] small').first().textContent()).toBe("1 of 1");
+      // The track leaves out the running parent, which does not need the reader.
+      expect(await page.locator('[data-board-line-count="stage:reader"]').first().textContent()).toBe("1 of 2");
       expect(await page.locator('[data-board-station-count="done"]').first().textContent()).toBe("0 of 2");
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 1 of 5 active board items");
       await page.locator('article.issue[data-issue-id="alpha-card"] .card-open').click();
@@ -2288,32 +2288,31 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
-  test("the line is open on a wide screen and closed on a phone until the reader folds or opens it", async () => {
-    const server = startDashboard({ dashboard: () => dashboard("revision-1", [issue("card-1", 3, "Card")]), revision: () => "revision-1" });
+  test("the track fills a wide screen, scrolls sideways inside itself on a phone, and a station opens its dialog", async () => {
+    const many = Array.from({ length: 12 }, (_, index) => stage(`stage:s${index}`, `Station ${index}`, [issue(`card-${index}`, index + 10)]));
+    const server = startDashboard({ dashboard: () => ({ ...dashboard("revision-1", []), stages: many }), revision: () => "revision-1" });
     try {
       browser = await chromium.launch({ headless: true });
-      const lineState = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => ({
-        expanded: document.querySelector("[data-line-toggle]")?.getAttribute("aria-expanded"),
-        height: document.getElementById("line-stations")!.getBoundingClientRect().height,
-        inert: (document.getElementById("line-stations") as HTMLElement & { inert: boolean }).inert,
-      }));
-      const desktop = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
+      const measure = (page: Awaited<ReturnType<Browser["newPage"]>>) => page.evaluate(() => {
+        const track = document.querySelector<HTMLElement>(".track")!;
+        return {
+          page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+          trackOverflow: track.scrollWidth - track.clientWidth,
+          narrowest: Math.min(...[...document.querySelectorAll(".track-station:not(.track-station--empty)")].map((station) => station.getBoundingClientRect().width)),
+        };
+      });
+      const desktop = await browser.newPage({ viewport: { width: 1400, height: 900 }, reducedMotion: "reduce" });
       await signIn(desktop, server.port);
-      expect(await lineState(desktop)).toMatchObject({ expanded: "true", inert: false });
-      // Folding animates once the first state has painted.
-      await desktop.waitForFunction(() => document.body.classList.contains("board-motion"));
-      expect((await lineState(desktop)).height).toBeGreaterThan(20);
+      expect(await measure(desktop)).toMatchObject({ page: 0, trackOverflow: 0 });
+      await desktop.locator('.track-station[data-station="stage:s3"] .track-station-button').click();
+      await desktop.locator("dialog#stage-info-stage-s3[open]").waitFor();
 
-      const phone = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+      const phone = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(phone, server.port);
-      expect(await lineState(phone)).toEqual({ expanded: "false", height: 0, inert: true });
-      await phone.locator("[data-line-toggle]").click();
-      expect(await lineState(phone)).toMatchObject({ expanded: "true", inert: false });
-      // The choice is remembered: after a reload the phone keeps the line open.
-      await phone.reload();
-      await phone.locator("main.dashboard").waitFor();
-      expect(await lineState(phone)).toMatchObject({ expanded: "true", inert: false });
-      expect((await lineState(phone)).height).toBeGreaterThan(20);
+      const narrow = await measure(phone);
+      expect(narrow.page).toBe(0);
+      expect(narrow.trackOverflow).toBeGreaterThan(0);
+      expect(narrow.narrowest).toBeGreaterThanOrEqual(92);
     } finally {
       server.stop(true);
     }
@@ -2324,7 +2323,7 @@ describe("dashboard live refresh position", () => {
     label: document.querySelector(`[data-fold-toggle="${section}"]`)?.textContent?.replace(/\s+/g, " ").trim(),
   }), name);
 
-  test("the Board stacks the state counts and filters, Needs you and the line above the columns, and Needs you folds itself when empty", async () => {
+  test("the Board stacks the state counts and filters, Needs you and the track above the columns, and Needs you folds itself when empty", async () => {
     let revision = "empty";
     let questions: ReturnType<typeof sampleQuestion>[] = [];
     const server = startDashboard({
@@ -2335,7 +2334,7 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, reducedMotion: "reduce" });
       await signIn(page, server.port);
-      const tops = await page.evaluate(() => ["[data-board-filters]", "[data-needs-you]", ".line", ".board"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
+      const tops = await page.evaluate(() => ["[data-board-filters]", "[data-needs-you]", ".track", ".board"].map((selector) => document.querySelector(selector)!.getBoundingClientRect().top));
       expect(tops).toEqual([...tops].sort((a, b) => a - b));
       expect(new Set(tops).size).toBe(4);
       expect(await sectionState(page, "needs-you")).toEqual({ expanded: "false", controls: true, label: "Needs you (0)" });
