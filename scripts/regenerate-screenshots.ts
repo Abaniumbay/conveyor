@@ -999,6 +999,12 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 960 });
 }
 
+/** Opens the newest closed run on the item's Logs and checks that what it recorded shows. */
+async function expectRunResult(page: Page, text: string): Promise<void> {
+  await page.locator("[data-run-id] > details:not([open]) > summary").first().click();
+  await expectText(page, text);
+}
+
 /** Opens the criteria disclosure so the capture shows the Needs attention filter. */
 async function openCriteria(page: Page): Promise<void> {
   const criteria = page.locator('[data-summary-section="acceptance-criteria"]');
@@ -1226,7 +1232,7 @@ async function main(): Promise<void> {
     await page.goto(`${baseUrl}/issues/demo/1/logs`, {
       waitUntil: "networkidle",
     });
-    await expectText(page, "Prepared the change for review");
+    await expectRunResult(page, "Prepared the change for review");
     await context.close();
   } finally {
     await cleanup();

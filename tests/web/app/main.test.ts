@@ -1726,7 +1726,7 @@ describe("dashboard application", () => {
   const activity: IssueActivityViewModel = {
     issueId: "github:sample/repo#20", nextRunBefore: null,
     runs: [
-      entry("run-worker", { machine: { kind: "worker", name: LONG }, outcome: "done" }),
+      entry("run-worker", { machine: { kind: "worker", name: LONG }, outcome: "done", result: "Prepared the change for review" }),
       entry("run-coordinator", { machine: { kind: "coordinator" }, outcome: "done" }),
       entry("run-old", {}),
       script("script-done", { machine: { kind: "worker", name: "pi" } }),
@@ -1761,6 +1761,22 @@ describe("dashboard application", () => {
       expect(await text("script-here")).toContain("a-step-with-a-rather-long-identifier-too");
       // A script step has no event log to load.
       expect(await page.locator("[data-run-id='script-done'] .activity-events").count()).toBe(0);
+      // Each run is a closed row, except one that still runs; opened, a row shows the run's result.
+      const open = (id: string) => page.locator(`[data-run-id='${id}'] > details`).evaluate((element) => (element as HTMLDetailsElement).open);
+      expect(await open("run-worker")).toBe(false);
+      expect(await open("script-running")).toBe(true);
+      expect(await text("run-worker")).not.toContain("Prepared the change for review");
+      await page.locator("[data-run-id='run-worker'] summary").click();
+      expect(await text("run-worker")).toContain("Prepared the change for review");
+      // How a run ended is a word, and a lost, failed or interrupted run's word is in the blocked colour.
+      expect(await page.locator("[data-run-id='script-lost'] .run-status").evaluate((element) => {
+        const probe = document.createElement("span");
+        probe.style.color = "var(--block)";
+        element.append(probe);
+        const blocked = getComputedStyle(probe).color;
+        probe.remove();
+        return getComputedStyle(element).color === blocked;
+      })).toBe(true);
     } finally {
       app.stop();
     }
@@ -1776,6 +1792,7 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.goto(`${app.url}/issues/sample/20/logs`);
       await page.locator("[data-run-id='script-reused']").waitFor();
+      for (const id of ["script-reused", "exec-original", "run-plain"]) await page.locator(`[data-run-id='${id}'] summary`).click();
       const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
       expect(await text("script-reused")).toContain("Reused");
       expect(await text("script-reused")).toContain("exec-original");
@@ -1794,7 +1811,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
       await signIn(page, app.url);
       await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='script-reused']").waitFor();
+      await page.locator("[data-run-id='script-reused'] summary").click();
       expect(await page.locator("[data-run-id='script-reused']").innerText()).toContain("exec-not-loaded");
       expect(await page.locator("[data-run-id='exec-not-loaded']").count()).toBe(0);
     } finally {
