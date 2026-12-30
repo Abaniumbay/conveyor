@@ -27,6 +27,7 @@ import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 import { operatorEgress } from "../isolation/agent-egress";
 import { harnessProblem, operatorProblem } from "./operator-problem";
+import type { Clock } from "./clock";
 
 /** The prompt of a stop-explanation run: the Operator's instructions, its tools, and what the explanation must hold. */
 function stopExplanationPrompt(instructions: string, toolGuidance: string, issueId: string, stopId: string): string {
@@ -73,6 +74,8 @@ export interface RecoveryHook {
 }
 
 export interface SteeringDeps {
+  /** The time of the recovery window, for the interruption of a recovery run. */
+  clock: Clock;
   config: ConveyorConfig;
   store: Pick<ItemStore, "getIssue" | "listIssues" | "listDependencies" | "repositoryPause">
     & Pick<JournalStore, "executions" | "getStageState" | "listStageTransitions" | "currentStopId" | "stopExplanations">
@@ -158,11 +161,11 @@ export class Steering {
     const controller = new AbortController();
     this.#active.set(input.runId, controller);
     // The recovery window bounds the invocation: a run still going at its end is interrupted.
-    const timer = setTimeout(() => controller.abort(), Math.max(0, input.deadline - Date.now()));
+    const timer = this.#deps.clock.setTimeout(() => controller.abort(), Math.max(0, input.deadline - this.#deps.clock.now()));
     try {
       await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, "recovery");
     } finally {
-      clearTimeout(timer);
+      this.#deps.clock.clearTimeout(timer);
       this.#active.delete(input.runId);
     }
     const run = store.getRun(input.runId);

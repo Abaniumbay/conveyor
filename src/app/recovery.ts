@@ -21,6 +21,7 @@ import type { TaskDeps } from "../tasks/deps";
 import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider, type CiRun } from "./ci-provider";
 import { latestStop, latestStopReason } from "./item-history";
 import { isUsageLimitError } from "./retry-policy";
+import type { Clock } from "./clock";
 
 /** How many unresolved attempts an item may spend on one cause. */
 export const RECOVERY_ATTEMPT_LIMIT = 2;
@@ -72,6 +73,8 @@ type LogResult = { status: "available"; complete: boolean; content: string; sour
 interface RunState { runId: string; agentId: string; failures: number; fellBack: boolean; deadline: number; lastError: string | null }
 
 export interface RecoveryDeps {
+  /** The time of the recovery window and its delays. */
+  clock: Clock;
   config: ConveyorConfig;
   store: Pick<ItemStore, "getIssue" | "listIssues" | "listDependencies" | "repositoryPause" | "hasMergedPullRequest">
     & Pick<JournalStore, "executions" | "currentStopId" | "listStageTransitions">
@@ -152,7 +155,7 @@ export class Recovery {
   readonly #scopes = new Map<string, Scope>();
   /** Stops with a run in this process, or a replacement waiting for its delay. */
   readonly #live = new Map<string, Promise<void>>();
-  readonly #timers = new Set<ReturnType<typeof setTimeout>>();
+  readonly #timers = new Set<unknown>();
   readonly #filing = new Map<string, Promise<{ number: number; url: string }>>();
   /** Stops being taken on: their base ref is being read. */
   readonly #starting = new Set<Promise<string | null>>();
@@ -179,7 +182,7 @@ export class Recovery {
   }
 
   interruptAll(): void {
-    for (const timer of this.#timers) clearTimeout(timer);
+    for (const timer of this.#timers) this.#deps.clock.clearTimeout(timer);
     this.#timers.clear();
   }
 
@@ -254,7 +257,7 @@ export class Recovery {
     } else {
       store.assignRecoveryRun(stopId, runId);
     }
-    const startedAt = Date.parse(owner?.startedAt ?? new Date().toISOString());
+    const startedAt = owner ? Date.parse(owner.startedAt) : this.#deps.clock.now();
     const completion = this.#recover(issue.id, stopId, runId, startedAt).catch((error) => {
       log.warn("Recovery failed", {}, error);
     }).finally(() => { this.#live.delete(stopId); });
@@ -271,7 +274,7 @@ export class Recovery {
       const scope = await this.#prepare(issue, stopId, run.runId);
       if (scope === null) return;
       // The window bounds every invocation, the first after a restart and a fallback's included.
-      if (Date.now() >= run.deadline) { await this.#giveUp(issue, stopId, `Operator unavailable: ${run.lastError ?? "the recovery window ended before the Operator could run"}`); return; }
+      if (this.#deps.clock.now() >= run.deadline) { await this.#giveUp(issue, stopId, `Operator unavailable: ${run.lastError ?? "the recovery window ended before the Operator could run"}`); return; }
       this.#scopes.set(run.runId, scope);
       try {
         await this.#deps.runAgent({ runId: run.runId, issueId, stopId, agentId: run.agentId, prompt: this.#prompt(issue, scope), tools: RECOVERY_TOOLS, deadline: run.deadline });
@@ -322,7 +325,7 @@ export class Recovery {
     if (store.currentStopId(issueId) !== stopId || store.recoveryStop(stopId)?.status !== "owned") return false;
     run.failures += 1;
     const fallback = recovery.fallbackAgent;
-    if (Date.now() >= run.deadline) {
+    if (this.#deps.clock.now() >= run.deadline) {
       await this.#giveUp(issue, stopId, `Operator unavailable: ${message}`);
       return false;
     }
@@ -334,12 +337,12 @@ export class Recovery {
       const delay = Math.min(maxBackoff, minBackoff * 2 ** Math.min(run.failures - 1, 30));
       // A shutdown leaves the stop owned: the next start resumes it instead of handing it over.
       if (this.#deps.shuttingDown()) return false;
-      if (Date.now() + delay > run.deadline) {
+      if (this.#deps.clock.now() + delay > run.deadline) {
         await this.#giveUp(issue, stopId, `Operator unavailable: ${message}`);
         return false;
       }
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => { this.#timers.delete(timer); resolve(); }, delay);
+        const timer = this.#deps.clock.setTimeout(() => { this.#timers.delete(timer); resolve(); }, delay);
         this.#timers.add(timer);
       });
       if (this.#deps.shuttingDown()) return false;
@@ -425,8 +428,9 @@ export class Recovery {
     const failed = (state: string) => state !== "passed" && state !== "skipped" && state !== "queued" && state !== "running";
     if (run && (run.id !== originalId || !failed(run.state))) return run.state === "queued" || run.state === "running";
     const patience = Date.parse(requested.createdAt) + config.web!.steering!.recovery!.windowMs;
-    if (Date.now() < patience) {
-      this.#recheck(issue.id, patience - Date.now());
+    const now = this.#deps.clock.now();
+    if (now < patience) {
+      this.#recheck(issue.id, patience - now);
       return true;
     }
     this.handOver(issue.id, stopId, `The CI rerun of ${name} was accepted, but its result was not visible within the recovery window.`, null);
@@ -435,7 +439,7 @@ export class Recovery {
 
   /** Looks at the stop again when the wait for a rerun's visibility is over. */
   #recheck(issueId: string, delayMs: number): void {
-    const timer = setTimeout(() => { this.#timers.delete(timer); this.onCi(issueId); }, delayMs + 5);
+    const timer = this.#deps.clock.setTimeout(() => { this.#timers.delete(timer); this.onCi(issueId); }, delayMs + 5);
     this.#timers.add(timer);
   }
 

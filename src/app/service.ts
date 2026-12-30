@@ -88,6 +88,7 @@ import { CALL_SOURCES, CallMeter, withCallSource, type CallSource, type Provider
 import type { FindingType } from "../db/review-findings";
 import { setLongTimeout, type LongTimeout } from "./long-timeout";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier } from "../engine/stage-executor";
+import { systemClock, type Clock } from "./clock";
 
 const FOLLOW_UP_GATE_TASK = "item.followUps";
 const PROTECTED_PATHS_TASK = "change.protectedPathsApproved";
@@ -124,6 +125,8 @@ interface ActiveRun {
 }
 
 interface ServiceImplementations {
+  /** The time and delays of stop recovery; the system clock by default. */
+  clock?: Clock;
   /** Runs the Operator instead of the steering agent's harness. */
   steering?: (input: SteeringRunInput) => Promise<SteeringRunResult>;
   /** The registered plugins: CI providers, and the code hosts and harnesses unless given below. */
@@ -441,6 +444,7 @@ export class ConveyorService {
     });
     this.#setUpStopChoices(config, store);
     this.#steering = new Steering({
+      clock: implementations.clock ?? systemClock,
       config,
       store,
       source: itemSource,
@@ -462,7 +466,7 @@ export class ConveyorService {
       moveBacklogIssue: (issueId, beforeIssueId) => this.moveBacklogIssue(issueId, beforeIssueId),
       itemFields: (issueId) => this.itemFields(issueId),
     });
-    this.#steering.attachRecovery(this.#recovery = new Recovery(this.#recoveryDeps(config, store, itemSource)));
+    this.#steering.attachRecovery(this.#recovery = new Recovery(this.#recoveryDeps(config, store, itemSource, implementations.clock ?? systemClock)));
     this.#mcp = new McpGrants({
       config,
       store,
@@ -2490,8 +2494,9 @@ export class ConveyorService {
   }
 
   /** What autonomous recovery reads and does through the service. */
-  #recoveryDeps(config: ConveyorConfig, store: ConveyorStore, itemSource: ItemSourceClient): RecoveryDeps {
+  #recoveryDeps(config: ConveyorConfig, store: ConveyorStore, itemSource: ItemSourceClient, clock: Clock): RecoveryDeps {
     return {
+      clock,
       config,
       store,
       source: itemSource,
