@@ -20,7 +20,7 @@ import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
 import { STOPPED_ISSUE_STATES, unknownApprovalLabels, unknownApprovalWarning } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
-import { explainStop } from "../../core/stop-explanation";
+import { explainStop, type StopExplanationView } from "../../core/stop-explanation";
 import type { StopCause } from "../../core/stop-cause";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
 import { summarizeTodos, type TodoItem } from "../../db/todos";
@@ -479,8 +479,7 @@ export class DashboardViews {
         resumable,
         resumableRollup,
         stoppedRollup: stopped && children.length > 0,
-        stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
-        stopCause: stopped ? this.#currentStopCause(issue.id) : null,
+        ...this.#stopFields(issue.id, stopped),
         stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
       };
     };
@@ -1270,8 +1269,7 @@ export class DashboardViews {
       resumable,
       resumableRollup,
       stoppedRollup: stopped && children.length > 0,
-      stopExplanation: stopped ? explainStop(this.#store, issue.id) : null,
-      stopCause: stopped ? this.#currentStopCause(issue.id) : null,
+      ...this.#stopFields(issue.id, stopped),
       stopHeadline: stopped && stopReason ? stopHeadline(stopReason) : null,
     };
   }
@@ -1290,10 +1288,11 @@ export class DashboardViews {
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */
-  /** The recorded cause of the item's current stop. */
-  #currentStopCause(issueId: string): StopCause | null {
+  /** The explanation and the recorded cause of the item's current stop; both null when it is not stopped. */
+  #stopFields(issueId: string, stopped: boolean): { stopExplanation: StopExplanationView | null; stopCause: StopCause | null } {
+    if (!stopped) return { stopExplanation: null, stopCause: null };
     const stopId = this.#store.currentStopId(issueId);
-    return stopId === null ? null : this.#store.stopCause(stopId);
+    return { stopExplanation: explainStop(this.#store, issueId), stopCause: stopId === null ? null : this.#store.stopCause(stopId) };
   }
 
   /** The configured name of the agent a run was started for, as the stage's actors name it. */
