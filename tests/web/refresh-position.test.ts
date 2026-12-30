@@ -2339,6 +2339,57 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("on a phone a chosen station lists every item it holds, each Needs you item as its own card, until Show all or a tab clears it", async () => {
+    const stop = (id: string, number: number, title: string): IssueCardViewModel => ({ ...issue(id, number, title), state: "blocked", blocked: true, needsAttention: true, tone: "danger", reason: "Failed", stopHeadline: "Failed" });
+    const stops = [stop("stop-1", 40, "Stop one"), stop("stop-2", 41, "Stop two")];
+    const server = startDashboard({
+      dashboard: () => ({
+        ...dashboard("station-1", [...stops, workingIssue("work-1", 42, "Worked on"), issue("wait-1", 43, "Waits")]),
+        needsYou: stops,
+        done: stage("done", "Done", [{ ...issue("done-1", 44, "Finished"), state: "done" as const }]),
+      }),
+      revision: () => "station-1",
+    });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+      await signIn(page, server.port);
+      const titles = () => page.locator(".phone-row-title:visible").allTextContents();
+      const cards = () => page.locator(".needs-you-title:visible").allTextContents();
+      // The reader needs to act, so Needs you is listed: one card for the station, its second item behind the pager.
+      await page.locator("[data-needs-you-entry]:visible").first().waitFor();
+      expect(await cards()).toEqual(["Stop one"]);
+      expect(await titles()).toEqual([]);
+
+      await page.locator('[data-phone-station="stage:reader"]').tap();
+      expect(await page.locator("[data-phone-station-title]").textContent()).toBe("Reader · 4 items");
+      expect(await cards()).toEqual(["Stop one", "Stop two"]);
+      expect(await page.locator(".needs-you-pager:visible").count()).toBe(0);
+      expect(await page.locator(".phone-group-head:visible").allTextContents()).toEqual(["Working", "Waiting"]);
+      expect(await titles()).toEqual(["Worked on", "Waits"]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+      await page.locator("[data-phone-station-clear]").tap();
+      expect(await page.locator("[data-phone-station-head]").isVisible()).toBe(false);
+      expect(await cards()).toEqual(["Stop one"]);
+      expect(await titles()).toEqual([]);
+
+      // Done lists the finished items the board has loaded.
+      await page.locator('[data-phone-station="done"]').tap();
+      expect(await cards()).toEqual([]);
+      expect(await titles()).toEqual(["Finished"]);
+
+      // A tab lists its state again, for every station.
+      await page.locator('[data-phone-station="stage:reader"]').tap();
+      await page.locator('[data-state-filter="waiting"]').tap();
+      await page.locator('[data-phone-list="waiting"]').waitFor({ state: "attached" });
+      expect(await page.locator('[data-phone-station="stage:reader"]').getAttribute("aria-pressed")).toBe("false");
+      expect(await titles()).toEqual(["before-card", "Waits", "after-card"]);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("on a phone the filters fold behind the search button, keep filtering while folded and keep the choice; a wide screen always shows them", async () => {
     let revision = "filters";
     let otherTitle = "Other";

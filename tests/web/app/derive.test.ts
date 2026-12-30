@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { blockedBy, boardFilterMatch, needsYouKind, phoneBoardState, phoneListItems, snakeRows, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { blockedBy, boardFilterMatch, needsYouKind, phoneBoardState, phoneDoneItems, phoneListItems, snakeRows, needsYouPlacement, needsYouStations, optionShortLabel, boardSelectionFromUrl, boardStateCounts, boardTrack, boardViewModel, countedOnTrack, selectionSentence, stationItems, waitReason, childrenPerStation, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, orderedFindings, plainFirstLine, returnArcs, stationTimes, stationWeights, storyFilterOf, storyRows, trackStations, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { ExplanationOption, StopExplanationView } from "../../../src/core/stop-explanation";
 import type { ItemState, WorkerLoadViewModel } from "../../../src/web/types";
@@ -725,5 +725,10 @@ describe("the phone board", () => {
     ], "https://conveyor.example.com/board?repo=repo");
     expect(phoneListItems(view, "waiting").map(({ issue, stationName }) => `${issue.number} ${stationName}`)).toEqual(["1 Backlog", "3 Implementation", "2 Review"]);
     expect(phoneListItems(view, "working").map(({ issue }) => issue.number)).toEqual([4]);
+  });
+
+  test("Done's rows are its loaded finished items that the filters leave", () => {
+    const view = { done: { issues: [item(7, { repository: "repo" }), item(8, { repository: "other" })] }, boardFilters: { repositories: ["repo"], q: "" } };
+    expect(phoneDoneItems(view).map(({ issue, stationId }) => `${issue.number} ${stationId}`)).toEqual(["7 done"]);
   });
 });

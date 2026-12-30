@@ -170,15 +170,24 @@ export function snakeRows<T extends { count: number }>(stations: readonly T[], p
   return rows;
 }
 
+/** A row of the phone's list: the item and the station it stands at. */
+export interface PhoneListItem<T = IssueCardViewModel> { issue: T; stationId: string; stationName: string }
+
 /** The phone's list: the items of one state, station by station in board order, that the filters leave. */
 export function phoneListItems<T extends TrackCard>(
   view: { backlog: readonly T[]; stages: readonly { id: string; name: string; issues: readonly T[] }[]; boardFilters?: { repositories: readonly string[]; q: string } },
   state: ItemState,
-): { issue: T; stationId: string; stationName: string }[] {
+): PhoneListItem<T>[] {
   const matches = boardFilterMatch(view.boardFilters);
   return [{ id: "backlog", name: "Backlog", issues: view.backlog }, ...view.stages].flatMap((station) => station.issues
     .filter((issue) => countedOnTrack(issue) && issue.boardState === state && matches(issue))
     .map((issue) => ({ issue, stationId: station.id, stationName: station.name })));
+}
+
+/** Done's finished items that the filters leave, as rows of the phone's list: the ones the board has loaded. */
+export function phoneDoneItems<T extends TrackCard>(view: { done: { issues: readonly T[] }; boardFilters?: { repositories: readonly string[]; q: string } }): PhoneListItem<T>[] {
+  const matches = boardFilterMatch(view.boardFilters);
+  return view.done.issues.filter(matches).map((issue) => ({ issue, stationId: "done", stationName: "Done" }));
 }
 
 /** Why a waiting item waits, in the order its chips are drawn. */

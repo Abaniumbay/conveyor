@@ -1,4 +1,4 @@
-import { blockedBy, boardTrack, phoneBoardState, phoneListItems, snakeRows, waitReason } from "./app/derive";
+import { blockedBy, boardTrack, phoneBoardState, phoneDoneItems, phoneListItems, snakeRows, waitReason, type PhoneListItem } from "./app/derive";
 import { icons, itemHref } from "./board-track";
 import type { ActiveRunViewModel, DashboardViewModel, IssueCardViewModel, ItemState } from "./types";
 
@@ -34,45 +34,50 @@ export function PhoneTrack({ model }: { model: DashboardViewModel }) {
           </ol>
         );
       })}
+      <p class="phone-station-head" data-phone-station-head hidden>
+        <strong data-phone-station-title />
+        <button type="button" class="phone-station-clear" data-phone-station-clear>Show all</button>
+      </p>
     </nav>
   );
 }
 
-const EMPTY: Record<Exclude<ItemState, "needs-you">, string> = { working: "Nothing is being worked on", blocked: "Nothing is blocked", waiting: "Nothing is waiting" };
-const LABEL: Record<Exclude<ItemState, "needs-you">, string> = { working: "Working", blocked: "Blocked", waiting: "Waiting" };
+type RowGroup = Exclude<ItemState, "needs-you"> | "done";
+const GROUPS: readonly RowGroup[] = ["working", "blocked", "waiting", "done"];
+const EMPTY: Record<RowGroup, string> = { working: "Nothing is being worked on", blocked: "Nothing is blocked", waiting: "Nothing is waiting", done: "Nothing is done yet" };
+const LABEL: Record<RowGroup, string> = { working: "Working", blocked: "Blocked", waiting: "Waiting", done: "Done" };
+const check = <svg class="chip-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" /></svg>;
 
 interface RowContext { runs: readonly ActiveRunViewModel[]; showRepository: boolean }
 
-/** What a row shows at its start and its end for its state: the agent's badge and time, the sign and "by 1080", or the wait's icon and reason. */
-function RowEnds({ issue, state, context }: { issue: IssueCardViewModel; state: Exclude<ItemState, "needs-you">; context: RowContext }) {
-  if (state === "working") {
+/** What a row shows at its start and its end: the agent's badge and time, the sign and "by 1080", the wait's icon and reason, or a check and when it finished. */
+function RowEnds({ issue, group, context }: { issue: IssueCardViewModel; group: RowGroup; context: RowContext }) {
+  if (group === "working") {
     const run = context.runs.find((candidate) => candidate.issueId === issue.id);
     return { start: <span class="work-badge" aria-hidden="true">{run?.agent ? run.agent.slice(0, 1).toUpperCase() : "⚙"}</span>, end: run && <time class="phone-row-side" dateTime={run.startedAt} data-relative-time>…</time> };
   }
-  if (state === "blocked") {
+  if (group === "blocked") {
     const by = blockedBy(issue);
     return { start: icons.blocked, end: by && <span class="phone-row-side">by {by.number}{by.more > 0 ? ` +${by.more}` : ""}</span> };
   }
+  if (group === "done") return { start: check, end: issue.stateChangedAt && <time class="phone-row-side" dateTime={issue.stateChangedAt} data-relative-time>…</time> };
   const reason = waitReason(issue);
   const start = reason.kind === "paused" || reason.kind === "repository-paused" ? icons.pause : reason.kind === "queued" ? icons.lines : icons.clock;
   return { start, end: reason.since ? <time class="phone-row-side" dateTime={reason.since} data-relative-time>…</time> : reason.text && <span class="phone-row-side">{reason.text}</span> };
 }
 
-/** Under the counts on a phone: the chosen state's items as rows that open the item, or, for Needs you, nothing, as its cards are the list. */
-export function PhoneList({ model }: { model: DashboardViewModel }) {
-  const state = phoneState(model);
-  if (state === "needs-you") return null;
-  const items = phoneListItems(model, state);
-  const context: RowContext = { runs: model.activeWork.runs, showRepository: model.repositories.length > 1 && model.boardFilters?.repositories.length !== 1 };
+/** One group of rows: a state's items, or Done's finished ones, each a link to the item. */
+function RowList({ group, items, context, hidden }: { group: RowGroup; items: readonly PhoneListItem[]; context: RowContext; hidden: boolean }) {
   return (
-    <section class="phone-list" aria-label={LABEL[state]} data-phone-list={state}>
-      {items.length === 0 ? <p class="phone-list-empty">{EMPTY[state]}</p> : (
+    <div class="phone-group" data-phone-group={group} hidden={hidden}>
+      <h3 class="phone-group-head">{LABEL[group]}</h3>
+      {items.length === 0 ? <p class="phone-list-empty">{EMPTY[group]}</p> : (
         <ol>
           {items.map(({ issue, stationId, stationName }) => {
-            const ends = RowEnds({ issue, state, context });
+            const ends = RowEnds({ issue, group, context });
             return (
               <li key={issue.id} data-phone-row-station={stationId}>
-                <a class={`phone-row phone-row--${state} repo-color-${issue.repositoryColor}`} href={itemHref(issue)} data-phone-row={issue.id}>
+                <a class={`phone-row phone-row--${group} repo-color-${issue.repositoryColor}`} href={itemHref(issue)} data-phone-row={issue.id}>
                   <span class="phone-row-icon">{ends.start}</span>
                   <span class="phone-row-text">
                     <span class="phone-row-title">{issue.title}</span>
@@ -85,6 +90,22 @@ export function PhoneList({ model }: { model: DashboardViewModel }) {
           })}
         </ol>
       )}
+    </div>
+  );
+}
+
+/**
+ * Under the counts on a phone: the chosen state's items as rows that open the item; for Needs you its cards are
+ * the list. Every state's rows and Done's are drawn, so a chosen station can show all of its items.
+ */
+export function PhoneList({ model }: { model: DashboardViewModel }) {
+  const listed = phoneState(model);
+  const context: RowContext = { runs: model.activeWork.runs, showRepository: model.repositories.length > 1 && model.boardFilters?.repositories.length !== 1 };
+  return (
+    <section class="phone-list" aria-label={listed === "needs-you" ? "Items" : LABEL[listed]} data-phone-list={listed}>
+      {GROUPS.map((group) => (
+        <RowList key={group} group={group} items={group === "done" ? phoneDoneItems(model) : phoneListItems(model, group)} context={context} hidden={group !== listed} />
+      ))}
     </section>
   );
 }

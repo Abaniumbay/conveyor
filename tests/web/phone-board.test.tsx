@@ -62,6 +62,10 @@ describe("the phone's track", () => {
     expect(html).toContain('class="snake-station snake-station--none snake-station--empty" style="grid-column:2"><button type="button" class="snake-button" data-phone-station="stage:refinement" aria-pressed="false" aria-label="Refinement, 0 items"><span class="snake-dot"></span>');
   });
 
+  test("holds the chosen station's heading with Show all, hidden until a station is chosen", () => {
+    expect(renderToString(<PhoneTrack model={view([])} />)).toContain('<p class="phone-station-head" data-phone-station-head="true" hidden><strong data-phone-station-title="true"></strong><button type="button" class="phone-station-clear" data-phone-station-clear="true">Show all</button></p>');
+  });
+
   test("the line of each row runs from its first station's centre to its last", () => {
     const html = renderToString(<PhoneTrack model={view([])} />);
     expect(html).toContain('class="snake-row" style="--from:12.5%;--to:12.5%"');
@@ -95,8 +99,18 @@ describe("the phone's list", () => {
     expect(renderToString(<PhoneList model={view([item(6)], { url: "https://conveyor.example.com/board?state=running" })} />)).toContain('<p class="phone-list-empty">Nothing is being worked on</p>');
   });
 
-  test("draws no list for Needs you, whose cards are the list", () => {
-    expect(renderToString(<PhoneList model={view([item(7, { state: "needs-intervention", needsYou: true, needsAttention: true })])} />)).toBe("");
+  test("with Needs you listed shows no rows, whose cards are the list, but draws every state's rows and Done's for a chosen station", () => {
+    const html = renderToString(<PhoneList model={view([item(7, { state: "needs-intervention", needsYou: true, needsAttention: true }), item(8), item(9, { placement: "done", column: null, stage: null })])} />);
+    expect(html).toContain('data-phone-list="needs-you"');
+    for (const group of ["working", "blocked", "waiting", "done"]) expect(html).toContain(`<div class="phone-group" data-phone-group="${group}" hidden>`);
+    expect(html).toContain('<li data-phone-row-station="stage:implementation"><a class="phone-row phone-row--waiting');
+    expect(html).toContain('<li data-phone-row-station="done"><a class="phone-row phone-row--done');
+  });
+
+  test("shows the listed state's group and keeps the others hidden", () => {
+    const html = renderToString(<PhoneList model={view([item(8)])} />);
+    expect(html).toContain('<div class="phone-group" data-phone-group="waiting"><h3 class="phone-group-head">Waiting</h3>');
+    expect(html).toContain('<div class="phone-group" data-phone-group="working" hidden>');
   });
 
   test("shows the title as text", () => {
