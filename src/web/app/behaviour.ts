@@ -1213,6 +1213,12 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
   });
 
+  // With the focus on nothing, the key goes to the body, outside the root: a focused button that became
+  // disabled while its request runs leaves it there.
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && !(event.target instanceof Node && root.contains(event.target))) escapePressed(root, event, redraw);
+  });
+
   root.addEventListener("toggle", (event) => {
     const opened = event.target;
     if (opened instanceof HTMLDetailsElement && opened.open && opened.matches(".dashboard-header details")) closeHeaderPopovers(opened);

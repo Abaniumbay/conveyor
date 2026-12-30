@@ -1015,6 +1015,24 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("Escape returns from an item page also when nothing has the focus", async () => {
+    const server = startDashboard({ dashboard: () => dashboard("revision-1", [issue("card-1", 3, "Card")]), revision: () => "revision-1" });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await signIn(page, server.port);
+      await page.locator('article.issue[data-issue-id="card-1"] .card-open').click();
+      await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
+      // A focused button that becomes disabled, such as a switch while it is saved, leaves the focus on the body.
+      await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+      expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+      await Promise.all([page.waitForURL("**/board"), page.keyboard.press("Escape")]);
+      await page.waitForFunction(() => !document.querySelector("dialog.item-page[open]"));
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("refreshes the open stage badge and keeps item details usable at phone width in both themes", async () => {
     let revision = "stage-badge-1";
     let target: IssueCardViewModel = {
