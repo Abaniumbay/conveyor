@@ -9,10 +9,11 @@ import { IndicatorChips, IndicatorDetails } from "./indicators";
 import { Team } from "./agent-pages";
 import { AgentAvatar } from "./avatar";
 import { AppHeader, HarnessUsage } from "./header";
-import type { StopExplanationView } from "../core/stop-explanation";
 import { formatDuration, reasonSummary } from "./format";
 import { CoordinatorRow, LatestLoad, Problems, WorkerLoadSections } from "./worker-load";
 import { renderSafeMarkdown } from "./markdown";
+import { StateCard } from "./state-card";
+import { LocalClock, RelativeTime } from "./times";
 import type {
   DashboardView,
   DashboardViewModel,
@@ -73,10 +74,6 @@ function stationId(value: string): string {
 
 function LocalTime({ value }: { value: string }) {
   return <time dateTime={value} data-local-time>…</time>;
-}
-
-function LocalClock({ value }: { value: string }) {
-  return <time dateTime={value} data-local-clock>…</time>;
 }
 
 function Markdown({ text }: { text: string }) {
@@ -261,12 +258,10 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
   const casesFor = (criterionId: string) => issue.testPlan?.cases.filter((testCase) => testCase.criterionId === criterionId) ?? [];
   const strayCases = issue.testPlan?.cases.filter((testCase) => !shownIds.has(testCase.criterionId)) ?? [];
   const summaryId = `${id}-summary`;
-  const stopped = Boolean(issue.blocked || issue.stopExplanation);
   const hasFields = Boolean(issue.issueType) || issue.issueFields.length > 0;
   const hasGates = Boolean(issue.manualGates && issue.manualGates.length > 0);
   // One entry per section the panel renders below, in the same order and under the same conditions.
   const jumpLinks: { name: string; label: string }[] = [
-    ...(stopped ? [{ name: "blocking-reason", label: "Blocking reason" }] : []),
     ...(facts.length > 0 ? [{ name: "item-facts", label: "Item facts" }] : []),
     ...(hasRelationships(issue) ? [{ name: "relationships", label: "Relationships" }] : []),
     ...issue.indicators.map((indicator) => ({ name: `indicator-${indicator.id}`, label: indicator.label })),
@@ -297,7 +292,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           </p>
           <h2 id={`${id}-title`}>{issue.title}</h2>
         </div>
-      </header>{live?.track}
+      </header>{live?.track}<StateCard issue={issue} id={id} canManage={canManage} />
       <nav class="details-tabs" aria-label="Issue detail sections" role="tablist">
         <button type="button" role="tab" id={`${summaryId}-tab`} aria-controls={summaryId} {...tabProps("summary")} data-detail-tab="summary">Summary</button>
         <button type="button" role="tab" id={`${conversationId}-tab`} aria-controls={conversationId} {...tabProps("conversation")} data-detail-tab="conversation">Conversation</button>
@@ -337,16 +332,10 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           <button type="submit" class="action-button action-button--secondary" data-unpromote-submit>Undo promotion</button>
           <span role="status" aria-live="polite" data-unpromote-status />
         </form>}
-        {canManage && issue.resumable && <form class="retry-form" data-resume-form data-resume-url={`/api/issues/${encodeURIComponent(issue.id)}/resume`}>
-          <button type="submit" class="action-button action-button--secondary" data-resume-submit>Resume</button>
-          <span role="status" aria-live="polite" data-resume-status />
-        </form>}
         {canManage && issue.resumableRollup && <form class="retry-form" data-resume-rollup-form data-resume-rollup-url={`/api/issues/${encodeURIComponent(issue.id)}/resume-waiting`}>
           <button type="submit" class="action-button action-button--secondary" data-resume-rollup-submit>Resume waiting for children</button>
           <span role="status" aria-live="polite" data-resume-rollup-status />
         </form>}
-        {issue.waiting && <WaitingLine issue={issue} className="waiting-detail" />}
-        {stopped && <BlockingReasonSection issue={issue} id={id} canManage={canManage} />}
         {facts.length > 0 && <ItemFactsSection facts={facts} />}
         <Relationships issue={issue} />
         <IndicatorDetails issue={issue} />
@@ -416,10 +405,6 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
       )}
     </dialog>
   );
-}
-
-function RelativeTime({ value }: { value: string }) {
-  return <time dateTime={value} data-relative-time title={value} aria-label={value} tabIndex={0}>recently</time>;
 }
 
 function WaitingLine({ issue, className }: { issue: IssueCardViewModel; className?: string }) {
@@ -522,21 +507,6 @@ function ApprovalBody({ issue, approval, canManage, csrfToken }: { issue: IssueC
         </div>
         : <span class="approval-notice">A superuser must approve this item.</span>}
     </Fragment>
-  );
-}
-
-function BlockingReasonSection({ issue, id, canManage }: { issue: IssueCardViewModel; id: string; canManage: boolean }) {
-  return (
-    <SummarySection name="blocking-reason" class="blocked-summary" title="Blocking reason" meta={blockingHeadline(issue)} open>
-      {issue.stopExplanation && <StopExplanation issue={issue} explanation={issue.stopExplanation} canManage={canManage} />}
-      {issue.reason
-        ? <Fragment>
-          {!issue.stopExplanation && <p class="blocked-summary-text">{issue.stopHeadline ?? reasonSummary(issue.reason)}</p>}
-          <button type="button" class="action-button action-button--secondary" data-full-result-open={`${id}-full-result`} aria-haspopup="dialog">View full result</button>
-        </Fragment>
-        : <p class="blocked-summary-text">Conveyor received a stopped state, but no reason was recorded. Add the concrete blocker and required action in Conversation before resuming this item.</p>}
-      {issue.stoppedRollup && <p>Children can keep running while this parent waits.</p>}
-    </SummarySection>
   );
 }
 
@@ -644,10 +614,6 @@ function TestCases({ cases }: { cases: readonly { id: string; kind: string; prov
       </li>
     ))}</ul>
   );
-}
-
-function blockingHeadline(issue: IssueCardViewModel): string {
-  return issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : "No reason recorded");
 }
 
 function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
@@ -1435,51 +1401,6 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
       </ol>}
       </div></div>
     </section>
-  );
-}
-
-const certaintyLabel = { certain: "Certain", likely: "Likely", unknown: "Not known", reported: "Account, not checked" } as const;
-
-/** What a stopped item's owner reads and can choose: the five parts, then one form per option and a box for their own words. All text is rendered as text. */
-function StopExplanation({ issue, explanation, canManage }: { issue: IssueCardViewModel; explanation: StopExplanationView; canManage: boolean }) {
-  const route = encodeURIComponent(issue.id);
-  return (
-    <div class="stop-explanation" data-stop-explanation data-stop-source={explanation.source}>
-      <dl class="stop-explanation-parts">
-        <dt>What happened</dt><dd data-stop-part="what-happened">{explanation.whatHappened}</dd>
-        <dt>Why <span class="stop-certainty">({certaintyLabel[explanation.certainty]})</span></dt><dd data-stop-part="why">{explanation.why}</dd>
-        <dt>What it holds up</dt><dd data-stop-part="holds-up">
-          {explanation.holdsUp.waiting.length > 0 && <ul>{explanation.holdsUp.waiting.map((title) => <li key={title}>{title}</li>)}</ul>}
-          <span>{explanation.holdsUp.summary}</span>
-        </dd>
-        <dt>Who has to act</dt><dd data-stop-part="who-acts">{explanation.whoActs}</dd>
-      </dl>
-      <h4>Options</h4>
-      <ol class="stop-options">
-        {explanation.options.map((option) => (
-          <li key={option.id} class={option.recommended ? "stop-option stop-option--recommended" : "stop-option"} data-stop-option={option.id}>
-            <strong>{option.label}</strong>
-            {option.recommended && <span class="stop-recommended" data-stop-recommended> Recommended: {option.recommendedReason}</span>}
-            <p>{option.action}</p>
-            <p>Cost or risk: {option.cost}</p>
-            {canManage && <form class="retry-form" data-choose-form data-choose-url={`/api/issues/${route}/choose`}>
-              <input type="hidden" name="optionId" value={option.id} />
-              <button type="submit" class="action-button action-button--secondary">{option.label}</button>
-            </form>}
-          </li>
-        ))}
-      </ol>
-      {canManage && <Fragment>
-        <label for={`${issue.id}-stop-note`}>Optional note for the agent</label>
-        <textarea id={`${issue.id}-stop-note`} name="note" rows={2} maxLength={4000} placeholder="Add a note with your choice…" />
-        <form class="retry-form" data-stop-answer-form data-stop-answer-url={`/api/issues/${route}/answer`}>
-          <label for={`${issue.id}-stop-answer`}>Or answer in your own words</label>
-          <textarea id={`${issue.id}-stop-answer`} name="text" rows={2} maxLength={4000} />
-          <button type="submit" class="action-button action-button--secondary">Send answer</button>
-        </form>
-        <span role="status" aria-live="polite" data-stop-status />
-      </Fragment>}
-    </div>
   );
 }
 

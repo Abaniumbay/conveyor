@@ -397,7 +397,10 @@ function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void
   const row = link.closest("[data-summary-links]");
   if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
   heading.focus({ preventScroll: true });
-  panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
+  // On a phone the whole item page scrolls, not the panel, and the link row sticks only once it is scrolled to the top:
+  // the second step measures the row where it stuck.
+  const scroller = getComputedStyle(panel).overflowY === "visible" ? dialog : panel;
+  for (let step = 0; step < 2; step += 1) scroller.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
 }
 
 /** The connection and server status in the header, from the live state. */
@@ -784,7 +787,8 @@ async function submitStopForm(form: HTMLFormElement, csrfToken: string): Promise
   const fields = new URLSearchParams({ csrf: csrfToken });
   if (answer) fields.set("text", text instanceof HTMLTextAreaElement ? text.value : "");
   else {
-    fields.set("optionId", form.querySelector("input[name='optionId']")?.getAttribute("value") ?? "");
+    const option = form.querySelector("input[name='optionId']:checked");
+    fields.set("optionId", option instanceof HTMLInputElement ? option.value : "");
     fields.set("note", note instanceof HTMLTextAreaElement ? note.value : "");
   }
   button.disabled = true;

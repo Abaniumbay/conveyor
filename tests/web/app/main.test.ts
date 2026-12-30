@@ -671,18 +671,71 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("AC-2.1, AC-3.1: a blocked item's Blocking reason closes on click and its heading keeps the stop headline", async () => {
-    const app = startApp({ issue: { blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings" } });
+  const option = (id: string, label: string, kind: "retry-now" | "return" | "pause", recommended: boolean) => ({
+    id, label, kind, action: `${label} does this.`, cost: `${label} costs that.`, recommended, recommendedReason: recommended ? "It is the safest." : null, delayMinutes: null, stage: null,
+  });
+  const stoppedItem = {
+    blocked: true, reason: "long raw text ".repeat(30), stopHeadline: "Review found two blocking findings", stopCause: "Return limit" as const,
+    stopExplanation: {
+      stopId: "stop-1", source: "operator" as const, whatHappened: "It was sent back three times.", why: "The plan and the criterion disagree.", certainty: "likely" as const, cause: "Return limit",
+      holdsUp: { waiting: ["Build search UI"], summary: "One item waits for it." }, whoActs: "You: pick an option.", retryAt: null,
+      options: [option("again", "Retry now", "retry-now", false), option("back", "Send back to Planning", "return", true), option("hold", "Pause", "pause", false)],
+    },
+  };
+  const stateCard = (page: Page) => page.locator("dialog[open] [data-state-card]");
+
+  test("a stopped item's card stands under the track on every tab, with its cause, the full result and what it holds up", async () => {
+    const app = startApp({ issue: stoppedItem });
     try {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await openDetails(page, app);
-      const full = page.locator("dialog[open]").getByRole("button", { name: "View full result" });
-      expect(await full.isVisible()).toBe(true);
-      await section(page, "blocking-reason").locator("summary").click();
-      expect(await isOpenNow(page, "blocking-reason")).toBe(false);
-      expect(await full.isVisible()).toBe(false);
-      expect(await section(page, "blocking-reason").locator("summary").innerText()).toContain("Review found two blocking findings");
+      expect(await stateCard(page).getAttribute("data-state-card")).toBe("stopped");
+      expect(await stateCard(page).locator("h3").innerText()).toBe("Return limit");
+      expect(await stateCard(page).locator('[data-stop-part="why"]').innerText()).toBe("The plan and the criterion disagree.");
+      await page.locator("dialog[open]").getByRole("tab", { name: "Conversation" }).click();
+      expect(await stateCard(page).isVisible()).toBe(true);
+      await stateCard(page).getByText("Holds up 1").click();
+      expect(await stateCard(page).getByText("Build search UI").isVisible()).toBe(true);
+      await stateCard(page).getByRole("button", { name: "Full result" }).click();
+      expect(await page.locator("dialog.full-result[open]").innerText()).toContain("long raw text");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("the stop card chooses the recommended option first, sends the option a person picks with their note, and takes their own words", async () => {
+    const app = startApp({ issue: stoppedItem });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      const sent: { path: string; fields: URLSearchParams }[] = [];
+      await page.route("**/api/issues/*/{choose,answer}", (route: Route) => {
+        sent.push({ path: new URL(route.request().url()).pathname, fields: new URLSearchParams(route.request().postData() ?? "") });
+        return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+      });
+      await openDetails(page, app);
+      const submit = stateCard(page).locator("[data-stop-submit]");
+      const shownDetail = stateCard(page).locator("[data-stop-option-detail]:visible");
+      expect(await stateCard(page).locator("input[name='optionId']:checked").getAttribute("value")).toBe("back");
+      expect(await submit.innerText()).toBe("Send back to Planning");
+      expect(await shownDetail.innerText()).toContain("It is the safest.");
+      await stateCard(page).locator('[data-stop-option="hold"]').click();
+      expect(await submit.innerText()).toBe("Pause");
+      expect(await shownDetail.innerText()).toBe("Pause does this. Cost: Pause costs that.");
+      await stateCard(page).getByPlaceholder("Note for the agent, optional").fill("Hold until Monday.");
+      await submit.click();
+      await stateCard(page).getByText("Done. Conveyor is carrying it out.").waitFor();
+      expect(sent.map(({ path, fields }) => [path, fields.get("optionId"), fields.get("note")])).toEqual([["/api/issues/github%3Asample%2Frepo%2320/choose", "hold", "Hold until Monday."]]);
+      await stateCard(page).getByRole("button", { name: "Answer in my own words" }).click();
+      expect(await stateCard(page).locator("[data-stop-option]").count()).toBe(0);
+      await stateCard(page).getByLabel("Your answer").fill("Split it into two items.");
+      await Promise.all([
+        page.waitForResponse((response) => response.url().endsWith("/answer")),
+        stateCard(page).getByRole("button", { name: "Send answer" }).click(),
+      ]);
+      expect(sent.at(-1)?.path.endsWith("/answer")).toBe(true);
+      expect(sent.at(-1)?.fields.get("text")).toBe("Split it into two items.");
     } finally {
       app.stop();
     }
@@ -1652,7 +1705,7 @@ describe("Summary jump links", () => {
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["src/engine"], reuse: ["a"], redLines: ["b"] } },
   });
-  const everyLabel = ["Blocking reason", "Item facts", "Relationships", "A".repeat(60), "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
+  const everyLabel = ["Item facts", "Relationships", "A".repeat(60), "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
   const row = (page: Page) => page.locator("dialog[open] [data-summary-links]");
   const link = (page: Page, label: string) => row(page).getByRole("link", { name: label, exact: true });
   const sectionOf = (page: Page, key: string) => page.locator(`dialog[open] [data-summary-section="${key}"]`);
@@ -1676,11 +1729,12 @@ describe("Summary jump links", () => {
   async function expandAll(page: Page) {
     for (const key of await page.locator("dialog[open] [data-summary-section]").evaluateAll((elements) => elements.map((element) => element.getAttribute("data-summary-section")!))) await setOpen(page, key, true);
   }
-  /** Where the section's heading sits against the link row and the visible panel. */
+  /** Where the section's heading sits against the link row and the visible panel: on a phone the whole item page scrolls, so it is the page. */
   const geometry = (page: Page, key: string) => page.evaluate((name) => {
     const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
     const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
-    const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+    const summary = document.querySelector("dialog[open] [data-detail-panel='summary']")!;
+    const panel = (getComputedStyle(summary).overflowY === "visible" ? summary.closest("dialog")! : summary).getBoundingClientRect();
     return { top: heading.top, bottom: heading.bottom, rowTop: nav.top, rowBottom: nav.bottom, panelTop: panel.top, panelBottom: panel.bottom };
   }, key);
   /** Waits until the heading has landed clear of the row and inside the panel, then checks it. */
@@ -1688,7 +1742,8 @@ describe("Summary jump links", () => {
     await page.waitForFunction((name) => {
       const heading = document.querySelector(`dialog[open] [data-summary-section="${name}"] summary`)!.getBoundingClientRect();
       const nav = document.querySelector("dialog[open] [data-summary-links]")!.getBoundingClientRect();
-      const panel = document.querySelector("dialog[open] [data-detail-panel='summary']")!.getBoundingClientRect();
+      const summary = document.querySelector("dialog[open] [data-detail-panel='summary']")!;
+      const panel = (getComputedStyle(summary).overflowY === "visible" ? summary.closest("dialog")! : summary).getBoundingClientRect();
       return heading.top >= nav.bottom - 1 && heading.bottom <= panel.bottom + 1;
     }, key);
     const g = await geometry(page, key);
@@ -1698,7 +1753,7 @@ describe("Summary jump links", () => {
   const activeSection = (page: Page) => page.evaluate(() => document.activeElement?.closest("[data-summary-section]")?.getAttribute("data-summary-section") ?? null);
   /** Scrolls the panel to its start (opening a section scrolls its heading into view) and checks the section starts below the visible part. */
   const belowTheFold = async (page: Page, key: string) => {
-    await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; });
+    await panelOf(page).evaluate((panel) => { panel.scrollTop = 0; panel.closest("dialog")!.scrollTop = 0; });
     const g = await geometry(page, key);
     expect(g.top).toBeGreaterThan(g.panelBottom);
   };

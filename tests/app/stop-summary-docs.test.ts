@@ -16,13 +16,13 @@ describe("stop-explanation instructions and documentation", () => {
     const spec = await readFile("SPEC.md", "utf8");
     expect(spec).toContain("**Stop-explanation run.**");
     expect(spec).toContain("**Choosing an option.**");
-    expect(spec).toContain("View full result");
+    expect(spec).toContain("**Full result**");
     expect(spec).toContain("fallback");
     const docs = await readFile("docs/operator-mcp.md", "utf8");
     expect(docs).toContain("## Stop explanation");
     expect(docs).toContain("### Choosing an option");
     const dashboard = await readFile("docs/dashboard.md", "utf8");
-    for (const needle of ["View full result", "explanation", "fallback"]) expect(dashboard).toContain(needle);
+    for (const needle of ["**Full result**", "explanation", "fallback"]) expect(dashboard).toContain(needle);
     expect(`${spec}${docs}${dashboard}`).toContain("Operator");
   });
 });

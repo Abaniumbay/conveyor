@@ -24,7 +24,11 @@ function headingOf(html: string, key: string): string {
   const section = sectionOf(html, key);
   return section.slice(section.indexOf("<summary"), section.indexOf("</summary>")).replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim();
 }
-const blockedBoxOf = (html: string) => sectionOf(html, "blocking-reason");
+/** The item page's state card, from its opening tag to its end; empty when the page has none. */
+const stateCardOf = (html: string) => {
+  const start = html.indexOf('<section class="state-card');
+  return start < 0 ? "" : html.slice(start, html.indexOf("</section>", start));
+};
 const isOpen = (html: string, key: string) => / open(?=[ =]|$)/.test(sectionOf(html, key).split(">")[0] ?? "");
 
 const parent: IssueCardViewModel = {
@@ -873,29 +877,28 @@ describe("renderDashboard", () => {
   });
 
   const FULL_REASON = "The same required CI failure repeated. Another automatic retry will not fix it.\n\nFirst failure: https://example.com/pull/1 at abc1234.\n\n(fail) dashboard live refresh position > keeps Recent usable";
-  const blockedBox = (html: string) => sectionOf(html, "blocking-reason");
   const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
 
-  test("with an explanation the Blocking reason box shows the sentence and the options, and View full result stays", () => {
+  test("with an explanation the state card shows the sentence and the options, and Full result stays", () => {
     const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: explanation("CI failed twice; fix the flaky refresh test."), stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
-    const box = blockedBox(html);
+    const box = stateCardOf(html);
     expect(box).toContain("CI failed twice; fix the flaky refresh test.");
     expect(box).toContain("Run it again");
     expect(box).toContain("Nothing finished is at risk.");
-    expect(box).toContain("View full result");
+    expect(box).toContain(">Full result<");
     expect(box).not.toContain("The same required CI failure");
     expect(box).not.toContain("First failure");
     expect(box).not.toContain("keeps Recent usable");
     expect(box).not.toContain("<dialog");
   });
 
-  test("without an explanation the box shows the headline, and View full result opens the full reason outside the box", () => {
+  test("without an explanation the state card shows the headline, and Full result opens the full reason outside the card", () => {
     const headline = "The same required CI failure repeated. Another automatic retry will not fix it.";
     const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: null, stopHeadline: headline };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
-    const box = blockedBox(html);
-    expect(box).toContain(`<p class="blocked-summary-text">${headline}</p>`);
+    const box = stateCardOf(html);
+    expect(box).toContain(`<p>${headline}</p>`);
     expect(box).not.toContain("First failure");
     expect(box).toContain("data-full-result-open=");
     const dialog = html.slice(html.indexOf('<dialog class="full-result"'));
@@ -1101,6 +1104,7 @@ describe("renderDashboard", () => {
       state: "paused",
       stage: null,
       labels: [],
+      paused: true,
       resumable: true,
     };
     const superuserHtml = renderDashboard({
@@ -1814,14 +1818,14 @@ describe("renderDashboard", () => {
     expect(html).toContain("Keyboard usable");
     expect(html).toContain("Running verification");
     expect(html).toContain("Waiting for checks");
-    expect(html).toMatch(/data-summary-section="blocking-reason"[\s\S]*<p class="blocked-summary-text">Waiting for checks<\/p>/);
+    expect(stateCardOf(html)).toContain("<p>Waiting for checks</p>");
   });
 
   test("styles the board columns and shows what needs the person", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
     expect(html).toContain('border-left:16px solid var(--repo-color,var(--line))');
-    expect(html).toContain('.blocked-summary{margin:.75rem 0 0;');
+    expect(html).toContain(".state-card--stopped{border-color:var(--you);background:var(--you);color:var(--on-you)}");
     expect(html).toContain('color:var(--stop)');
     expect(html).toContain("Label problems");
     expect(html).toContain('Needs you <span data-needs-you-count="true">(2)</span>');
@@ -1944,7 +1948,7 @@ describe("renderDashboard", () => {
     });
 
     expect(html).toContain(`class="issue-status-context" title="${reason}"`);
-    expect(blockedBoxOf(html)).toContain(`<div class="summary-body"><p class="blocked-summary-text">${reason}</p>`);
+    expect(stateCardOf(html)).toContain(`<p>${reason}</p>`);
     expect(html).toContain(".stage{width:min(20rem,86vw);min-width:min(20rem,86vw);max-width:min(20rem,86vw);flex:0 0 min(20rem,86vw)}");
     expect(html).toContain(".issue-status-context{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
   });
@@ -2631,12 +2635,12 @@ describe("Summary sections", () => {
   const ruleCases = [{ id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "p" }, { id: "T2", criterionId: "AC-2", kind: "behaviour", proves: "p" }];
   const rolled = (extra: Partial<IssueCardViewModel> = {}) => quiet({ children: [{ id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false }], ...extra });
 
-  test("AC-3.2: without a headline the Blocking reason heading carries the short reason", () => {
-    expect(headingOf(renderIssueDetails({ ...parent, stopExplanation: null, reason: "Waiting for checks" }), "blocking-reason")).toContain("Waiting for checks");
+  test("AC-3.2: without a headline the state card's heading carries the short reason", () => {
+    expect(stateCardOf(renderIssueDetails({ ...parent, stopExplanation: null, reason: "Waiting for checks" }))).toMatch(/<h3[^>]*>Waiting for checks<\/h3>/);
   });
 
-  test("AC-3.1 render: the Blocking reason heading carries the stop headline", () => {
-    expect(headingOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }), "blocking-reason")).toContain("Review found two blocking findings");
+  test("AC-3.1 render: the state card's heading carries the stop headline", () => {
+    expect(stateCardOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }))).toMatch(/<h3[^>]*>Review found two blocking findings<\/h3>/);
   });
 
   test("AC-4.2: Manual gate approvals counts zero waiting approvals", () => {
@@ -2703,14 +2707,10 @@ describe("Summary sections", () => {
     expect(headingOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })), "item-facts")).toMatch(/Current step.*Usage.*Duration/);
   });
 
-  test("AC-15: Blocking reason starts open when blocked or explained, and is absent otherwise", () => {
-    expect(isOpen(renderIssueDetails({ ...parent, blocked: true, reason: "Waiting for checks" }), "blocking-reason")).toBe(true);
-    const explained = renderIssueDetails({ ...parent, blocked: false, reason: null, stopExplanation: explanation("Fix it.") });
-    expect(sectionOf(explained, "blocking-reason")).not.toBe("");
-    expect(isOpen(explained, "blocking-reason")).toBe(true);
-    const none = renderIssueDetails(quiet());
-    expect(none).not.toContain('data-summary-section="blocking-reason"');
-    expect(none).not.toContain("Blocking reason");
+  test("AC-15: the stop card shows when blocked or explained, and is absent otherwise", () => {
+    expect(stateCardOf(renderIssueDetails({ ...parent, blocked: true, reason: "Waiting for checks" }))).toContain('data-state-card="stopped"');
+    expect(stateCardOf(renderIssueDetails({ ...parent, blocked: false, reason: null, stopExplanation: explanation("Fix it.") }))).toContain('data-state-card="stopped"');
+    expect(renderIssueDetails(quiet())).not.toContain('data-state-card="stopped"');
   });
 
   test("AC-16 and AC-17: Manual gate approvals starts open only with a waiting approval", () => {
@@ -2819,7 +2819,7 @@ describe("jump links in the item panel's Summary", () => {
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },
   });
-  const allLabels = ["Blocking reason", "Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
+  const allLabels = ["Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
 
   test("AC-1.1: one labelled row opens the Summary panel, before the status line", () => {
     const html = renderIssueDetails(everything);
@@ -2839,7 +2839,7 @@ describe("jump links in the item panel's Summary", () => {
     expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
     // Each link resolves to the section it is named for: its target key and its heading are both written out here.
     const expected: Record<string, string> = {
-      "blocking-reason": "Blocking reason", "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
+      "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
       todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
     };
     const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href, anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length)), label: anchor.label }));

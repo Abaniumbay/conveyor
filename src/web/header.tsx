@@ -7,10 +7,10 @@ import type { ComponentChildren } from "preact";
 
 import type { DashboardView, DashboardViewModel } from "./types";
 
-type IconName = "line" | "history" | "reports" | "operator" | "setup" | "moon" | "sun" | "diamond";
+export type IconName = "line" | "history" | "reports" | "operator" | "setup" | "moon" | "sun" | "diamond" | "retry-now" | "retry-later" | "return" | "pause";
 
 /** Line icons drawn in the text colour; the word beside each one names it. */
-function Icon({ name, class: className }: { name: IconName; class?: string }) {
+export function Icon({ name, class: className }: { name: IconName; class?: string }) {
   const paths: Record<IconName, ComponentChildren> = {
     line: <><path d="M3 12h18" /><circle cx="12" cy="12" r="3" fill="currentColor" /></>,
     history: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
@@ -20,6 +20,10 @@ function Icon({ name, class: className }: { name: IconName; class?: string }) {
     moon: <><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z" /></>,
     sun: <><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4" /></>,
     diamond: <><path d="M12 3.5 20.5 12 12 20.5 3.5 12z" fill="currentColor" stroke="none" /></>,
+    "retry-now": <><path d="M19 12a7 7 0 1 1-2.05-4.95" /><path d="M19.5 4v4.5H15" /></>,
+    "retry-later": <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
+    return: <><path d="M19 12H5.5M11 6l-6 6 6 6" /></>,
+    pause: <><path d="M9 5.5v13M15 5.5v13" /></>,
   };
   return <svg class={className ? `icon ${className}` : "icon"} viewBox="0 0 24 24" aria-hidden="true" focusable="false">{paths[name]}</svg>;
 }

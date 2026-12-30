@@ -1264,17 +1264,15 @@ describe("dashboard live refresh position", () => {
       browser = await chromium.launch({ headless: true });
       const page = await browser.newPage({ viewport: { width: 1000, height: 800 } });
       await openTarget(page, server.port);
-      expect(await openNow(page, "blocking-reason")).toBe(true);
       expect(await openNow(page, "item-facts")).toBe(true);
-      await sectionIn(page, "blocking-reason").locator(":scope > summary").click();
       await sectionIn(page, "item-facts").locator(":scope > summary").click();
 
       revision = "r2";
       currentDashboard = dashboard(revision, [base("Step two", "Second reason")]);
       await page.waitForFunction(() => document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] .summary-meta')?.textContent?.includes("Current step") && document.querySelector('dialog.issue-details[open] [data-summary-section="item-facts"] dd')?.textContent === "Step two");
-      expect(await openNow(page, "blocking-reason")).toBe(false);
       expect(await openNow(page, "item-facts")).toBe(false);
-      expect(await page.locator("dialog.issue-details[open]").getByRole("button", { name: "View full result" }).isVisible()).toBe(false);
+      // The stop card has nothing to collapse: it follows the patch.
+      expect(await page.locator("dialog.issue-details[open] [data-state-card] h3").innerText()).toBe("Second reason");
     } finally {
       server.stop(true);
     }
@@ -2347,7 +2345,7 @@ describe("dashboard stop summary and full result", () => {
   });
   const withNeedsYou = (item: IssueCardViewModel) => ({ ...dashboard("stop-summary", [item]), needsYou: [item] });
 
-  test("View full result opens a separate view with the full reason, and closing it leaves the box unchanged", async () => {
+  test("Full result opens a separate view with the full reason, and closing it leaves the state card unchanged", async () => {
     const item = stopped("CI failed; fix the check.");
     const server = startDashboard({ dashboard: () => withNeedsYou(item), revision: () => "stop-summary" });
     try {
@@ -2356,16 +2354,16 @@ describe("dashboard stop summary and full result", () => {
       await signIn(page, server.port);
       await page.locator('article.issue[data-issue-id="stopped"] .card-open').click();
       await page.waitForURL("**/issues/sample/30");
-      const box = page.locator(".blocked-summary");
+      const box = page.locator("dialog.issue-details[open] [data-state-card]");
       await box.waitFor();
       const before = await box.innerText();
       expect(before).toContain("CI failed; fix the check.");
       expect(before).not.toContain("First failure");
 
-      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
+      await box.getByRole("button", { name: "Full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
-      expect(await full.evaluate((element) => element.closest(".blocked-summary") === null)).toBe(true);
+      expect(await full.evaluate((element) => element.closest("[data-state-card]") === null)).toBe(true);
       expect(await full.locator(".full-result-text").textContent()).toBe(FULL);
       expect(await box.innerText()).toBe(before);
 
@@ -2391,11 +2389,11 @@ describe("dashboard stop summary and full result", () => {
       expect(await fits()).toBe(true);
       expect(await page.locator("[data-needs-you]").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
       await page.locator('article.issue[data-issue-id="stopped"] .card-open').click();
-      const box = page.locator(".blocked-summary");
+      const box = page.locator("dialog.issue-details[open] [data-state-card]");
       await box.waitFor();
       expect(await fits()).toBe(true);
       expect(await box.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      await page.getByRole("tabpanel", { name: "Summary" }).getByRole("button", { name: "View full result" }).click();
+      await box.getByRole("button", { name: "Full result" }).click();
       const full = page.locator("dialog.full-result[open]");
       await full.waitFor();
       expect(await full.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
@@ -2405,11 +2403,11 @@ describe("dashboard stop summary and full result", () => {
     }
   }
 
-  test("the box and the Needs you list cause no horizontal scrolling at 360 px in the light theme", async () => {
+  test("the state card and the Needs you list cause no horizontal scrolling at 360 px in the light theme", async () => {
     await expectNoSidewaysScroll("light");
   }, 30_000);
 
-  test("the box and the Needs you list cause no horizontal scrolling at 360 px in the dark theme", async () => {
+  test("the state card and the Needs you list cause no horizontal scrolling at 360 px in the dark theme", async () => {
     await expectNoSidewaysScroll("dark");
   }, 30_000);
 });
