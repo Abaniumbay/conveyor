@@ -77,7 +77,7 @@ function withTrack(track: { stages: DashboardViewModel["repositories"][number]["
   return track ? { ...model, repositories: model.repositories.map((repository) => ({ ...repository, stages: track.stages })) } : model;
 }
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean; track?: { stages: DashboardViewModel["repositories"][number]["stages"]; transitions: IssueJourneyTransitionViewModel[] } } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; questions?: DashboardViewModel["questions"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean; track?: { stages: DashboardViewModel["repositories"][number]["stages"]; transitions: IssueJourneyTransitionViewModel[] } } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
@@ -93,7 +93,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     leases: state.workerJobRuns ? 1 : 0,
     jobs: state.workerJobRuns ? [{ id: "job-1", repository: "sample", issueNumber: 20, stageId: "verify", stepId: "check", since: "2026-10-20T12:00:00Z" }] : [],
   }] });
-  const feed = new DashboardFeed({ build: () => normalizeDashboard(withTrack(options.track, options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) })), settleMs: 5, maxWaitMs: 20 });
+  const feed = new DashboardFeed({ build: () => normalizeDashboard(withTrack(options.track, { ...(options.runs ? { ...board(state.title, state.issue), activeWork: { runnerCount: options.runs.length, runnerCapacity: 4, runs: options.runs } } : { ...board(state.title, state.issue), ...(options.workers ? workers() : {}) }), ...(options.questions ? { questions: options.questions } : {}) })), settleMs: 5, maxWaitMs: 20 });
   const auth = createWebAuth({
     passwordHash: role === "superuser" ? passwordHash : undefined,
     sessionSecret: "session-secret-that-is-at-least-thirty-two-bytes",
@@ -366,6 +366,37 @@ describe("dashboard application", () => {
       expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Moves");
     } finally {
       app.stop();
+    }
+  }, 30_000);
+
+  test("the item page's state card shows the agent's open question from the live model, and the run of a working item", async () => {
+    const question = { id: "q-7", issueId: "github:sample/repo#20", repository: "sample", repositoryColor: 1, issueNumber: 20, issueTitle: "Before", prompt: "Which layout should the page use?", reason: "The issue names two.", options: [{ id: "compact", label: "Compact" }], allowFreeText: false, answerError: null };
+    const asked = startApp({ questions: [question], issue: { blocked: true, state: "needs-input" } });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await signIn(page, asked.url);
+      await page.goto(`${asked.url}/issues/sample/20`);
+      const card = page.locator("dialog[open] [data-state-card]");
+      await card.waitFor();
+      expect(await card.getAttribute("data-state-card")).toBe("question");
+      expect(await card.locator("h3").innerText()).toBe("Which layout should the page use?");
+      expect(await card.locator("form[data-answer-form]").getAttribute("action")).toBe("/questions/q-7/answer");
+    } finally {
+      asked.stop();
+    }
+    const working = startApp({ runs: [{ id: "run-9", issueId: "github:sample/repo#20", repository: "sample", repositoryColor: 1, issueNumber: 20, issueTitle: "Before", stageId: "implementation", kind: "agent", startedAt: "2026-10-20T12:00:00Z", agent: "Kaveh", machine: "worker-2" }], issue: { working: true, activity: "Writing the parser" } });
+    try {
+      const page = await browser!.newPage();
+      await signIn(page, working.url);
+      await page.goto(`${working.url}/issues/sample/20`);
+      const card = page.locator("dialog[open] [data-state-card='working']");
+      await card.waitFor();
+      expect(await card.locator(".state-card-run").innerText()).toContain("Kaveh");
+      expect(await card.locator(".state-card-run").innerText()).toContain("on worker-2");
+      expect(await card.locator("h3").innerText()).toBe("Writing the parser");
+    } finally {
+      working.stop();
     }
   }, 30_000);
 
