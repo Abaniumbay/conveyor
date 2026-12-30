@@ -7,8 +7,8 @@ import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, t
 import { olderDoneSchema, type DashboardItem } from "../model";
 import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
 import { afterRender, bindBoardBehaviour, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
-import { boardSelectionFromUrl, boardViewModel, itemState, itemTabOf, runningWorkerJobs, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
-import { ActivityPanel, ConversationPanel, ItemTrack, JourneyPanel } from "./details";
+import { boardSelectionFromUrl, boardViewModel, itemState, itemTabOf, runningWorkerJobs, storyFilterOf, trackStations, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
+import { ItemTabsLive, ItemTrack } from "./details";
 import { LiveStore } from "./store";
 
 const root = document.getElementById("app");
@@ -26,10 +26,22 @@ const store = new LiveStore({
 function liveDetails(issue: IssueCardViewModel): LiveDetails {
   const item = store.state?.model.items[issue.id];
   return {
-    tab: view.tab,
-    conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} />,
-    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
-    activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} />,
+    tabs: (id) => (
+      <ItemTabsLive
+        key={issue.id}
+        id={id}
+        issueId={issue.id}
+        tab={view.tab}
+        filter={view.storyFilter}
+        revisions={{
+          conversation: item?.conversation ?? null,
+          journey: [issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []],
+          activity: [issue.activity, issue.working, issue.stateChangedAt],
+        }}
+        csrfToken={store.state?.csrfToken ?? ""}
+        canReclassify={store.state?.account.role === "superuser"}
+      />
+    ),
     track: itemTrack(issue, item),
   };
 }
@@ -293,6 +305,7 @@ function ensureDone(): void {
 window.addEventListener("conveyor:view-data-stale", () => { viewData.stale = true; });
 // An item address can name the tab to open (`/issues/<repository>/<n>/journey`).
 view.tab = itemTabOf(location.pathname);
+view.storyFilter = storyFilterOf(location.pathname);
 store.subscribe(schedule);
 window.addEventListener("conveyor:done-limit", ensureDone);
 window.addEventListener("popstate", schedule);

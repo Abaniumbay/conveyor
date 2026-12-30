@@ -634,6 +634,12 @@ async function stabilize(page: Page): Promise<void> {
   await page.evaluate(() => window.scrollTo(0, 0));
 }
 
+/** The /journey address opens the Story on its moves; each move's reason is inside its row. */
+async function expectMoveReason(page: Page, reason: string): Promise<void> {
+  await page.locator("[data-story-row='move'] summary", { hasText: "Moved on" }).first().click();
+  await expectText(page, reason);
+}
+
 async function expectText(page: Page, text: string): Promise<void> {
   const candidates = page.getByText(text, { exact: false });
   let element: Locator | null = null;
@@ -1216,7 +1222,7 @@ async function main(): Promise<void> {
     await page.goto(`${baseUrl}/issues/demo/1/journey`, {
       waitUntil: "networkidle",
     });
-    await expectText(page, "The plan was approved for implementation.");
+    await expectMoveReason(page, "The plan was approved for implementation.");
     await page.goto(`${baseUrl}/issues/demo/1/logs`, {
       waitUntil: "networkidle",
     });

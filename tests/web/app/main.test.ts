@@ -223,6 +223,12 @@ async function openSystem(page: Page) {
   await page.locator(".setup-system-panel").waitFor();
 }
 
+/** Opens the item's Findings tab, as a reader does from the item page. */
+async function openFindings(page: Page, url: string) {
+  await page.goto(`${url}/issues/sample/20`);
+  await page.locator("dialog[open] [data-detail-tab='findings']").click();
+}
+
 async function signIn(page: Page, url: string) {
   const returnTo = encodeURIComponent("/");
   await page.goto(`${url}/login?returnTo=${returnTo}`);
@@ -322,6 +328,42 @@ describe("dashboard application", () => {
       await page.locator(".app-nav-link", { hasText: "History" }).click();
       await page.waitForURL((url) => url.pathname === "/recent");
       await page.waitForFunction(() => document.querySelector("dialog[open]") === null && !document.documentElement.hasAttribute("data-item-open"), undefined, { timeout: 3000 });
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("the Story lists messages and moves newest first, opens only the newest message, and its filters separate them", async () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 9, 20, 10, minute)).toISOString();
+    const move = (id: string, fromStage: string | null, toStage: string, minute: number, kind = "advance") =>
+      ({ id, fromStage, toStage, kind, status: "completed", resultStatus: null, reason: kind === "correction" ? "Two blocking findings" : null, requiredFixes: kind === "correction" ? ["Fix the reruns"] : [], actor: "Conveyor", createdAt: at(minute), completedAt: at(minute) });
+    const message = (id: number, minute: number, text: string) => ({ id, stageId: "implementation", actorType: "agent", actorId: "omid", actorName: "Omid", actorTitle: "Developer", message: text, createdAt: at(minute) });
+    const app = startApp({
+      conversation: { issueId: "github:sample/repo#20", messages: [message(1, 5, "## Plan\nFirst message"), message(2, 30, "**Second** message\nwith more")] },
+      track: {
+        stages: [{ id: "implementation", name: "Implementation", count: 1 }, { id: "review", name: "Review", count: 0 }],
+        transitions: [move("t1", null, "implementation", 0, "onboarded"), move("t2", "implementation", "review", 20), move("t3", "review", "implementation", 25, "correction")],
+      },
+    });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, app.url);
+      await page.goto(`${app.url}/issues/sample/20`);
+      const rows = page.locator("dialog[open] [data-story-list] > [data-story-row]");
+      await rows.nth(4).waitFor();
+      expect(await rows.locator("summary .story-line").allTextContents()).toEqual(["Second message", "Sent back: Review to Implementation", "Moved on: Implementation to Review", "Plan", "Entered Implementation"]);
+      expect(await rows.locator("details").evaluateAll((elements) => elements.map((element) => (element as HTMLDetailsElement).open))).toEqual([true, false, false, false, false]);
+      expect(await rows.nth(0).locator(".markdown strong").textContent()).toBe("Second");
+      expect(await page.locator("dialog[open] [data-detail-tab='story'] [data-tab-count]").textContent()).toBe(" 5");
+      await rows.nth(1).locator("summary").click();
+      expect(await rows.nth(1).innerText()).toContain("Two blocking findings");
+      expect(await rows.nth(1).innerText()).toContain("Fix the reruns");
+      await page.locator("dialog[open] [data-story-filter='messages']").click();
+      expect(await rows.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-story-row")))).toEqual(["message", "message"]);
+      await page.locator("dialog[open] [data-story-filter='moves']").click();
+      expect(await rows.evaluateAll((elements) => elements.map((element) => element.getAttribute("data-story-row")))).toEqual(["move", "move", "move"]);
+      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Moves");
     } finally {
       app.stop();
     }
@@ -692,7 +734,7 @@ describe("dashboard application", () => {
       expect(await stateCard(page).getAttribute("data-state-card")).toBe("stopped");
       expect(await stateCard(page).locator("h3").innerText()).toBe("Return limit");
       expect(await stateCard(page).locator('[data-stop-part="why"]').innerText()).toBe("The plan and the criterion disagree.");
-      await page.locator("dialog[open]").getByRole("tab", { name: "Conversation" }).click();
+      await page.locator("dialog[open] [data-detail-tab='findings']").click();
       expect(await stateCard(page).isVisible()).toBe(true);
       await stateCard(page).getByText("Holds up 1").click();
       expect(await stateCard(page).getByText("Build search UI").isVisible()).toBe(true);
@@ -912,7 +954,14 @@ describe("dashboard application", () => {
       await page.goto(`${app.url}/issues/sample/20/journey`);
 
       await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").textContent()).toBe("Journey");
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("story");
+      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Moves");
+      await page.goto(`${app.url}/issues/sample/20/conversation`);
+      await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
+      expect(await page.locator("dialog[open] [data-story-filter][aria-pressed='true']").textContent()).toBe("Messages");
+      await page.goto(`${app.url}/issues/sample/20/logs`);
+      await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("activity");
     } finally {
       app.stop();
     }
@@ -925,10 +974,11 @@ describe("dashboard application", () => {
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
 
-      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await openFindings(page, app.url);
 
       const finding = page.locator("dialog[open] [data-finding-id='finding-1']");
       await finding.waitFor();
+      await finding.locator("summary").click();
       expect(await finding.locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
       // The Journey does not list steps on workers, even when the server still sends them: Activity does.
       expect(await page.locator("dialog[open] [data-worker-jobs]").count()).toBe(0);
@@ -1081,9 +1131,13 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
       await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await openFindings(page, app.url);
       const row = (id: string) => page.locator(`dialog[open] [data-finding-id='${id}']`);
       await row("finding-1").waitFor();
+      // Open findings come first, by priority; P1 is filled while open; the tab counts them all.
+      expect(await page.locator("dialog[open] [data-finding-id]").evaluateAll((rows) => rows.map((element) => element.getAttribute("data-finding-id")))).toEqual(["finding-open", "finding-1", "finding-advisory", "finding-resolved", "finding-dismissed", "finding-withdrawn"]);
+      expect(await row("finding-open").locator(".finding-priority--urgent").count()).toBe(1);
+      expect(await page.locator("dialog[open] [data-detail-tab='findings'] [data-tab-count]").textContent()).toBe(" 6");
       expect(await row("finding-1").locator("[data-finding-priority]").textContent()).toBe("P2");
       expect(await row("finding-1").locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
       expect(await row("finding-advisory").locator("[data-finding-priority]").textContent()).toBe("P3");
@@ -1103,9 +1157,10 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await openFindings(page, app.url);
       const open = page.locator("dialog[open] [data-finding-id='finding-open']");
       await open.waitFor();
+      await open.locator("summary").click();
       expect(await open.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(1);
       for (const state of ["resolved", "dismissed", "withdrawn"]) {
         expect(await page.locator(`dialog[open] [data-finding-id='finding-${state}'] [data-finding-dismiss]`).count()).toBe(0);
@@ -1142,7 +1197,7 @@ describe("dashboard application", () => {
       browser = await chromium.launch();
       const page = await browser.newPage();
       await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
+      await openFindings(page, app.url);
       await page.locator("dialog[open] [data-finding-id='finding-open']").waitFor();
       expect(await page.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
       expect(await page.locator("[data-finding-dismiss]").count()).toBe(0);
@@ -1254,8 +1309,10 @@ describe("dashboard application", () => {
         page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.dismiss(); });
         await signIn(page, app.url);
         await page.locator(".issue-title", { hasText: "Before" }).click();
-        await page.locator("dialog[open] [data-detail-tab='conversation']").click();
-        const entry = page.locator("dialog[open] .conversation-message", { hasText: "quality failed" }).locator(".markdown");
+        await page.locator("dialog[open] [data-detail-tab='story']").click();
+        const row = page.locator("dialog[open] [data-story-row='message']", { hasText: "quality failed" }).first();
+        if (!(await row.locator("details").evaluate((element) => (element as HTMLDetailsElement).open))) await row.locator("summary").click();
+        const entry = row.locator(".conversation-message .markdown");
         await entry.waitFor();
         const text = (await entry.textContent()) ?? "";
         for (const literal of [title, summary, "<b>bold</b>"]) expect(text).toContain(literal);
@@ -1277,7 +1334,7 @@ describe("dashboard application", () => {
       const page = await browser.newPage();
       await signIn(page, app.url);
       await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open] [data-detail-tab='conversation']").click();
+      await page.locator("dialog[open] [data-detail-tab='story']").click();
 
       await page.locator("dialog[open] textarea[name='message']").fill("Use the existing helper.");
       const [response] = await Promise.all([
@@ -1288,6 +1345,26 @@ describe("dashboard application", () => {
       expect(response.status()).toBe(201);
       expect(new URLSearchParams(response.request().postData() ?? "").get("message")).toBe("Use the existing helper.");
       expect(await page.locator("dialog[open] textarea[name='message']").inputValue()).toBe("");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a message that could not be sent stays in the box with the reason under it", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await signIn(page, app.url);
+      await page.route("**/api/issues/*/conversation", (route: Route) => route.request().method() === "POST"
+        ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "The service is restarting." }) })
+        : route.fallback());
+      await page.locator(".issue-title", { hasText: "Before" }).click();
+      const field = page.locator("dialog[open] textarea[name='message']");
+      await field.fill("Use the existing helper.");
+      await page.locator("dialog[open] .conversation-compose button[type='submit']").click();
+      await page.locator("dialog[open] [data-conversation-status]", { hasText: "The service is restarting." }).waitFor();
+      expect(await field.inputValue()).toBe("Use the existing helper.");
     } finally {
       app.stop();
     }
@@ -1730,9 +1807,9 @@ describe("the item page's facts column", () => {
       browser = await chromium.launch();
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
       await open(page, app);
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Conversation");
-      for (const tab of ["Conversation", "Journey", "Technical logs"]) {
-        await page.locator("dialog[open] [role='tab']", { hasText: tab }).click();
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("story");
+      for (const tab of ["story", "findings", "activity"]) {
+        await page.locator(`dialog[open] [data-detail-tab='${tab}']`).click();
         const boxes = await page.evaluate(() => {
           const tabs = document.querySelector("dialog[open] .item-tabs")!.getBoundingClientRect();
           const facts = document.querySelector("dialog[open] [data-item-facts]")!.getBoundingClientRect();
@@ -1795,7 +1872,7 @@ describe("the item page's facts column", () => {
       const page = await browser.newPage({ viewport: { width: 1280, height: 720 } });
       await open(page, app);
       await flag(page);
-      await page.locator("dialog[open] [role='tab']", { hasText: "Journey" }).click();
+      await page.locator("dialog[open] [data-detail-tab='findings']").click();
       expect(await titles(page)).toEqual(["Criteria", "Todos", "Details"]);
       // The reader closes the default-open row and opens a default-closed one, through the controls.
       await setOpen(page, "acceptance-criteria", false);
@@ -1812,7 +1889,7 @@ describe("the item page's facts column", () => {
       await page.waitForFunction(() => document.querySelector('dialog[open] [data-summary-section="constraints"]') === null);
       expect(await titles(page)).toEqual(["Criteria", "Todos", "Details"]);
       expect(await flagKept(page)).toBe(true);
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").innerText()).toBe("Journey");
+      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").getAttribute("data-detail-tab")).toBe("findings");
       expect(await isOpenNow(page, "acceptance-criteria")).toBe(false);
       expect(await isOpenNow(page, "todos")).toBe(true);
       expect(await isOpenNow(page, "details")).toBe(false);
