@@ -22,7 +22,6 @@ export const LISTEN_EVENTS = [
   "com.github.pull_request.review.submitted.v1",
   "com.github.pull_request.state.changed.v1",
   "com.github.pull_request.head.changed.v1",
-  "com.github.pull_request.merge_conflict.changed.v1",
   "com.github.pull_request.check_suite.status.changed.v1",
 ] as const;
 
@@ -86,6 +85,8 @@ export class GitHubEventListener implements WaitEventListener {
   readonly #deps: GitHubEventListenerDependencies;
   readonly #backoff: ListenerBackoff;
   readonly #listening = new Map<string, Listening>();
+  /** The types still subscribed to; a refusal naming types removes them for every repository of this listener. */
+  #events: string[] = [...LISTEN_EVENTS];
   #started = false;
   #closed = false;
 
@@ -148,6 +149,8 @@ export class GitHubEventListener implements WaitEventListener {
   #start(key: string, address: string): void {
     const listening: Listening = { address, child: null, startedAt: Date.now(), failures: 0, timer: null };
     this.#listening.set(key, listening);
+    // Every type was refused: nothing to listen for, the waits keep polling.
+    if (this.#events.length === 0) return;
     this.#spawn(key, listening);
   }
 
@@ -156,7 +159,7 @@ export class GitHubEventListener implements WaitEventListener {
     let child: ReturnType<typeof Bun.spawn>;
     try {
       child = Bun.spawn(
-        [this.#deps.command ?? "gh", "event", "listen", "--follow", "--resource", `https://github.com/${listening.address}`, "--event", LISTEN_EVENTS.join(",")],
+        [this.#deps.command ?? "gh", "event", "listen", "--follow", "--resource", `https://github.com/${listening.address}`, "--event", this.#events.join(",")],
         { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: { ...process.env, GH_PROMPT_DISABLED: "1" } },
       );
     } catch (error) {
@@ -229,6 +232,17 @@ export class GitHubEventListener implements WaitEventListener {
 
   /** One warning per failure; the waits keep polling and the listener starts again after a backoff. */
   #failed(key: string, listening: Listening, exitCode: number | null, cause: string): void {
+    // Another repository's refusal already took the last type: its one warning was logged, nothing is left to restart.
+    if (this.#events.length === 0) return;
+    const dropped = this.#dropRefused(cause);
+    if (dropped.length > 0) {
+      if (this.#events.length === 0) log.warn("gh event listen refused every event type; no event type is left, waits keep polling", { repository: key, exitCode, dropped });
+      else {
+        log.warn("gh event listen refused event types; subscribing without them", { repository: key, exitCode, dropped });
+        this.#spawn(key, listening);
+      }
+      return;
+    }
     log.warn("gh event listen stopped; waits keep polling", { repository: key, exitCode, cause });
     if (Date.now() - listening.startedAt >= this.#backoff.stableMs) listening.failures = 0;
     const delay = Math.min(this.#backoff.capMs, this.#backoff.baseMs * 2 ** listening.failures);
@@ -247,5 +261,15 @@ export class GitHubEventListener implements WaitEventListener {
       }
       this.#spawn(key, listening);
     }, delay);
+  }
+
+  /** Removes the subscribed types a refusal (`Unsupported event types: A, B (url)`) names; returns the ones removed. */
+  #dropRefused(cause: string): string[] {
+    const match = /Unsupported event types:\s*([^\n(]*)/.exec(cause);
+    if (!match) return [];
+    const named = (match[1] ?? "").split(",").map((type) => type.trim());
+    const dropped = this.#events.filter((type) => named.includes(type));
+    this.#events = this.#events.filter((type) => !dropped.includes(type));
+    return dropped;
   }
 }
