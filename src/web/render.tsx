@@ -220,6 +220,8 @@ export interface LiveDetails {
   conversation: ComponentChildren;
   journey: ComponentChildren;
   activity: ComponentChildren;
+  /** The item's own track, drawn under its header. */
+  track?: ComponentChildren;
 }
 
 /** The application provides each open item's tabs; without it (a test rendering a page) they are empty and Summary is shown. */
@@ -295,7 +297,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
           </p>
           <h2 id={`${id}-title`}>{issue.title}</h2>
         </div>
-      </header>
+      </header>{live?.track}
       <nav class="details-tabs" aria-label="Issue detail sections" role="tablist">
         <button type="button" role="tab" id={`${summaryId}-tab`} aria-controls={summaryId} {...tabProps("summary")} data-detail-tab="summary">Summary</button>
         <button type="button" role="tab" id={`${conversationId}-tab`} aria-controls={conversationId} {...tabProps("conversation")} data-detail-tab="conversation">Conversation</button>

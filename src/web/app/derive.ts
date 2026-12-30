@@ -81,6 +81,30 @@ export function returnArcs(transitions: readonly Transition[]): { from: string; 
   return [...arcs.values()];
 }
 
+/** A station of an item's own track: Backlog, each stage of its pipeline, then Done. */
+export interface TrackStation {
+  kind: "backlog" | "stage" | "done";
+  /** The stage's id for a stage; null for Backlog and Done. */
+  stageId: string | null;
+  name: string;
+  status: "passed" | "current" | "ahead";
+}
+
+/** The stations of the item's pipeline, marked passed, current or ahead by where the item is placed. */
+export function trackStations(item: Pick<DashboardItem, "placement" | "column">, stages: readonly { id: string; name: string }[]): TrackStation[] {
+  const stations: Omit<TrackStation, "status">[] = [
+    { kind: "backlog", stageId: null, name: "Backlog" },
+    ...stages.map((stage) => ({ kind: "stage" as const, stageId: stage.id, name: stage.name })),
+    { kind: "done", stageId: null, name: "Done" },
+  ];
+  const current = stations.findIndex((station) =>
+    item.placement === "stage" ? station.kind === "stage" && station.stageId === item.column : station.kind === item.placement);
+  return stations.map((station, index) => ({
+    ...station,
+    status: current < 0 || index > current ? "ahead" : index === current ? "current" : "passed",
+  }));
+}
+
 /** What the address bar selects. */
 export interface BoardSelection {
   view: AppView;

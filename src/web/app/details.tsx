@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
 import type { FindingViewModel, IssueActivityViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
-import { formatDateTime } from "./format";
+import { returnArcs, stationTimes, type ItemState, type TrackStation } from "./derive";
+import { formatDateTime, formatElapsed } from "./format";
 
 type Load<T> = { status: "idle" | "loading" | "ready" | "failed"; data: T | null };
 
@@ -344,4 +345,64 @@ export function ActivityPanel({ issueId, active, revision }: { issueId: string; 
       {nextBefore && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={older.state === "loading"} onClick={() => void loadOlder()}>{older.state === "failed" ? "Retry loading older runs" : "Load older runs"}</button></div>}
     </div>
   </>;
+}
+
+const ARC_BASE = 46;
+
+/** One return drawn as up to three nested arcs from the stage that sent the item back to the stage it went to. */
+function ReturnArc({ from, to, count }: { from: number; to: number; count: number }) {
+  const [left, right] = from < to ? [from, to] : [to, from];
+  const x = (index: number) => index * 100 + 50;
+  return (
+    <g>
+      {Array.from({ length: Math.min(count, 3) }, (_, round) => {
+        const top = ARC_BASE - 18 - round * 8;
+        return <path d={`M ${x(left)} ${ARC_BASE} C ${x(left)} ${top}, ${x(right)} ${top}, ${x(right)} ${ARC_BASE}`} vector-effect="non-scaling-stroke" />;
+      })}
+    </g>
+  );
+}
+
+/**
+ * The item's own track: its stations with the time it spent at each, and the returns between them, from its Journey.
+ * `tone` colours the station it is at.
+ */
+export function ItemTrack({ issueId, stations, tone, revision }: { issueId: string; stations: readonly TrackStation[]; tone: ItemState; revision: unknown }) {
+  const { data } = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, true, revision);
+  const times = stationTimes(data?.transitions ?? [], Date.now());
+  const index = (stageId: string) => stations.findIndex((station) => station.kind === "stage" && station.stageId === stageId);
+  const arcs = returnArcs(data?.transitions ?? [])
+    .map((arc) => ({ ...arc, fromIndex: index(arc.from), toIndex: index(arc.to) }))
+    .filter((arc) => arc.fromIndex >= 0 && arc.toIndex >= 0);
+  const name = (stageId: string) => stations.find((station) => station.stageId === stageId)?.name ?? stageId;
+  const centre = (position: number) => `${((position + 0.5) / stations.length) * 100}%`;
+  return (
+    <section class={`item-track item-track--${tone}`} aria-label="Stages" data-item-track style={`--stations:${stations.length}`}>
+      {arcs.length > 0 ? (
+        <div class="item-track-returns">
+          <svg viewBox={`0 0 ${stations.length * 100} ${ARC_BASE}`} preserveAspectRatio="none" aria-hidden="true" focusable="false">
+            {arcs.map((arc) => <ReturnArc from={arc.fromIndex} to={arc.toIndex} count={arc.count} />)}
+          </svg>
+          {arcs.map((arc) => (
+            <span class="item-track-return" style={`left:${centre((arc.fromIndex + arc.toIndex) / 2)}`} data-item-return={`${arc.from}:${arc.to}`}>
+              {arc.count}×<span class="sr-only"> sent back from {name(arc.from)} to {name(arc.to)}</span>
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <ol>
+        {stations.map((station) => {
+          const spent = station.stageId === null ? undefined : times.get(station.stageId);
+          return (
+            <li class={`item-station item-station--${station.status}`} aria-current={station.status === "current" ? "step" : undefined} data-item-station={station.stageId ?? station.kind}>
+              <span class="item-station-dot" aria-hidden="true" />
+              {spent === undefined ? null : <strong class="item-station-time">{formatElapsed(spent / 1000)}</strong>}
+              <span class="item-station-name">{station.name}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p class="item-track-here" aria-hidden="true">{stations.find((station) => station.status === "current")?.name ?? ""}</p>
+    </section>
+  );
 }
