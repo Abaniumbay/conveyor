@@ -1480,6 +1480,9 @@ describe("dashboard application", () => {
       await signIn(page, app.url);
       await page.locator('[data-station="stage:implementation"] .track-station-button').click();
       await page.waitForFunction(() => document.querySelector("#stage-info-stage-implementation")?.hasAttribute("open"));
+      // The items by state line up with the panel's other sections.
+      const lefts = await page.locator("#stage-info-stage-implementation").evaluate((dialog) => [".stage-dialog-count", ".station-group h3"].map((selector) => dialog.querySelector(selector)!.getBoundingClientRect().left));
+      expect(lefts[1]).toBe(lefts[0]!);
 
       app.rename("After");
 

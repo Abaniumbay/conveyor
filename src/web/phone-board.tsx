@@ -10,6 +10,13 @@ export function phoneState(model: Pick<DashboardViewModel, "boardStates" | "boar
 /** A column's centre as a share of the row, in percent. */
 const centre = (column: number) => (column - 1) * 25 + 12.5;
 
+/** Moving dashes lead into a station while a run works there: its incoming half and the station before it in the row's outgoing half. */
+function belts(stations: readonly { station: { working: number } }[], place: number): string {
+  const into = place > 0 && stations[place]!.station.working > 0 ? " snake-station--belt-in" : "";
+  const onward = (stations[place + 1]?.station.working ?? 0) > 0 ? " snake-station--belt-out" : "";
+  return into + onward;
+}
+
 /**
  * The phone's track: rows of four stations that turn back at each end. A station with items is a circle with its
  * count inside; choosing a station limits the list under the counts to it, and choosing it again clears that.
@@ -21,9 +28,9 @@ export function PhoneTrack({ model }: { model: DashboardViewModel }) {
         const columns = row.stations.map((entry) => entry.column);
         const style = `--from:${centre(Math.min(...columns))}%;--to:${100 - centre(Math.max(...columns))}%`;
         return (
-          <ol class={`snake-row${row.tall ? " snake-row--tall" : ""}`} style={style} key={index}>
-            {row.stations.map(({ station, column }) => (
-              <li class={`snake-station snake-station--${station.fill}${station.count > 0 ? "" : " snake-station--empty"}${station.kind === "done" ? " snake-station--done" : ""}`} style={`grid-column:${column}`} key={station.id}>
+          <ol class={`snake-row${row.tall ? " snake-row--tall" : ""}${index % 2 === 1 ? " snake-row--back" : ""}`} style={style} key={index}>
+            {row.stations.map(({ station, column }, place) => (
+              <li class={`snake-station snake-station--${station.fill}${station.count > 0 ? "" : " snake-station--empty"}${station.kind === "done" ? " snake-station--done" : ""}${belts(row.stations, place)}`} style={`grid-column:${column}`} key={station.id}>
                 <button type="button" class="snake-button" data-phone-station={station.id} aria-pressed="false" aria-label={`${station.name}, ${station.count} ${station.count === 1 ? "item" : "items"}`}>
                   <span class="snake-dot">{station.count > 0 && station.count}</span>
                   <span class="snake-name">{station.name}</span>

@@ -204,6 +204,8 @@ body.tracing .board .parent-chip:not([data-trace-role]){opacity:.25}
 .selection-close{display:grid;width:2.75rem;height:2.75rem;place-items:center;border:0;border-radius:50%;background:none;color:var(--steel);font-size:1.4rem;cursor:pointer}
 .selection-close:focus-visible{outline:2px solid var(--work)}
 @media(max-width:760px){.selection-bar{flex-wrap:wrap}.selection-actions{width:100%;justify-content:flex-end}}
+.stage-dialog .station-group{margin:0 1rem}
+.stage-dialog .station-group:last-of-type{margin-bottom:1rem}
 .station-group h3{margin:.8rem 0 .3rem;font-size:var(--text-sm)}.station-group h3>span{color:var(--steel);font-weight:500}
 .station-panel-list{display:grid;gap:.1rem;margin:.4rem 0 0;padding:0;list-style:none}
 .station-panel-list>li{display:flex;align-items:center;gap:.4rem;min-width:0}
@@ -215,6 +217,13 @@ body.tracing .board .parent-chip:not([data-trace-role]){opacity:.25}
 .backlog-row--dragging{opacity:.5}.backlog-row--saving{opacity:.7}
 .backlog-error{color:var(--stop)}
 .stage-dialog .load-more{display:flex;align-items:center;gap:.6rem;margin-top:.6rem;color:var(--steel);font-size:var(--text-sm)}
+@keyframes needs-you-breathe{50%{box-shadow:0 0 0 7px color-mix(in srgb,var(--you) 32%,transparent)}}
+.phone-track,.board>.track{position:relative}
+.track-traveller{position:absolute;top:0;left:0;z-index:2;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;background:var(--work);box-shadow:0 0 0 3px var(--panel);pointer-events:none}
+.snake-station--belt-in::before,.snake-station--belt-out::after{content:"";position:absolute;top:15px;z-index:-1;height:10px;background:linear-gradient(90deg,var(--belt) 0 9px,transparent 9px) 0 50%/15px 4px repeat-x,var(--track)}
+.snake-station--belt-in::before,.snake-row--back .snake-station--belt-out::after{left:0;right:50%}
+.snake-station--belt-out::after,.snake-row--back .snake-station--belt-in::before{left:50%;right:0}
+@media(prefers-reduced-motion:no-preference){.snake-station--belt-in::before,.snake-station--belt-out::after{animation:track-belt .9s linear infinite}.snake-row--back .snake-station--belt-in::before,.snake-row--back .snake-station--belt-out::after{animation-direction:reverse}.track-station--needs-you .track-dot,.snake-station--needs-you .snake-dot{animation:needs-you-breathe 2.4s ease-in-out infinite}}
 @keyframes track-belt{to{background-position:15px 50%,0 0}}
 @media(prefers-reduced-motion:no-preference){.track-rail--belt-in::before,.track-rail--belt-out::after{animation:track-belt .9s linear infinite}}
 @media(max-width:760px){.board-bar{gap:.4rem;margin:.5rem 0}
