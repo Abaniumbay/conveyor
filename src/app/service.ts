@@ -444,8 +444,7 @@ export class ConveyorService {
     });
     this.#setUpStopChoices(config, store);
     this.#steering = new Steering({
-      clock: implementations.clock ?? systemClock,
-      config,
+      config, clock: implementations.clock ?? systemClock,
       store,
       source: itemSource,
       harnesses: this.#harnesses,
