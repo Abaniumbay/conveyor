@@ -1,7 +1,7 @@
 // Builds the board's view model from the live model, in the browser.
 
 import type { DashboardItem, DashboardModel } from "../model";
-import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
+import type { DashboardAccountViewModel, DashboardViewModel, GraphViewModel, IssueCardViewModel, QuestionViewModel, RecentActivityViewModel, StageColumnViewModel, SystemStatusViewModel } from "../types";
 
 const WORKER_PATH = /^\/workers\/([a-z0-9-]{1,63})$/;
 
@@ -16,6 +16,25 @@ export const VIEW_DATA: Partial<Record<AppView, string>> = {
 
 /** What a view loaded for itself, merged into the view model. */
 export type ViewData = Partial<Pick<DashboardViewModel, "team" | "report" | "steering" | "accounts" | "notifications" | "build" | "workerPage">>;
+
+/** The four states the board and the item page draw an unfinished item in. */
+export type ItemState = "needs-you" | "working" | "blocked" | "waiting";
+
+/**
+ * An unfinished item's state, by the first rule that matches: it needs the owner (or has an open question),
+ * it is worked on, it is paused, it waits for another item, or it waits for anything else. A stopped item
+ * needs the owner; Blocked means only that a dependency is not satisfied, never the card's `blocked` flag.
+ */
+export function itemState(
+  item: Pick<DashboardItem, "id" | "needsYou" | "working" | "paused" | "repositoryPaused" | "dependencies">,
+  questions: Iterable<Pick<QuestionViewModel, "issueId">>,
+): ItemState {
+  if (item.needsYou || [...questions].some((question) => question.issueId === item.id)) return "needs-you";
+  if (item.working) return "working";
+  if (item.paused || item.repositoryPaused) return "waiting";
+  if (item.dependencies.some((dependency) => !dependency.satisfied)) return "blocked";
+  return "waiting";
+}
 
 /** What the address bar selects. */
 export interface BoardSelection {

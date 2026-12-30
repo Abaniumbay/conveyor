@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemState, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -302,4 +302,44 @@ test("a worker's problems reach the board view and are gone when the worker has 
   const withWorkers = (...workers: (typeof worker & { problems?: (typeof problem)[] })[]) => { const base = model([item(1)]); base.system = { ...base.system, workers }; return boardViewModel({ model: base, account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/")) }); };
   expect(withWorkers({ ...worker, problems: [problem] }).workers![0]!.problems).toEqual([problem]);
   expect(withWorkers({ ...worker, problems: [] }).workers![0]!.problems).toEqual([]);
+});
+
+describe("the state of an unfinished item", () => {
+  const open = { id: "github:owner/other#1", repository: "other", number: 1, title: "Prerequisite", url: null, satisfied: false };
+  const question = (issueId: string) => ({ issueId });
+
+  test("an item that needs its owner is Needs you", () => {
+    expect(itemState(item(1, { needsYou: true }), [])).toBe("needs-you");
+  });
+
+  test("an item with an open question is Needs you", () => {
+    expect(itemState(item(2), [question(item(2).id)])).toBe("needs-you");
+    expect(itemState(item(2), [question(item(3).id)])).toBe("waiting");
+  });
+
+  test("an item that is stopped and also has an open dependency is Needs you", () => {
+    expect(itemState(item(4, { needsYou: true, blocked: true, dependencies: [open] }), [])).toBe("needs-you");
+  });
+
+  test("an item that is worked on is Working, even with an open dependency", () => {
+    expect(itemState(item(5, { working: true, dependencies: [open] }), [])).toBe("working");
+  });
+
+  test("a paused item, or one in a paused repository, is Waiting, even with an open dependency", () => {
+    expect(itemState(item(6, { paused: true, dependencies: [open] }), [])).toBe("waiting");
+    expect(itemState(item(7, { repositoryPaused: true, dependencies: [open] }), [])).toBe("waiting");
+  });
+
+  test("an item with an open dependency that is not stopped, worked on or paused is Blocked", () => {
+    expect(itemState(item(8, { dependencies: [{ ...open, satisfied: true }, open] }), [])).toBe("blocked");
+  });
+
+  test("the card's stopped flag alone does not make an item Blocked", () => {
+    expect(itemState(item(9, { blocked: true }), [])).toBe("waiting");
+  });
+
+  test("a queued item and a backlog item are Waiting", () => {
+    expect(itemState(item(10, { placement: "stage", column: "review" }), [])).toBe("waiting");
+    expect(itemState(item(11, { dependencies: [{ ...open, satisfied: true }] }), [])).toBe("waiting");
+  });
 });
