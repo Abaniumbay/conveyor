@@ -268,6 +268,40 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("shows the item as a page under a usable header, with the board behind it inert, and Back returns to the board", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      await signIn(page, app.url);
+
+      await page.locator(".issue-title", { hasText: "Before" }).click();
+      const itemPage = page.locator("dialog.item-page[open]");
+      await itemPage.locator(".details-header h2", { hasText: "Before" }).waitFor();
+      // The page starts below the header and fills the width; nothing behind it takes a click.
+      const header = await page.locator(".dashboard-sticky").boundingBox();
+      const box = await itemPage.boundingBox();
+      expect(Math.round(box?.y ?? 0)).toBe(Math.round((header?.y ?? 0) + (header?.height ?? 0)));
+      expect(Math.round(box?.width ?? 0)).toBe(1280);
+      expect(await page.evaluate(() => document.querySelector("dialog.item-page")?.matches(":modal"))).toBe(false);
+      expect(await page.locator("main.dashboard > [inert]").count()).toBeGreaterThan(0);
+
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.waitForURL((url) => url.pathname === "/");
+      expect(await page.locator("dialog[open]").count()).toBe(0);
+      await page.waitForFunction(() => document.querySelector("main.dashboard > [inert]") === null, undefined, { timeout: 3000 });
+
+      // The header stays in reach while an item is open: its navigation leaves the item for another view.
+      await page.locator(".issue-title", { hasText: "Before" }).click();
+      await itemPage.waitFor();
+      await page.locator(".app-nav-link", { hasText: "History" }).click();
+      await page.waitForURL((url) => url.pathname === "/recent");
+      await page.waitForFunction(() => document.querySelector("dialog[open]") === null && !document.documentElement.hasAttribute("data-item-open"), undefined, { timeout: 3000 });
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
   const criterionRow = (id: string, text: string, extra: Partial<IssueCardViewModel["acceptanceCriteria"][number]> = {}) => ({ id, text, approved: false, manual: false, baseSatisfiedReason: null, tests: [], ...extra });
   async function openDetails(page: Page, app: { url: string }) {
     await signIn(page, app.url);

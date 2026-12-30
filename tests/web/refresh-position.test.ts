@@ -961,6 +961,33 @@ describe("dashboard live refresh position", () => {
     }
   }, 30_000);
 
+  test("returns from an item page to the same place on the board", async () => {
+    const revision = "revision-1";
+    const items = Array.from({ length: 24 }, (_, index) => issue(`item-${index}`, 100 + index, `Item ${index}`));
+    const server = startDashboard({ dashboard: () => dashboard(revision, items), revision: () => revision });
+    try {
+      browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      await signIn(page, server.port);
+      const card = page.locator('article.issue[data-issue-id="item-18"] .card-open');
+      await card.scrollIntoViewIfNeeded();
+      const before = await page.evaluate(() => window.scrollY);
+      expect(before).toBeGreaterThan(0);
+
+      await card.click();
+      await page.waitForURL("**/issues/sample/118");
+      await page.waitForFunction(() => document.querySelector("dialog.item-page[open]"));
+      await page.getByRole("button", { name: "Back", exact: true }).click();
+      await page.waitForURL("**/board");
+      await page.waitForFunction(() => !document.documentElement.hasAttribute("data-item-open"));
+
+      expect(await page.evaluate(() => window.scrollY)).toBe(before);
+      expect(await card.evaluate((element) => document.activeElement === element)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  }, 30_000);
+
   test("refreshes the open stage badge and keeps item details usable at phone width in both themes", async () => {
     let revision = "stage-badge-1";
     let target: IssueCardViewModel = {
@@ -1509,7 +1536,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 1 of 5 active board items");
       await page.locator('article.issue[data-issue-id="alpha-card"] .card-open').click();
       expect(new URL(page.url()).search).toBe("?q=%23245");
-      await page.getByRole("button", { name: "Close" }).click();
+      await page.getByRole("button", { name: "Back", exact: true }).click();
       await page.locator('[data-filter-clear]').click();
       await page.waitForFunction(() => location.search === "");
       expect(await page.locator('[data-filter-search]').inputValue()).toBe("");

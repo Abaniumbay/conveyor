@@ -302,7 +302,7 @@ test("keeps dialog, line, row-fold, and theme controls out of action-button vari
     stages: [{ ...dashboard.stages[0]!, issues: [family, familyPart] }, dashboard.stages[1]!],
   });
 
-  expect(html).toContain('<button class="dialog-close" aria-label="Close issue details">×</button>');
+  expect(html).toContain('<button type="button" class="item-back" data-item-back="true" aria-label="Back">');
   expect(html).toContain('<button type="button" class="line-toggle" data-line-toggle="true"');
   expect(html).toContain('<button type="button" class="row-fold" data-row-fold="family-family" aria-controls="family-family-cells" aria-expanded="true" aria-label="Fold the #172 family" data-fold-label="the #172 family">');
   expect(html).toContain('<button type="button" data-theme-choice="system" aria-pressed="true">System</button>');
@@ -1856,7 +1856,7 @@ describe("renderDashboard", () => {
     expect(html).not.toContain(">Details</button>");
     expect(html).not.toContain("details-button");
     expect(html).toContain("<dialog");
-    expect(html).toContain('class="issue-details issue-inspector"');
+    expect(html).toContain('class="issue-details item-page"');
     expect(html).not.toContain("indicator-blocked");
     expect(html).not.toContain('class="labels"');
     expect(html).toContain("@media(prefers-reduced-motion:no-preference)");
@@ -1880,10 +1880,11 @@ describe("renderDashboard", () => {
     expect(parentCard).not.toContain("Required foundation");
     expect(html).toContain(".agent-panel{min-height:calc(100vh - 12rem);display:flex");
     expect(html).toContain("grid-template-columns:minmax(0,1fr) auto");
-    expect(html).toContain("width:min(560px,100vw);max-width:none;height:100dvh");
+    // The item is a page under the header, not a side panel over the board.
+    expect(html).toContain(".issue-details.item-page{position:fixed;top:var(--dashboard-sticky-height);right:0;bottom:0;left:0");
     expect(html).toContain(".conversation-compose{display:grid;flex:0 0 auto");
     expect(html).toContain(".line ol{position:relative;display:grid}");
-    expect(html).toContain(".issue-details.issue-inspector{width:100vw;height:100dvh");
+    expect(html).toContain(".issue-details.item-page{bottom:calc(72px + env(safe-area-inset-bottom))");
     for (const token of ["--concrete:#F1F4FB", "--panel:#FFFFFF", "--ink:#121A3A", "--steel:#525C7D", "--line:#CBD3E8", "--track:#121A3A", "--belt:#9DB0FF", "--work:#2746EA", "--on-work:#FFFFFF", "--you:#FF9430", "--on-you:#121A3A", "--you-button-text:#FFFFFF", "--block:#B3123B"]) expect(html).toContain(token);
     for (const token of ["--concrete:#0C1122", "--panel:#171F3A", "--ink:#EEF1FF", "--steel:#9DA8CC", "--line:#2B365C", "--track:#41507F", "--belt:#C6D1FF", "--work:#7F98FF", "--on-work:#0A1130", "--you:#FF9D42", "--block:#FF86A0"]) expect(html).toContain(token);
     // The names the other views use follow the new tokens.
@@ -2120,7 +2121,7 @@ describe("renderDashboard", () => {
     const html = renderDashboard(dashboard);
 
     expect(html).toContain('data-dialog-open="issue-parent-41"');
-    expect(html).not.toContain('class="issue-details issue-inspector"');
+    expect(html).not.toContain('class="issue-details item-page"');
   });
 
   test("names each view in the document title and offers a skip link past the shared header", () => {
