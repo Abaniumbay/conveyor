@@ -268,8 +268,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
     ...(hasRelationships(issue) ? [{ name: "relationships", label: "Relationships" }] : []),
     ...issue.indicators.map((indicator) => ({ name: `indicator-${indicator.id}`, label: indicator.label })),
     ...(hasGates ? [{ name: "manual-gates", label: "Manual gate approvals" }] : []),
-    ...(issue.todos ? [{ name: "todos", label: "Todos" }] : []),
-    ...(issue.notes && issue.notes.length > 0 ? [{ name: "notes", label: "Notes" }] : []),
+    ...(issue.todos ? [{ name: "todos", label: "Todos" }] : []), ...notesNav(issue),
     ...(rollup ? [] : [{ name: "acceptance-criteria", label: "Acceptance criteria" }]),
     ...(constraintCount > 0 ? [{ name: "constraints", label: "Constraints" }] : []),
     ...(strayCases.length > 0 ? [{ name: "test-plan", label: "Test plan" }] : []),
@@ -351,8 +350,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false }: { iss
         <Relationships issue={issue} />
         <IndicatorDetails issue={issue} />
         {hasGates && issue.manualGates && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
-        <TodoChecklist issue={issue} />
-        <NotesSection issue={issue} />
+        <TodoChecklist issue={issue} /><NotesSection issue={issue} />
         {!rollup && <CriteriaSection issue={issue} casesFor={casesFor} approvedCriteria={approvedCriteria} />}
         {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
         {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
@@ -685,6 +683,10 @@ function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
 }
 
 const NOTE_KIND_LABELS = { decision: "Decision", "dead-end": "Dead end", "watch-out": "Watch out" } as const;
+
+function notesNav(issue: IssueCardViewModel): { name: string; label: string }[] {
+  return issue.notes && issue.notes.length > 0 ? [{ name: "notes", label: "Notes" }] : [];
+}
 
 /** The notes agents left on the item: claims for later runs, shown as plain text. */
 function NotesSection({ issue }: { issue: IssueCardViewModel }) {
