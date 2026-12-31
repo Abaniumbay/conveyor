@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../core/paths";
@@ -339,9 +339,24 @@ function resolveCommand(command: string, env: Record<string, string>): string | 
   return executable && existsSync(executable) ? executable : undefined;
 }
 
+/** The most of a file read to find its `#!` line; the kernel itself takes 256 bytes of one. */
+const SHEBANG_BYTES = 4096;
+
+/** The first line of a file. An agent's program can be a binary of hundreds of megabytes: only its start is read. */
+function firstLine(file: string): string {
+  const descriptor = openSync(file, "r");
+  try {
+    const start = Buffer.alloc(SHEBANG_BYTES);
+    const length = readSync(descriptor, start, 0, SHEBANG_BYTES, 0);
+    return start.toString("utf8", 0, length).split("\n", 1)[0] ?? "";
+  } finally {
+    closeSync(descriptor);
+  }
+}
+
 function scriptInterpreter(executable: string, env: Record<string, string>): string | undefined {
   try {
-    const line = readFileSync(executable, "utf8").split("\n", 1)[0] ?? "";
+    const line = firstLine(executable);
     const words = line.startsWith("#!") ? line.slice(2).trim().split(/\s+/) : [];
     const command = path.basename(words[0] ?? "") === "env" ? words[1] : words[0];
     return command ? resolveCommand(command, env) : undefined;

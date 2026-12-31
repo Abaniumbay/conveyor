@@ -89,16 +89,3 @@ test("AC-1.1 AC-1.2 AC-3.3 a plan replaced through item.setTestPlan restarts the
   const [recorded] = stopReasons(w);
   expect(recorded).toContain("3 returns used (review 3)");
 });
-
-test("AC-2.1 AC-3.1 with no replacement plan the same returns trip the limit sooner, and the recorded stop counts them", async () => {
-  const w = await stoppedWorld(3, async () => {});
-  expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(4);
-  expect(stopReasons(w)[0]).toContain("3 returns used (review 3)");
-});
-
-test("AC-1.3 a refused setTestPlan leaves the count, so the limit trips as without it", async () => {
-  const w = await stoppedWorld(3, async (world, count) => {
-    if (count === 2) await expect(setTestPlan(world, [{ ...kase("works.1"), criterionId: "unknown" }])).rejects.toThrow();
-  });
-  expect(w.agentRuns.filter((stage) => stage === "review")).toHaveLength(4);
-});

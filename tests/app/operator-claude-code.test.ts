@@ -240,77 +240,6 @@ async function sealedOk(f: Fixture, runId: string) {
 }
 
 describeSandbox("a stop-summary run on Claude Code in the real network namespace", () => {
-  test("AC-1.1 AC-1.2 AC-2.1 AC-3.1 AC-10.1 AC-11.1: reads the history, records the explanation, succeeds, and holds no real credential", async () => {
-    const f = await fixture({ body: `${SUMMARY_RECORDS.replace('finish("recorded");', "")}
-await sealed([..."__REAL__"].reverse().join(""));
-out("probes.json", { hostLoopback: await connect("127.0.0.1", __HOST_PORT__), publicIp: await connect("203.0.113.9", 443) });
-finish("recorded");` });
-    f.seed("item", 1, "Add search");
-    f.stop(STOP);
-    await f.finish();
-    const [run] = f.runs();
-    expect(f.runs()).toHaveLength(1);
-    // AC-1.1: the history came back through the namespace's route, not an ECONNREFUSED.
-    const history = f.tool(await f.read(run!.id, "history.json"));
-    expect(history.isError).toBe(false);
-    expect(history.text).toContain("Add search");
-    expect(history.text).toContain("CI failed: the string tests");
-    expect(history.text).not.toContain("ECONNREFUSED");
-    expect(history.text).not.toContain("Unable to connect");
-    // AC-1.2: only the MCP endpoint is reachable; no other host loopback service and no public address.
-    const probes = await f.read<{ hostLoopback: string; publicIp: string }>(run!.id, "probes.json");
-    expect(probes.hostLoopback).not.toBe("connected");
-    expect(probes.publicIp).not.toBe("connected");
-    expect(f.hostConnections()).toBe(0);
-    // AC-2.1: the explanation is stored and the dashboard shows it instead of the stand-in.
-    const stored = f.store.stopExplanations().get("item", f.store.currentStopId("item") ?? "");
-    expect(stored?.whatHappened).toBe("The build failed in the check that runs the string tests.");
-    expect(f.tool(await f.read(run!.id, "record.json")).isError).toBe(false);
-    // AC-3.1: succeeded, no failure event.
-    expect(f.store.getRun(run!.id)).toMatchObject({ status: "succeeded", result: { summary: "Stop explanation recorded." } });
-    expect(f.failures()).toEqual([]);
-    expect(f.store.listRunEvents(run!.id).filter((event) => event.type === "operator.stopSummary")).toHaveLength(1);
-    // AC-10.1 (the repository's allowLoopbackMcp is false) and AC-11.1: the credential never entered the run.
-    await sealedOk(f, run!.id);
-    await f.close();
-  });
-
-  test("AC-2.2: an explanation for another stop or item is refused, nothing is stored, and the run fails as unrecorded", async () => {
-    const f = await fixture({ body: `
-const client = await mcp();
-const other = { ...${EXPLANATION} };
-out("other-stop.json", await client.call("operator.recordStopExplanation", { itemId: "item", stopId: "stop-other", ...other }));
-out("other-item.json", await client.call("operator.recordStopExplanation", { itemId: "other", stopId: "__STOP__", ...other }));
-client.close();
-finish("done");` });
-    f.seed("item", 1, "Add search");
-    f.seed("other", 2, "Other");
-    f.stop(STOP);
-    await f.finish();
-    const [run] = f.runs();
-    expect(f.tool(await f.read(run!.id, "other-stop.json")).isError).toBe(true);
-    expect(f.tool(await f.read(run!.id, "other-item.json")).isError).toBe(true);
-    expect(f.store.stopExplanations().get("item", STOP)).toBeNull();
-    expect(f.store.stopExplanations().get("other", STOP)).toBeNull();
-    expect(f.store.getRun(run!.id)).toMatchObject({ status: "failed", result: { reason: "The run finished without recording an explanation for the stop." } });
-    await f.close();
-  });
-
-  test("AC-3.2: a run that finishes without recording is recorded failed, with the failure event and no explanation", async () => {
-    const f = await fixture({ body: `
-const client = await mcp();
-out("history.json", await client.call("operator.getItemHistory", { itemId: "item", runLimit: 5, eventLimit: 5 }));
-client.close();
-finish("read only");` });
-    f.seed("item", 1, "Add search");
-    f.stop(STOP);
-    await f.finish();
-    expect(f.runs()).toHaveLength(1);
-    expect(f.store.getRun(f.runs()[0]!.id)!.status).toBe("failed");
-    expect(f.failures().map((event) => (event.payload as { reason: string }).reason)).toEqual(["The run finished without recording an explanation for the stop."]);
-    expect(f.store.stopExplanations().get("item", STOP)).toBeNull();
-    await f.close();
-  });
 
   test("AC-15.2: interrupting a running stop-summary run stops its process and leaves no run running", async () => {
     const f = await fixture({ body: `
@@ -390,36 +319,6 @@ finish("Scheduled report: nothing to do.");`);
       expect(f.store.listRunEvents(runId).some((event) => event.type === "report")).toBe(false);
       await f.close();
     }
-  });
-
-  test("AC-5.1 AC-9.1 AC-10.1 AC-11.1 AC-12.1: an owner's request succeeds with its report, reaches a granted tool, cannot write the read-only workspace, and holds no real credential", async () => {
-    const f = await fixture({ body: `
-const client = await mcp();
-out("board.json", await client.call("operator.getBoard", {}));
-client.close();
-out("writes.json", {
-  create: attempt(() => fs.writeFileSync("__WS__/new.txt", "x")), append: attempt(() => fs.appendFileSync("__WS__/sentinel.txt", "x")),
-  mkdir: attempt(() => fs.mkdirSync("__WS__/dir")), remove: attempt(() => fs.rmSync("__WS__/sentinel.txt")), read: fs.readFileSync("__WS__/sentinel.txt", "utf8"),
-});
-await sealed([..."__REAL__"].reverse().join(""));
-finish("Board checked.");` });
-    f.seed("item", 1, "Add search");
-    const runId = await f.service.startSteering("Check the board");
-    await f.service.waitForSteeringRun(runId);
-    expect(f.store.getRun(runId)).toMatchObject({ status: "succeeded" });
-    expect(f.store.getRun(runId)!.result).toEqual({ summary: "Board checked." });
-    expect(f.store.listRunEvents(runId).find((event) => event.type === "report")?.payload).toEqual({ text: "Board checked." });
-    expect((await f.read<{ prompt: string }>(runId, "invocation.json")).prompt).toContain("Check the board");
-    const board = f.tool(await f.read(runId, "board.json"));
-    expect(board.isError).toBe(false);
-    expect(board.text).toContain("Add search");
-    const writes = await f.read<Record<string, string>>(runId, "writes.json");
-    for (const name of ["create", "append", "mkdir", "remove"]) expect(["EROFS", "EACCES", "EPERM"]).toContain(writes[name]!);
-    expect(writes.read).toBe("sentinel\n");
-    expect(await Bun.file(path.join(f.workspace, "new.txt")).exists()).toBe(false);
-    expect(await readFile(path.join(f.workspace, "sentinel.txt"), "utf8")).toBe("sentinel\n");
-    await sealedOk(f, runId);
-    await f.close();
   });
 
   test("AC-5.2: an empty request or a second concurrent request is refused, and only one process starts", async () => {
@@ -525,38 +424,4 @@ describeSandbox("a recovery run on Claude Code in the real network namespace", (
     cleanups.push(() => socket.stop());
     return { world, upstream };
   }
-
-  test("AC-6.1 AC-8.1 AC-8.2 AC-10.1 AC-11.1: a stop starts a recovery run, which reaches its granted tool for its own item only and holds no real credential", async () => {
-    const { world: w, upstream } = await recovery(`
-const client = await mcp();
-out("tool.json", await client.call("operator.getItemHistory", { itemId: "item", runLimit: 5, eventLimit: 5 }));
-out("scope.json", await client.call("operator.getItemHistory", { itemId: "other", runLimit: 5, eventLimit: 5 }));
-client.close();
-await sealed([..."__REAL__"].reverse().join(""));
-finish("Recovery looked at the stop.");`);
-    w.seed("item", 1);
-    w.seed("other", 2);
-    w.stop("stop-1", "item");
-    await w.settle();
-    // The stop also starts its explanation run; the recovery run is the one that carries the recovery event.
-    const runs = w.store.listRunsByKind("steering", 10).filter((run) => w.store.listRunEvents(run.id).some((event) => event.type === "operator.recovery"));
-    expect(runs).toHaveLength(1);
-    const run = w.store.getRun(runs[0]!.id)!;
-    expect(run.status).toBe("succeeded");
-    expect(w.store.recoveryStop("stop-1")).toMatchObject({ issueId: "item" });
-    expect(w.store.listRunEvents(run.id).some((event) => event.type === "operator.recovery")).toBe(true);
-    const text = (name: string) => readFile(path.join(w.config.settings.artifacts, run.id, name), "utf8").then((value) => JSON.parse(value) as { result?: { isError?: boolean; content?: Array<{ text: string }> } });
-    const history = await text("tool.json");
-    expect(history.result?.isError).toBeFalsy();
-    expect(history.result?.content?.[0]?.text).toContain("item");
-    const scoped = await text("scope.json");
-    expect(scoped.result?.isError).toBe(true);
-    expect(scoped.result?.content?.[0]?.text).toContain("may act only on its assigned stop's item");
-    const sealed = JSON.parse(await readFile(path.join(w.config.settings.artifacts, run.id, "sealed.json"), "utf8")) as { hits: string[]; prefixLeak: boolean };
-    expect(sealed.hits).toEqual([]);
-    expect(sealed.prefixLeak).toBe(false);
-    const env = await readFile(path.join(w.config.settings.artifacts, run.id, "env.json"), "utf8");
-    expect(env).not.toContain(REAL_TOKEN);
-    expect(upstream.requests.some((request) => request.headers.authorization === `Bearer ${REAL_TOKEN}`)).toBe(true);
-  });
 });

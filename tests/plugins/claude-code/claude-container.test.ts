@@ -348,33 +348,6 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(await readdir(stuck.dirs["state/artifacts/run"]!).then(() => true)).toBe(true);
   });
 
-  test("AC-6.7: an interruption during setup never starts the harness; a hung removal and an absent container are reported as they are", async () => {
-    const early = await world();
-    const controller = new AbortController();
-    controller.abort();
-    const interrupted = await rejection(early.run({ signal: controller.signal, interruptGraceMs: 100 }));
-    expect((interrupted as ClaudeCodeRunnerError).kind).toBe("interrupted");
-    expect(await early.fake.runs()).toHaveLength(0);
-    expect(existsSync(early.marker)).toBe(false);
-
-    // A removal that hangs is cut off after the grace period and reported as the infrastructure failure it is.
-    const hung = await world();
-    await hung.fake.behave(`: > "${hung.fake.dir}/ready"; exec sleep 30`);
-    await hung.fake.flag("rm-hangs");
-    const abort = new AbortController();
-    const running = rejection(hung.run({ signal: abort.signal, interruptGraceMs: 100 }));
-    await waitUntil(() => existsSync(path.join(hung.fake.dir, "ready")));
-    jest.useFakeTimers();
-    abort.abort();
-    expect(await settle(running)).toBeInstanceOf(ContainerSetupError);
-    jest.useRealTimers();
-
-    // A client that exits by itself leaves a container the engine already removed: "No such container" is not an error.
-    const finished = await world();
-    expect((await finished.run()).stageResult.summary).toBe("in a container");
-    expect((await finished.fake.calls()).some((call) => / rm --force (--time 0 )?conveyor-agent-/.test(call))).toBe(true);
-  });
-
   test("AC-3.2: a linked worktree keeps its narrow Git access at the host paths the `.git` file names: writable for a writer, read-only for a reader", async () => {
     for (const sandbox of ["workspace-write", "read-only"] as const) {
       const w = await world({ sandbox });

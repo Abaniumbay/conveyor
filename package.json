@@ -10,10 +10,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "bun test --timeout 60000",
+    "test": "bun test --parallel --timeout 60000",
     "test:watch": "bun test --timeout 60000 --watch",
     "typecheck": "tsc --noEmit",
-    "check": "bun test --timeout 60000 && bun run benchmark:dashboard && tsc --noEmit",
+    "check": "bun test --parallel --timeout 60000 && bun run benchmark:dashboard && tsc --noEmit",
     "benchmark:dashboard": "bun run scripts/benchmark-dashboard.ts",
     "benchmark:github-calls": "bun test ./tests/benchmarks/github-calls.bench.ts",
     "benchmark:dashboard:timed": "CONVEYOR_BENCHMARK_ASSERT_TIMING=1 bun run scripts/benchmark-dashboard.ts",
