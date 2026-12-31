@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { resolvePathEnvironment } from "../core/paths";
 import { startRunNetwork, type EgressInput } from "./run-network";
-import { agentFilesystemCommand } from "./sandbox";
+import { agentFilesystemCommand, withoutVanishedMask } from "./sandbox";
 
 export interface McpServerSpec {
   command: string;
@@ -52,28 +52,10 @@ function answersInitialize(line: string): boolean {
   }
 }
 
-/** Starts the server, sends `initialize`, and reports whether it answered before its startup timeout. */
-export async function probeMcpServer(
-  server: McpServerSpec,
-  options: { cwd: string; env?: Record<string, string>; wrap?: McpLaunchWrapper } = { cwd: "." },
-): Promise<McpProbeResult> {
-  const env = resolvePathEnvironment({ ...(options.env ?? {}), ...server.env });
-  let launch: { argv: string[]; env: Record<string, string> };
-  try {
-    launch = options.wrap ? options.wrap([server.command, ...server.args], env) : { argv: [server.command, ...server.args], env };
-  } catch (error) {
-    return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
-  }
-  const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
-  let child: ReturnType<typeof Bun.spawn>;
-  try {
-    child = Bun.spawn(launch.argv, { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  } catch (error) {
-    return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
-  }
+/** Spawns the server and starts reading its output; `answered` settles when it replies to initialize or closes. */
+function startServer(argv: string[], cwd: string, env: Record<string, string>) {
+  const child = Bun.spawn(argv, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   const stderr = new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutSec * 1_000); });
   const answered = (async (): Promise<"answered" | "closed"> => {
     try {
       (child.stdin as import("bun").FileSink).write(`${INITIALIZE}\n`);
@@ -93,24 +75,76 @@ export async function probeMcpServer(
       if (lines.some(answersInitialize)) return "answered";
     }
   })();
+  return { child, stderr, answered };
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function exitedResult(exited: number, text: string): McpProbeResult {
+  const shown = tail(text);
+  return { ok: false, reason: "exited", detail: `exited with status ${exited} before answering initialize${shown ? `: ${shown}` : ""}` };
+}
+
+function kill(run: ReturnType<typeof startServer>): void {
+  try { run.child.kill("SIGKILL"); } catch { /* already gone */ }
+}
+
+type Attempt = { result: McpProbeResult } | { exited: number; text: string };
+
+/** Waits for one started server to answer, time out, or exit; an exit hands back its status and stderr. */
+async function awaitAttempt(run: ReturnType<typeof startServer>, timeout: Promise<"timeout">, timeoutSec: number): Promise<Attempt> {
+  const outcome = await Promise.race([run.answered, timeout]);
+  if (outcome === "answered") return { result: { ok: true } };
+  if (outcome === "timeout") return { result: { ok: false, reason: "timeout", detail: `did not answer initialize within ${timeoutSec}s` } };
+  // The server closed its output but may still be running: both waits stay inside the startup deadline.
+  const exited = await Promise.race([run.child.exited, timeout]);
+  if (exited === "timeout") {
+    return { result: { ok: false, reason: "timeout", detail: `closed its output but did not exit or answer initialize within ${timeoutSec}s` } };
+  }
+  const text = await Promise.race([run.stderr, new Promise<string>((resolve) => setTimeout(() => resolve(""), 1_000))]);
+  return { exited, text };
+}
+
+/** Starts the server, sends `initialize`, and reports whether it answered before its startup timeout. */
+export async function probeMcpServer(
+  server: McpServerSpec,
+  options: { cwd: string; env?: Record<string, string>; wrap?: McpLaunchWrapper } = { cwd: "." },
+): Promise<McpProbeResult> {
+  const env = resolvePathEnvironment({ ...(options.env ?? {}), ...server.env });
+  let launch: { argv: string[]; env: Record<string, string> };
   try {
-    const outcome = await Promise.race([answered, timeout]);
-    if (outcome === "answered") return { ok: true };
-    if (outcome === "timeout") {
-      return { ok: false, reason: "timeout", detail: `did not answer initialize within ${timeoutSec}s` };
+    launch = options.wrap ? options.wrap([server.command, ...server.args], env) : { argv: [server.command, ...server.args], env };
+  } catch (error) {
+    return { ok: false, reason: "spawn", detail: messageOf(error) };
+  }
+  const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutSec * 1_000); });
+  let argv: string[] | undefined = launch.argv;
+  let run: ReturnType<typeof startServer> | undefined;
+  try {
+    while (argv) {
+      try {
+        run = startServer(argv, options.cwd, launch.env);
+      } catch (error) {
+        return { ok: false, reason: "spawn", detail: messageOf(error) };
+      }
+      const attempt = await awaitAttempt(run, timeout, timeoutSec);
+      if ("result" in attempt) return attempt.result;
+      // A socket of another run that vanished while bubblewrap made its mounts is dropped from the launch, which starts again.
+      argv = attempt.exited !== 0 ? withoutVanishedMask(argv, attempt.text) : undefined;
+      if (!argv) return exitedResult(attempt.exited, attempt.text);
+      kill(run);
     }
-    // The server closed its output but may still be running: both waits stay inside the startup deadline.
-    const exited = await Promise.race([child.exited, timeout]);
-    if (exited === "timeout") {
-      return { ok: false, reason: "timeout", detail: `closed its output but did not exit or answer initialize within ${timeoutSec}s` };
-    }
-    const code = exited;
-    const text = tail(await Promise.race([stderr, new Promise<string>((resolve) => setTimeout(() => resolve(""), 1_000))]));
-    return { ok: false, reason: "exited", detail: `exited with status ${code} before answering initialize${text ? `: ${text}` : ""}` };
+    return { ok: false, reason: "spawn", detail: "no launch" };
   } finally {
     if (timer) clearTimeout(timer);
-    try { child.kill("SIGKILL"); } catch { /* already gone */ }
-    await child.exited.catch(() => undefined);
+    if (run) {
+      kill(run);
+      await run.child.exited.catch(() => undefined);
+    }
   }
 }
 

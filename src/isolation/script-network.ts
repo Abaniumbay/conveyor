@@ -157,10 +157,8 @@ export async function startScriptLaunch(options: ScriptLaunchOptions): Promise<S
       dataProxySocket: dataSocket,
       filesystem: exposeSockets(filesystem, [dataSocket]),
     });
-    const argv = [bubblewrap, ...sandboxed.argv.slice(1)];
-    const wrapper = { argv, env: sandboxed.env };
-    verifyAgentWrapper(wrapper);
-    return { ...wrapper, close: forwards.close };
+    const wrapper = { argv: [bubblewrap, ...sandboxed.argv.slice(1)], env: sandboxed.env };
+    return { argv: verifyAgentWrapper(wrapper), env: wrapper.env, close: forwards.close };
   } catch (error) {
     await forwards.close();
     throw error;
