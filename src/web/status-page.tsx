@@ -180,6 +180,14 @@ function Agents({ model, now }: { model: DashboardViewModel; now: number }) {
   );
 }
 
+/** How many workers are connected, and how many of their slots are taken; a lost worker's slots and jobs count for nothing. */
+function workersLine(workers: readonly WorkerViewModel[]): string {
+  const connected = workers.filter(({ presence }) => presence !== "lost");
+  const slots = connected.reduce((total, { slots }) => total + (slots ?? 0), 0);
+  const taken = connected.reduce((total, { leases }) => total + leases, 0);
+  return `${connected.length} of ${workers.length} workers connected, ${taken} of ${slots} slots in use`;
+}
+
 /** The Status page: the machines and the agents, from the live model and the server's own figures. */
 export function StatusPage({ model }: { model: DashboardViewModel }) {
   const workers = model.workers ?? [];
@@ -188,7 +196,7 @@ export function StatusPage({ model }: { model: DashboardViewModel }) {
   const now = Date.parse(model.now ?? "") || Date.now();
   return (
     <section class="status-page reports" aria-label="Status">
-      <HeadedPanel name="status-machines" title="Machines" count={workers.length + 1}>
+      <HeadedPanel name="status-machines" title="Machines" count={workers.length + 1} {...(model.workers ? { aside: <p class="status-total" data-workers-line>{workersLine(model.workers)}</p> } : {})}>
         <div class="report-panel-body"><div class="report-providers status-machines">
           <Coordinator model={model} runs={runs.filter((run) => !run.machine || !names.has(run.machine))} />
           {workers.map((worker) => (

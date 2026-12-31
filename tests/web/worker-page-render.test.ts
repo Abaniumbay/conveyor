@@ -36,47 +36,39 @@ const poolWorker = (name: string, presence: "connected" | "draining" | "lost", s
   jobs: Array.from({ length: jobs }, (_, index) => ({ id: `${name}-j${index}`, repository: "app", issueNumber: 7, stageId: "verify", stepId: "check", since: "2026-12-20T10:05:00Z" })),
 });
 
-describe("the Workers section of the System panel", () => {
-  const sectionOf = (html: string) => html.slice(html.indexOf("<h2>Workers</h2>"));
+describe("the workers line on the Status page", () => {
+  const statusOf = (workers?: NonNullable<DashboardViewModel["workers"]>) => renderDashboard({ ...dashboard, view: "status", ...(workers ? { workers } : {}) });
+  const lineOf = (html: string) => /data-workers-line[^>]*>([^<]*)</.exec(html)?.[1] ?? "";
 
-  test("the Workers section opens with how many workers are connected and how many slots are in use, once", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 1), poolWorker("arm", "connected", 3, 2), poolWorker("old", "lost", 4, 0)] });
-    const section = sectionOf(html);
+  test("the Machines panel says how many workers are connected and how many slots are in use, once, before the machines", () => {
+    const html = statusOf([poolWorker("pi", "connected", 2, 1), poolWorker("arm", "connected", 3, 2), poolWorker("old", "lost", 4, 0)]);
     const line = "2 of 3 workers connected, 3 of 5 slots in use";
-    expect(section.split(line)).toHaveLength(2);
-    expect(section.split("workers connected")).toHaveLength(2);
-    expect(section.indexOf(line)).toBeGreaterThan("<h2>Workers</h2>".length - 1);
-    expect(section.indexOf(line)).toBeLessThan(section.indexOf("<strong>pi</strong>"));
-    expect(section.slice("<h2>Workers</h2>".length, section.indexOf(line))).not.toContain("<strong>");
+    expect(lineOf(html)).toBe(line);
+    expect(html.split("workers connected")).toHaveLength(2);
+    expect(html.indexOf(line)).toBeLessThan(html.indexOf('<a href="/workers/pi">pi</a>'));
   });
 
   test("a lease whose origin is gone still takes a slot", () => {
-    const html = renderDashboard({ ...dashboard, workers: [{ ...poolWorker("pi", "connected", 2, 1), leases: 2 }] });
-    expect(sectionOf(html)).toContain("1 of 1 workers connected, 2 of 2 slots in use");
+    expect(lineOf(statusOf([{ ...poolWorker("pi", "connected", 2, 1), leases: 2 }]))).toBe("1 of 1 workers connected, 2 of 2 slots in use");
   });
 
   test("a lost worker's slots and jobs, and a worker without facts, add nothing to the slots", () => {
-    const workers = [poolWorker("pi", "connected", 2, 1), poolWorker("gone", "lost", 6, 3), poolWorker("fresh", "lost", null, 0)];
-    expect(sectionOf(renderDashboard({ ...dashboard, workers }))).toContain("1 of 3 workers connected, 1 of 2 slots in use");
-    expect(sectionOf(renderDashboard({ ...dashboard, workers: [poolWorker("pi", "lost", 2, 0), poolWorker("fresh", "lost", null, 0)] }))).toContain("0 of 2 workers connected, 0 of 0 slots in use");
+    expect(lineOf(statusOf([poolWorker("pi", "connected", 2, 1), poolWorker("gone", "lost", 6, 3), poolWorker("fresh", "lost", null, 0)]))).toBe("1 of 3 workers connected, 1 of 2 slots in use");
+    expect(lineOf(statusOf([poolWorker("pi", "lost", 2, 0), poolWorker("fresh", "lost", null, 0)]))).toBe("0 of 2 workers connected, 0 of 0 slots in use");
   });
 
   test("a draining worker counts as connected, with its slots and jobs", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 0), poolWorker("arm", "draining", 3, 2)] });
-    expect(sectionOf(html)).toContain("2 of 2 workers connected, 2 of 5 slots in use");
+    expect(lineOf(statusOf([poolWorker("pi", "connected", 2, 0), poolWorker("arm", "draining", 3, 2)]))).toBe("2 of 2 workers connected, 2 of 5 slots in use");
   });
 
-  test("without a workers endpoint there is no Workers section and no summary line", () => {
-    const html = renderDashboard({ ...dashboard });
-    expect(html).not.toContain("<h2>Workers</h2>");
-    expect(html).not.toContain("workers connected");
+  test("without a workers endpoint there is no workers line", () => {
+    expect(statusOf()).not.toContain("workers connected");
   });
 
-  test("every worker in the System panel links to its page, and draining keeps its own address", () => {
-    const html = renderDashboard({ ...dashboard, workers: [poolWorker("pi", "connected", 2, 0), poolWorker("old-arm", "lost", null, 0)] });
-    expect(html).toContain('<a href="/workers/pi"><strong>pi</strong></a>');
-    expect(html).toContain('<a href="/workers/old-arm"><strong>old-arm</strong></a>');
-    expect(html).toContain('action="/workers/pi/drain"');
+  test("every worker on the Status page links to its page", () => {
+    const html = statusOf([poolWorker("pi", "connected", 2, 0), poolWorker("old-arm", "lost", null, 0)]);
+    expect(html).toContain('<a href="/workers/pi">pi</a>');
+    expect(html).toContain('<a href="/workers/old-arm">old-arm</a>');
   });
 });
 
