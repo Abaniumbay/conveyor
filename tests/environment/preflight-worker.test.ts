@@ -6,7 +6,7 @@ import { afterEach, describe, expect, jest, test } from "bun:test";
 import { EnvironmentChecker } from "../../src/environment/checker";
 import { environmentTargets } from "../../src/environment/targets";
 import { remoteWorld } from "../support/remote-world";
-import { advanceUntil, onControlledClock, until } from "../support/wait";
+import { onControlledClock } from "../support/wait";
 
 const cleanups: (() => unknown)[] = [];
 afterEach(async () => { jest.useRealTimers(); while (cleanups.length) await cleanups.pop()!(); });
@@ -106,22 +106,12 @@ describe("what a worker can and cannot check", () => {
   test("AC-31.1 a check that reaches its time limit ends inconclusive and leaves nothing behind", async () => {
     const world = await remoteWorld(cleanups, {});
     await world.podman.failing("run --pod", { hangs: true });
-    // The check's time limit runs on the test's timers: it is reached when the test moves them.
-    jest.useFakeTimers();
-    const passing = checkerOf(world, { timeLimitMs: 300 }).pass();
-    await until(async () => (await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod")));
-    // The limit is reached by moving the clock. What the abort sets afterwards (the engine's removal of the pod and its
-    // container, whose time limit and retry pause are timers of the worker) is reached by moving it again, until the pass
-    // has ended and nothing is left: a timer set after one move is never stranded by a clock that stopped.
-    const gone = { containers: [], pods: [], folders: [], leases: 0 };
-    let ended = false;
-    void passing.finally(() => { ended = true; });
-    await advanceUntil(async () => ended && JSON.stringify(await world.leftovers()) === JSON.stringify(gone), 100);
-    jest.useRealTimers();
-    await passing;
+    // The worker's own time limit (real time, short) aborts the hung probe, removes the pod and ends the check.
+    await checkerOf(world, { timeLimitMs: 1000 }).pass();
+    expect((await world.podman.calls()).some((call) => call[0] === "run" && call.includes("--pod"))).toBe(true);
     expect(scriptCheck(world)?.result).toBe("inconclusive");
     expect(problems(world)).toEqual([]);
-    expect(await world.leftovers()).toEqual(gone);
+    expect(await world.leftovers()).toEqual({ containers: [], pods: [], folders: [], leases: 0 });
   });
 
   test("AC-7.2 AC-1.2 without a worker nothing is checked and nothing runs on the coordinator", async () => {
