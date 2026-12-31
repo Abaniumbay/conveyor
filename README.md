@@ -183,8 +183,8 @@ After installing dependencies and Playwright Chromium, run `bun run docs:screens
 repository root to regenerate the dashboard images. When you change the dashboard layout, run that
 command and commit the regenerated images (in `docs/screenshots/`) in the same pull request. It
 starts Conveyor with isolated demo data and captures each view at a fixed viewport. For pull requests
-that touch the dashboard, the Screenshots workflow runs it twice and verifies pixel-identical output;
-it does not compare the result with the committed images.
+that touch the dashboard, the Screenshots workflow runs it and checks only that the images are
+created; it never checks what they show or compares them with the committed images.
 
 ## Status and limits
 

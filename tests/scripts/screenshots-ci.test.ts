@@ -30,10 +30,14 @@ test("the Screenshots workflow runs for pull requests and main when the dashboar
   }
 });
 
-test("the Screenshots workflow generates the images twice and compares the two runs", async () => {
+test("the Screenshots workflow generates the images once and checks only that PNGs were created", async () => {
   const { jobs } = await workflow();
   expect(jobs.screenshots?.name).toBe("Check dashboard screenshots");
   const commands = jobs.screenshots!.steps.map((step) => step.run ?? "");
-  expect(commands.filter((run) => run === "bun run docs:screenshots")).toHaveLength(2);
-  expect(commands.at(-1)).toContain("sha256sum -c");
+  expect(commands.filter((run) => run === "bun run docs:screenshots")).toHaveLength(1);
+  const verify = commands.at(-1)!;
+  expect(verify).toContain("-newer");
+  expect(verify).toContain("89504e470d0a1a0a");
+  // What the images show, and which ones there are, is not the workflow's concern.
+  for (const content of ["sha256sum", "README.md", "docs/dashboard.md"]) expect(commands.join("\n")).not.toContain(content);
 });
