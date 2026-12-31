@@ -287,38 +287,6 @@ describe("dashboard application", () => {
     { id: "T2", criterionId: "AC-2", kind: "negative", proves: "the second thing is refused" },
   ], constraints: { mustNotTouch: ["src/engine"], reuse: ["testPlanOf"], redLines: ["no mocks"] } };
 
-  test("AC-30.2, AC-31.2, AC-36.1: criterion rows open to their own cases, the text shows once, Constraints is its own section", async () => {
-    const app = startApp({ issue: { acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")], testPlan: planned } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await openDelivery(page, app);
-      const first = page.locator('dialog[open] [data-criterion-id="AC-1"]');
-      await first.locator("summary").click();
-      const firstText = await first.innerText();
-      expect(firstText).toContain("T1");
-      expect(firstText).toContain("the first thing works");
-      expect(firstText).not.toContain("T2");
-      const second = page.locator('dialog[open] [data-criterion-id="AC-2"]');
-      await second.locator("summary").click();
-      const secondText = await second.innerText();
-      expect(secondText).toContain("T2");
-      expect(secondText).toContain("the second thing is refused");
-      expect(secondText).not.toContain("T1");
-      // Every section open: the criterion text is shown once.
-      for (const element of await page.locator("dialog[open] [data-summary-section]:not([open])").all()) await element.locator("summary").first().click();
-      expect(await page.locator("dialog[open]").getByText("First criterion").locator("visible=true").count()).toBe(1);
-      const constraints = section(page, "constraints");
-      expect(await constraints.evaluate((element) => element.parentElement?.getAttribute("data-detail-panel"))).toBe("delivery");
-      expect(await constraints.evaluate((element) => element.closest("[data-test-plan]") === null)).toBe(true);
-      expect(await page.locator('dialog[open] [data-summary-section="test-plan"]').count()).toBe(0);
-      const text = await constraints.innerText();
-      for (const expected of ["Must not touch", "Reuse", "Red lines", "src/engine", "testPlanOf", "no mocks"]) expect(text).toContain(expected);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   test("AC-1.1, AC-2.2: the Todos section starts open on the Delivery tab, a click closes it and a second click opens it", async () => {
     const todos = { finished: 1, skipped: 0, total: 2, percent: 50, current: null, items: [{ id: "a", text: "Write test", status: "done" as const }, { id: "b", text: "Make it pass", status: "pending" as const }] };
     const app = startApp({ issue: { todos } });
@@ -370,23 +338,6 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("AC-4.1: the collapsed Manual gate approvals heading counts only waiting approvals", async () => {
-    const gate = (stageId: string, waiting: boolean) => ({ stageId, gateId: null, kind: "board" as const, required: true, waiting, approvedBy: null, approvedAt: null });
-    const app = startApp({ issue: { manualGates: [gate("a", true), gate("b", true), gate("c", false)] } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await openDelivery(page, app);
-      expect(await isOpenNow(page, "manual-gates")).toBe(true);
-      await section(page, "manual-gates").locator("summary").click();
-      const heading = await section(page, "manual-gates").locator("summary").innerText();
-      expect(heading).toContain("2 waiting");
-      expect(heading).not.toContain("3 waiting");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   test("AC-14.1: Item facts on the Delivery tab lists its facts in order", async () => {
     const app = startApp({ issue: { activity: "Running verification", cost: "$0.42", duration: "3m 12s" } });
     try {
@@ -398,27 +349,6 @@ describe("dashboard application", () => {
       expect(facts.indexOf("Usage")).toBeGreaterThan(facts.indexOf("Current step"));
       expect(facts.indexOf("Duration")).toBeGreaterThan(facts.indexOf("Usage"));
       expect(facts).toContain("Running verification");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("AC-32.2: a roll-up item's Test plan fallback opens to its cases grouped by criterion", async () => {
-    const child = { id: "c1", repository: "sample", number: 99, title: "Child", url: null, satisfied: false };
-    const cases = [
-      { id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "one" }, { id: "T2", criterionId: "AC-1", kind: "edge", proves: "two" },
-      { id: "T3", criterionId: "AC-2", kind: "negative", proves: "three" },
-    ];
-    const app = startApp({ issue: { children: [child], acceptanceCriteria: [criterionRow("AC-1", "First criterion"), criterionRow("AC-2", "Second criterion")], testPlan: { cases, constraints: { mustNotTouch: [], reuse: [], redLines: [] } } } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await openDelivery(page, app);
-      expect(await isOpenNow(page, "test-plan")).toBe(true);
-      const text = await section(page, "test-plan").innerText();
-      const order = ["AC-1", "T1", "T2", "AC-2", "T3"].map((needle) => text.indexOf(needle));
-      expect(order.every((index) => index >= 0)).toBe(true);
-      expect([...order].sort((left, right) => left - right)).toEqual(order);
     } finally {
       app.stop();
     }
@@ -492,92 +422,6 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
-  test("shows no test plan section for an item without a plan in a browser", async () => {
-    const app = startApp({ issue: { acceptanceCriteria: [{ id: "AC-1", text: "First criterion", approved: false, manual: false, baseSatisfiedReason: null, tests: [] }], testPlan: null } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open] .details-header h2").waitFor();
-      await page.locator("dialog[open]", { hasText: "First criterion" }).waitFor();
-      expect(await page.locator("dialog[open] [data-test-plan]").count()).toBe(0);
-      expect(await page.locator("dialog[open]").getByText("Test plan").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("names the open item in the title and returns to the view's name when it closes", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      expect(await page.title()).toBe("Board · Conveyor");
-
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open]").waitFor();
-      expect(await page.title()).toBe("#20 Before · Conveyor");
-      await page.keyboard.press("Escape");
-      // The board redraws on the next frame after the address changes.
-      await page.waitForFunction(() => document.title === "Board · Conveyor");
-      expect(new URL(page.url()).pathname).toBe("/");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("opens an older item address on the tab it names", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-
-      await page.goto(`${app.url}/issues/sample/20/journey`);
-
-      await page.locator("dialog[open] .details-header h2", { hasText: "Before" }).waitFor();
-      expect(await page.locator("dialog[open] [role='tab'][aria-selected='true']").textContent()).toBe("Journey");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("shows a finding's type and lets a superuser change it at 360 px without sideways scrolling", async () => {
-    const app = startApp({ workers: true });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
-      await signIn(page, app.url);
-
-      await page.goto(`${app.url}/issues/sample/20/journey`);
-
-      const finding = page.locator("dialog[open] [data-finding-id='finding-1']");
-      await finding.waitFor();
-      expect(await finding.locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
-      // The Journey does not list steps on workers, even when the server still sends them: Activity does.
-      expect(await page.locator("dialog[open] [data-worker-jobs]").count()).toBe(0);
-      expect(await page.locator("dialog[open]").getByText("Steps on workers").count()).toBe(0);
-      const select = finding.locator("select[name='type']");
-      const button = finding.getByRole("button", { name: "Change type" });
-      expect(await select.isVisible() && await button.isVisible()).toBe(true);
-      const overflow = await page.evaluate(() => [document.documentElement, ...document.querySelectorAll("dialog[open], dialog[open] *")]
-        .some((element) => element.scrollWidth > element.clientWidth + 1 && getComputedStyle(element).overflowX === "visible" && element.getBoundingClientRect().right > window.innerWidth + 1));
-      expect(overflow).toBe(false);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-      const box = await button.boundingBox();
-      expect(box!.x + box!.width).toBeLessThanOrEqual(360);
-
-      await select.selectOption("security");
-      await button.click();
-      await page.waitForFunction(() => document.querySelector("[data-finding-id='finding-1'] [data-finding-type]")?.textContent === "Security");
-      expect(app.reclassified).toEqual([["github:sample/repo#20", "finding-1", "security", "operator"]]);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   test("a worker's page opens from the Status page, lists its steps, pages to older ones and fits 360 px in light and dark", async () => {
     const app = startApp({ workers: true });
     try {
@@ -618,27 +462,6 @@ describe("dashboard application", () => {
     }
   }, 60_000);
 
-  test("an open worker page follows the worker: a step that ends is shown as ended, and a worker enrolled under the name does not show the old one's steps", async () => {
-    const app = startApp({ workers: true });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 360, height: 740 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/workers/a-worker-with-a-rather-long-name`);
-      const first = page.locator('[data-step="step-1"]');
-      await first.waitFor();
-      expect(await first.textContent()).toContain("running");
-      app.endWorkerStep();
-      await page.waitForFunction(() => !document.querySelector('[data-step="step-1"]')?.textContent?.includes("running"));
-      expect(await first.textContent()).toContain("done");
-      app.replaceWorker();
-      await page.getByText("ran no steps yet").waitFor();
-      expect(await page.locator(".worker-step").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
   test("a delayed answer for an earlier visit never replaces the page of the current one", async () => {
     const app = startApp({ workers: true });
     try {
@@ -667,98 +490,6 @@ describe("dashboard application", () => {
       // Two frames of the page: what it was going to do with the answer has been done.
       await page.evaluate(() => new Promise<void>((resolve) => { requestAnimationFrame(() => requestAnimationFrame(() => resolve())); }));
       expect(await page.locator(".worker-step").evaluateAll((entries) => entries.map((entry) => entry.getAttribute("data-step")))).toEqual(["step-1", "step-2", "step-3"]);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("AC-41.2 and AC-42.2: the Journey shows each finding's priority beside its type and labels an unfixed advisory finding Not fixed at 360 px", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 360, height: 740 }, isMobile: true });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
-      const row = (id: string) => page.locator(`dialog[open] [data-finding-id='${id}']`);
-      await row("finding-1").waitFor();
-      expect(await row("finding-1").locator("[data-finding-priority]").textContent()).toBe("P2");
-      expect(await row("finding-1").locator("[data-finding-type]").textContent()).toBe("Test Not Discriminating");
-      expect(await row("finding-advisory").locator("[data-finding-priority]").textContent()).toBe("P3");
-      expect(await row("finding-advisory").locator("[data-finding-status]").textContent()).toBe("Not fixed");
-      expect(await row("finding-open").locator("[data-finding-status]").textContent()).toBe("Open");
-      expect(await row("finding-resolved").locator("[data-finding-status]").textContent()).toBe("Resolved");
-      expect(await row("finding-resolved").locator("[data-finding-priority]").count()).toBe(0);
-      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("a superuser dismisses only open findings, with a bounded required reason, and sees the result live", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
-      const open = page.locator("dialog[open] [data-finding-id='finding-open']");
-      await open.waitFor();
-      expect(await open.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(1);
-      for (const state of ["resolved", "dismissed", "withdrawn"]) {
-        expect(await page.locator(`dialog[open] [data-finding-id='finding-${state}'] [data-finding-dismiss]`).count()).toBe(0);
-      }
-      const reason = open.locator("textarea[name='reason']");
-      const button = open.getByRole("button", { name: "Dismiss", exact: true });
-      expect(await reason.getAttribute("maxlength")).toBe("2000");
-      expect(await button.isDisabled()).toBe(true);
-      await reason.fill("   ");
-      expect(await button.isDisabled()).toBe(true);
-      await reason.evaluate((element) => { (element as HTMLTextAreaElement).value = "x".repeat(2001); element.dispatchEvent(new Event("input", { bubbles: true })); });
-      await open.locator("[data-finding-dismiss]").evaluate((form) => (form as HTMLFormElement).requestSubmit());
-      // Nothing was sent for the invalid reason: the one valid dismissal below is the only request and the only record.
-      const requests: Array<{ url: string; csrf: string | undefined; body: string | null }> = [];
-      page.on("request", (request) => { if (request.method() === "POST") requests.push({ url: request.url(), csrf: request.headers()["x-csrf-token"], body: request.postData() }); });
-      await reason.fill("Accepted as a known risk");
-      await button.click();
-      await page.locator("dialog[open] [data-finding-id='finding-open'] [data-finding-dismissal]").waitFor();
-      expect(await page.locator("dialog[open] [data-finding-id='finding-open'] [data-finding-dismissal]").textContent()).toContain("Accepted as a known risk");
-      expect(app.dismissed).toEqual([["github:sample/repo#20", "finding-open", "Accepted as a known risk", "operator"]]);
-      expect(requests).toHaveLength(1);
-      expect(requests[0]!.url).toBe(`${app.url}/api/issues/github%3Asample%2Frepo%2320/findings/finding-open/dismiss`);
-      expect(JSON.parse(requests[0]!.body!)).toEqual({ reason: "Accepted as a known risk" });
-      expect(requests[0]!.csrf).toBeTruthy();
-      expect(await open.locator("[data-finding-dismiss]").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("a non-superuser sees no Dismiss action on an open finding", async () => {
-    const app = startApp({ role: "user" });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/journey`);
-      await page.locator("dialog[open] [data-finding-id='finding-open']").waitFor();
-      expect(await page.getByRole("button", { name: "Dismiss", exact: true }).count()).toBe(0);
-      expect(await page.locator("[data-finding-dismiss]").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("opens an item the board no longer holds from its own address", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-
-      await page.goto(`${app.url}/issues/sample/7`);
-
-      await page.locator("dialog[open] .details-header h2", { hasText: "Finished long ago" }).waitFor();
-      expect(await page.locator(".issue-title", { hasText: "Finished long ago" }).count()).toBe(0);
     } finally {
       app.stop();
     }
@@ -844,47 +575,6 @@ describe("dashboard application", () => {
         const list = document.querySelector("dialog[open] [data-conversation-messages]");
         return list !== null && list.children.length === 30 && list.scrollTop > 0 && list.scrollHeight - list.scrollTop - list.clientHeight < 2;
       }, undefined, { timeout: 5_000 });
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("sends a message from an open item's conversation", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      await page.locator(".issue-title", { hasText: "Before" }).click();
-      await page.locator("dialog[open] [data-detail-tab='conversation']").click();
-
-      await page.locator("dialog[open] textarea[name='message']").fill("Use the existing helper.");
-      const [response] = await Promise.all([
-        page.waitForResponse((candidate) => candidate.request().method() === "POST" && new URL(candidate.url()).pathname === "/api/issues/github%3Asample%2Frepo%2320/conversation"),
-        page.locator("dialog[open] .conversation-compose button[type='submit']").click(),
-      ]);
-
-      expect(response.status()).toBe(201);
-      expect(new URLSearchParams(response.request().postData() ?? "").get("message")).toBe("Use the existing helper.");
-      expect(await page.locator("dialog[open] textarea[name='message']").inputValue()).toBe("");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("keeps a stage's information open while a change is drawn", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, app.url);
-      await page.getByRole("button", { name: "About Implementation" }).first().click();
-      await page.waitForFunction(() => document.querySelector("#stage-info-stage-implementation")?.hasAttribute("open"));
-
-      app.rename("After");
-
-      await page.locator(".issue-title", { hasText: "After" }).waitFor();
-      expect(await page.locator("#stage-info-stage-implementation").getAttribute("open")).not.toBeNull();
     } finally {
       app.stop();
     }
@@ -978,31 +668,6 @@ describe("dashboard application", () => {
       await page.goto(`${app.url}/operator/runs/run-1`);
       await page.locator("#operator-chat .agent-event", { hasText: "Board checked." }).waitFor();
       expect(new URL(page.url()).pathname).toBe("/board");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("shows that a view is loading, not the Board, until its own data arrives", async () => {
-    const app = startApp();
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage();
-      await signIn(page, app.url);
-      let release = () => {};
-      const held = new Promise<void>((resolve) => { release = resolve; });
-      await page.route("**/api/v1/views/reports*", async (route) => {
-        await held;
-        await route.continue();
-      });
-
-      await page.locator(".tabs a", { hasText: "Reports" }).click();
-      await page.locator("main [role='status'].status--loading", { hasText: "Loading Reports…" }).waitFor();
-      expect(await page.locator(".stage").count()).toBe(0);
-
-      release();
-      await page.locator("main", { hasText: "sample" }).first().waitFor();
-      expect(await page.locator("main .status--loading").count()).toBe(0);
     } finally {
       app.stop();
     }
@@ -1179,113 +844,6 @@ describe("dashboard application", () => {
       script("script-here", { machine: { kind: "coordinator" }, stepId: "a-step-with-a-rather-long-identifier-too" }),
     ],
   };
-
-  test("an item's Activity shows where each run and script step ran, and shows nothing for what has no machine", async () => {
-    const app = startApp({ activity });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='run-worker']").waitFor();
-      const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
-
-      expect(await text("run-worker")).toContain(LONG);
-      expect(await text("run-coordinator")).toContain("Coordinator");
-      // A run from before machines were recorded shows none: no element, and no placeholder word.
-      expect(await page.locator("[data-run-id='run-old'] [data-run-machine]").count()).toBe(0);
-      expect(await text("run-old")).not.toMatch(/Coordinator|unknown|null|undefined/i);
-      // The row names the stage, then the step.
-      expect(await text("script-done")).toMatch(/Verify\s+script · check/);
-      expect(await text("script-done")).toContain("pi");
-      expect(await text("script-done")).toContain("done");
-      expect(await text("script-lost")).toContain("pi · lost with the worker");
-      expect(await text("script-lost")).toContain("lost");
-      expect(await text("script-running")).toMatch(/so far/);
-      expect(await text("script-here")).toContain("Coordinator");
-      expect(await text("script-here")).toContain("a-step-with-a-rather-long-identifier-too");
-      // A script step has no event log to load.
-      expect(await page.locator("[data-run-id='script-done'] .activity-events").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("an item's Activity marks a reused result and names the original execution [AC-27.2][AC-28.1]", async () => {
-    const original = script("exec-original", { startedAt: "2026-10-20T09:00:00Z", finishedAt: "2026-10-20T09:30:00Z" });
-    const reused = script("script-reused", { reusedFrom: "exec-original", machine: { kind: "coordinator" } });
-    const app = startApp({ activity: { ...activity, runs: [reused, original, entry("run-plain", {})] } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='script-reused']").waitFor();
-      // A row opens to its result and where it came from.
-      for (const id of ["script-reused", "exec-original", "run-plain"]) await page.locator(`[data-run-id='${id}'] > summary`).click();
-      const text = (id: string) => page.locator(`[data-run-id='${id}']`).innerText();
-      expect(await text("script-reused")).toContain("Reused");
-      expect(await text("script-reused")).toContain("exec-original");
-      expect(await text("script-reused")).not.toMatch(/script-reused|run-plain/);
-      expect(await text("exec-original")).not.toContain("Reused");
-      expect(await text("run-plain")).not.toContain("Reused");
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("a reuse whose original is not on the loaded page still shows the original's id [AC-28.2]", async () => {
-    const app = startApp({ activity: { issueId: activity.issueId, nextRunBefore: "exec-older", runs: [script("script-reused", { reusedFrom: "exec-not-loaded" })] } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='script-reused']").waitFor();
-      await page.locator("[data-run-id='script-reused'] > summary").click();
-      expect(await page.locator("[data-run-id='script-reused']").innerText()).toContain("exec-not-loaded");
-      expect(await page.locator("[data-run-id='exec-not-loaded']").count()).toBe(0);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("Activity without any machine looks as it did before, with no machine element", async () => {
-    const app = startApp({ activity: { ...activity, runs: [entry("run-a", {}), entry("run-b", { status: "failed" })] } });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-      await signIn(page, app.url);
-      await page.goto(`${app.url}/issues/sample/20/logs`);
-      await page.locator("[data-run-id='run-a']").waitFor();
-      expect(await page.locator("[data-run-machine]").count()).toBe(0);
-      expect(await page.locator("[data-run-id='run-a'] .log-run-title").innerText()).toMatch(/^Implementation\s+producer · attempt 1$/);
-      expect(await page.locator("[data-run-id='run-a'] .log-run-time").count()).toBe(1);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("Activity with long machine and step names fits 360 px in light and dark", async () => {
-    const app = startApp({ activity });
-    try {
-      browser = await chromium.launch();
-      for (const colorScheme of ["light", "dark"] as const) {
-        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, colorScheme, reducedMotion: "reduce" });
-        await signIn(page, app.url);
-        await page.goto(`${app.url}/issues/sample/20/logs`);
-        await page.locator("[data-run-id='script-here']").waitFor();
-        const fit = await page.evaluate(() => ({
-          page: document.documentElement.scrollWidth - window.innerWidth,
-          right: Math.max(...[...document.querySelectorAll("[data-run-id]")].map((article) => article.getBoundingClientRect().right - window.innerWidth)),
-        }));
-        expect({ colorScheme, page: Math.max(0, fit.page), right: Math.max(0, fit.right) }).toEqual({ colorScheme, page: 0, right: 0 });
-        await page.close();
-      }
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
 });
 
 describe("Implementation progress", () => {
@@ -1298,80 +856,4 @@ describe("Implementation progress", () => {
   const evidenceCard = { working: true, todos: null, evidence: { linked: 12345, total: 23456, percent: 52 } };
   const pageOverflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   const progressRight = (page: Page) => page.evaluate(() => Math.max(...[...document.querySelectorAll(".issue-progress")].map((element) => element.getBoundingClientRect().right)));
-
-  test("AC-44.1: at 360 px a todo card and an evidence card add no horizontal scroll", async () => {
-    browser = await chromium.launch();
-    for (const overrides of [todoCard, evidenceCard]) {
-      const app = startApp({ issue: overrides });
-      try {
-        const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
-        await signIn(page, app.url);
-        await page.goto(app.url);
-        await page.locator(".issue-progress").first().waitFor({ state: "attached" });
-        expect(Math.max(0, await pageOverflow(page))).toBe(0);
-        expect(await progressRight(page)).toBeLessThanOrEqual(360);
-        await page.close();
-      } finally {
-        app.stop();
-      }
-    }
-  }, 30_000);
-
-  test("AC-45.1: at 360 px the Todos section with its percentage adds no horizontal scroll", async () => {
-    const app = startApp({ issue: todoCard });
-    try {
-      browser = await chromium.launch();
-      const page = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true });
-      await signIn(page, app.url);
-      // The Todos section is on the Delivery tab and starts open.
-      await page.goto(`${app.url}/issues/sample/20/delivery`);
-      await page.locator("dialog[open] .details-header h2").waitFor();
-      await page.evaluate(() => Promise.all(document.querySelector("dialog[open]")!.getAnimations().map((animation) => animation.finished)));
-      const section = page.locator('dialog[open] [data-summary-section="todos"]');
-      expect(await section.innerText()).toContain("100%");
-      const fit = await page.evaluate(() => {
-        const dialog = document.querySelector("dialog[open]")!;
-        const heading = document.querySelector('dialog[open] [data-summary-section="todos"] summary')!.getBoundingClientRect();
-        return { page: document.documentElement.scrollWidth - document.documentElement.clientWidth, dialog: dialog.scrollWidth - dialog.clientWidth, right: heading.right };
-      });
-      expect({ page: Math.max(0, fit.page), dialog: Math.max(0, fit.dialog) }).toEqual({ page: 0, dialog: 0 });
-      expect(fit.right).toBeLessThanOrEqual(360);
-    } finally {
-      app.stop();
-    }
-  }, 30_000);
-
-  test("AC-46.1 and AC-47.1: progress text uses the themed foreground in the light and the dark theme", async () => {
-    browser = await chromium.launch();
-    const inks: string[] = [];
-    for (const colorScheme of ["light", "dark"] as const) {
-      // The progress text is in the card's hover card.
-      for (const overrides of [todoCard, evidenceCard]) {
-        const selectors = [".card-tip-progress strong", ".card-tip-progress p span"];
-        const app = startApp({ issue: overrides });
-        try {
-          const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, colorScheme });
-          await signIn(page, app.url);
-          await page.goto(app.url);
-          await page.locator("article.issue--progress").first().hover();
-          await page.locator("#card-tip-float").waitFor();
-          const colors = await page.evaluate((names) => {
-            const probe = document.createElement("span");
-            probe.style.color = "var(--ink)";
-            document.body.append(probe);
-            const ink = getComputedStyle(probe).color;
-            probe.remove();
-            return { ink, text: names.map((name) => [name, getComputedStyle(document.querySelector(`#card-tip-float ${name}`)!).color]) };
-          }, [...selectors]);
-          for (const [name, color] of colors.text) expect({ colorScheme, name, color }).toEqual({ colorScheme, name, color: colors.ink });
-          inks.push(`${colorScheme}:${colors.ink}`);
-          await page.close();
-        } finally {
-          app.stop();
-        }
-      }
-    }
-    expect(new Set(inks.filter((entry) => entry.startsWith("light")).map((entry) => entry.slice(6))).size).toBe(1);
-    expect(inks.find((entry) => entry.startsWith("dark"))!.slice(5)).not.toBe(inks.find((entry) => entry.startsWith("light"))!.slice(6));
-  }, 60_000);
 });

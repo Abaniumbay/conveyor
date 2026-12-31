@@ -1013,6 +1013,54 @@ describe("renderDashboard", () => {
     expect(order).toEqual(["blocked", "question", "working", "working-2", "queued", "paused"]);
   });
 
+  describe("notes in the item details", () => {
+    const base = { id: "noted", kind: "decision" as const, paths: [] as string[], author: "kaveh", stage: "implementation", createdAt: "2026-10-03T10:00:00.000Z" };
+    const detailsHtml = (notes: IssueCardViewModel["notes"]) => {
+      const issue = { ...backlogIssue, id: "noted", number: 88, stage: "implementation", ...(notes ? { notes } : {}) };
+      return renderDashboard({ ...dashboard, selectedIssue: issue, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
+    };
+
+    test("AC-34.2 shows a Notes section with each note's kind, text, paths, author, stage and time, oldest first", () => {
+      const html = detailsHtml([
+        { ...base, id: "n1", kind: "decision", text: "First note text", paths: ["a.ts", "b.ts"], author: "tara", stage: "planning", createdAt: "2026-10-01T09:00:00.000Z" },
+        { ...base, id: "n2", kind: "dead-end", text: "Second note text", author: "shaghayegh", stage: "review", createdAt: "2026-10-02T09:00:00.000Z" },
+      ]);
+      expect(html.match(/data-summary-section="notes"/g)).toHaveLength(1);
+      expect(html).toContain(">Notes<");
+      for (const expected of ["Decision", "Dead end", "First note text", "Second note text", "a.ts", "b.ts", "tara", "planning", "shaghayegh", "review", "2026-10-01T09:00:00.000Z", "2026-10-02T09:00:00.000Z"]) {
+        expect(html).toContain(expected);
+      }
+      expect(html.indexOf("First note text")).toBeLessThan(html.indexOf("Second note text"));
+    });
+
+    test("AC-35.1 shows markup in a note as literal text", () => {
+      const html = detailsHtml([{ ...base, text: "<b>x</b>", paths: ["<i>p</i>.ts"] }]);
+      expect(html).toContain("&lt;b>x&lt;/b>");
+      expect(html).not.toContain("<b>x</b>");
+      expect(html).not.toContain("<i>p</i>");
+    });
+
+    test("AC-36.1 shows no Notes section without notes", () => {
+      for (const notes of [[], undefined]) {
+        const html = detailsHtml(notes);
+        expect(html).not.toContain('data-summary-section="notes"');
+        expect(html).not.toContain(">Notes<");
+      }
+    });
+
+    test("AC-38.1 styles the notes with theme variables only", () => {
+      const css = (/<style[^>]*>([\s\S]*?)<\/style>/.exec(renderDashboard(dashboard)) ?? [])[1] ?? "";
+      const rules = css.split("}").filter((rule) => /(^|[,\s])\.(notes|note[-\w]*)[\s{,.:]/.test(rule.split("{")[0] ?? "") || /\.note(s|-[a-z]+)?\{/.test(rule));
+      expect(rules.length).toBeGreaterThan(0);
+      const declarations = rules.map((rule) => rule.split("{")[1] ?? "").join(";");
+      const colourFree = declarations.replace(/var\(--[a-z-]+\)/g, "");
+      expect(colourFree).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|\b(red|green|blue|black|white|gray|grey|orange|yellow|purple|pink|brown)\b/);
+      const used = [...declarations.matchAll(/var\((--[a-z-]+)\)/g)].map((match) => match[1]!);
+      expect(used.length).toBeGreaterThan(0);
+      for (const name of new Set(used)) expect(css).toContain(`${name}:`);
+    });
+  });
+
   describe("progress on the card", () => {
     const todosOf = (over: Partial<NonNullable<IssueCardViewModel["todos"]>>) => ({
       finished: 1, percent: 50, skipped: 0, total: 2, current: "Next", items: [{ id: "a", text: "A", status: "done" as const }, { id: "b", text: "Next", status: "in_progress" as const }], ...over,

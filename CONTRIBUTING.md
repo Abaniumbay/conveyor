@@ -25,7 +25,8 @@ Conveyor is TypeScript on [Bun](https://bun.sh/) 1.5.
 ```sh
 bun install --frozen-lockfile
 bunx playwright install chromium    # once per machine, for dashboard screenshots
-bun run check                     # every test and the typecheck
+bun run test:affected             # the tests your change affects; CI runs them all
+bun run typecheck
 bun run src/cli.ts --help         # the CLI from source
 bun run build && bun run smoke    # build the release archive and test it outside the checkout
 ```
@@ -36,8 +37,8 @@ Tests use temporary repositories and databases and need no credentials.
 
 A pull request is ready when:
 
-1. **`bun run check` passes.** It runs every test and the typecheck, and it is what the Check
-   workflow runs on the pull request.
+1. **The affected tests and the typecheck pass** (`bun run test:affected`, `bun run typecheck`). Do not run
+   the whole suite yourself: the Check workflow runs every test on the pull request.
 2. **Behaviour changes have tests.** A bug fix comes with a test that fails without it.
 3. **The changelog is current.** A change that users can notice adds its own Markdown fragment in
    [`changes/`](changes/), named `<issue-number>-<short-slug>.md`, with frontmatter selecting

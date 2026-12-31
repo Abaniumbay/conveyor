@@ -33,6 +33,17 @@ export interface AwaitingSourceViewModel {
   since: string;
 }
 
+/** A note an agent left on an item, as the details show it. */
+export interface IssueNoteViewModel {
+  id: string;
+  kind: "decision" | "dead-end" | "watch-out";
+  text: string;
+  paths: readonly string[];
+  author: string;
+  stage: string;
+  createdAt: string;
+}
+
 /** A server-ready issue card with lightweight hierarchy references. */
 export interface IssueTodosViewModel {
   finished: number;
@@ -146,6 +157,8 @@ export interface IssueCardViewModel {
   csrfToken?: string;
   /** The item's todo list, kept by Conveyor; null until one is written. */
   todos: IssueTodosViewModel | null;
+  /** The notes agents left on the item, oldest first; empty or absent when there are none. */
+  notes?: readonly IssueNoteViewModel[];
   /** While an implementation item has no todo list: its criteria with linked tests; null otherwise. */
   evidence?: IssueEvidenceViewModel | null;
   /** The stage the item is in. */

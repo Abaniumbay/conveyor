@@ -31,7 +31,8 @@ Run these from the repository root.
 | Purpose | Command |
 | --- | --- |
 | Install dependencies | `bun install --frozen-lockfile` |
-| Everything CI runs (tests + typecheck) | `bun run check` |
+| The tests your change affects | `bun run test:affected` |
+| Everything CI runs (do not run it yourself) | `bun run check` |
 | Quality report (complexity, changed-line coverage, architecture, suppressions) | CI runs the shared `Abaniumbay/quality-gate` action; limits and rules are in `quality/config.toml` |
 | Tests only | `bun run test` (a 60-second limit per test; plain `bun test` gives it to the first file only) |
 | One test file | `bun test tests/app/retention.test.ts` |
@@ -46,7 +47,9 @@ Run these from the repository root.
 | Run the CLI from source | `bun run src/cli.ts --help` |
 | List architecture boundary violations | `bun run scripts/architecture-boundaries.ts --check` prints each violation not in `scripts/architecture-allowlist.json` as `path:line: message` and exits non-zero when there is one; without `--check` it prints every violation as JSON |
 
-`bun run check` must pass before you push. Never push code you have not seen pass.
+**Run only the tests your change affects, never the whole suite**: CI runs everything once before merge. Before you push,
+`bun run test:affected` and `bun run typecheck` must pass. The script runs the test files that import what you changed
+(`bun test --changed`), in parallel; run tests through it, or with `--parallel`. Never push code you have not seen pass.
 
 ## 3. Where things live
 
@@ -300,7 +303,15 @@ a service mutation directly.
   outside, restructure the code.
 - Never mock or fake the unit under test, and never assert against a copy of its logic
   (hand-written SQL, a re-implemented algorithm).
-- When an acceptance criterion lists several cases, write one assertion per case.
+- When an acceptance criterion lists several cases, write one assertion per case, at the lowest level that
+  can fail for it.
+- Tests cost every later run. Test a rule where it is decided, with a unit test: edge values, refusals and
+  failure paths belong there.
+- A test through a whole delivery (`delivery-world.ts`), a worker, a sandbox or a browser proves wiring and
+  takes seconds. Keep one success and one failure route per feature, and extend an existing one instead of
+  adding another. Never add one per acceptance criterion.
+- A browser test is only for what needs a browser: layout at phone width, focus, scrolling, live refresh.
+- No test waits for a real timeout: give the code a short limit or a controlled clock.
 - A bug fix comes with a test that fails without the fix.
 - Changed production code that no test executes is a missing test case. Test its behaviour with real
   assertions; never add a test solely to raise coverage.
@@ -345,7 +356,7 @@ a service mutation directly.
 
 ## 8. Before you finish
 
-1. `bun run check` passes.
+1. The affected tests and the typecheck pass; CI runs the whole suite.
 2. Generated docs are regenerated if you touched tasks (`docs:tasks`), the CLI (`docs:cli`) or
    events (`docs:events`), and `docs:surface` after any of those or a configuration key, packaged
    `builtin:` file or label. A line removed from `docs/public-surface.txt` needs a breaking

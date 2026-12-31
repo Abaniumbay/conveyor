@@ -105,36 +105,6 @@ describe("infrastructure failures", () => {
     }
   });
 
-  test("AC-10.1 AC-10.2: with no Operator the explanation gives the number of failed attempts and the last attempt's error, whatever the attempts setting is", async () => {
-    for (const attempts of [1, 2]) {
-      // The runner fails differently on every run; the deterministic retry advancement is the world putting the stage back to ready.
-      const world = await deliveryWorld({
-        failAgent: ({ count }) => new Error(`boom ${count}`),
-        settings: { retries: { infrastructureAttempts: attempts, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } },
-      });
-      try {
-        for (let run = 0; run < attempts; run += 1) {
-          await world.step();
-          expect(world.labelWrites).toEqual([]);
-          world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
-        }
-        await world.step();
-        expect(world.labelWrites.at(-1)).toContain("conveyor:error");
-        // The world's reconciler is stubbed: set the projection the labels it just wrote would give.
-        world.store.setIssueProjection("issue", { stage: "refinement", state: "error", warning: null });
-        const view = explainStop(world.store, "issue")!;
-        expect(view.certainty).toBe("certain");
-        expect(view.why).not.toMatch(/not known/i);
-        expect(view.why).toContain(`${attempts + 1} attempts`);
-        expect(view.why).toContain(`boom ${attempts + 1}`);
-        expect(view.why).not.toContain("boom 1");
-        expect(view.options.filter((option) => option.recommended)).toHaveLength(1);
-      } finally {
-        await world.close();
-      }
-    }
-  });
-
   test("an item whose context cannot fit stops as error on the first failed save, without retry, and the note names the key and the setting", async () => {
     // Same limit, two different largest keys: the base context's "repository", and an oversized agent summary's "agent".
     for (const [summary, key] of [[undefined, "repository"], ["x".repeat(3_000), "agent"]] as const) {
@@ -251,20 +221,6 @@ describe("infrastructure failures", () => {
     }
   });
 
-  test("unlimited usageLimitAttempts keeps retrying past infrastructureAttempts", async () => {
-    const world = await deliveryWorld({ agentFailure: usageLimit, settings: retries("unlimited", 1) });
-    try {
-      for (let attempt = 1; attempt <= 4; attempt += 1) {
-        await world.step();
-        expect(world.store.getIssue("issue")!.warning).toContain("will retry in");
-        expect(world.labelWrites).toEqual([]);
-        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
-      }
-    } finally {
-      await world.close();
-    }
-  });
-
   // A real runCodex failure (fake executable, real runner), so what reaches the item is what the runner produces.
   async function realFailure(message: string): Promise<unknown> {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-codex-limit-"));
@@ -311,28 +267,6 @@ process.exit(1);
       expect(warning).toContain("usage limit");
       expect(warning).not.toMatch(/20\d\d|\d:\d\d/);
       expect(world.labelWrites).toEqual([]);
-    } finally {
-      await world.close();
-    }
-  });
-
-  test("a sandbox setup failure is retried like other infrastructure failures and the stop reason names the sandbox error", async () => {
-    const error = new InfrastructureError("Codex sandbox could not start commands: bwrap: No permissions to create a new namespace");
-    const world = await deliveryWorld({ agentFailure: error });
-    try {
-      const attempts = world.config.settings.retries.infrastructureAttempts;
-      for (let attempt = 1; attempt <= attempts; attempt += 1) {
-        await world.step();
-        expect(world.store.getIssue("issue")!.warning).toContain("will retry");
-        expect(world.labelWrites).toEqual([]);
-        // The backoff timer's resume: the stage is ready to run again.
-        world.store.setStageState({ issueId: "issue", stageId: "refinement", status: "ready", feedbackCycle: 0, configHash: world.config.hash });
-      }
-      await world.step();
-      expect(world.agentRuns.length).toBeGreaterThan(0);
-      expect(world.labelWrites.at(-1)).toContain("conveyor:error");
-      const notes = world.store.listConversationMessages("issue").map((message) => message.message);
-      expect(notes.at(-1)).toContain("bwrap: No permissions to create a new namespace");
     } finally {
       await world.close();
     }

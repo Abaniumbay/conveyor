@@ -1812,6 +1812,25 @@ export const migrations: readonly Migration[] = [
   {
     version: 80,
     sql: `
+      -- Short notes agents leave on an item for the agents that work on it later; oldest first by seq. The same kind and text is stored once per item.
+      CREATE TABLE IF NOT EXISTS item_notes (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        id TEXT NOT NULL UNIQUE,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('decision', 'dead-end', 'watch-out')),
+        text TEXT NOT NULL,
+        paths_json TEXT NOT NULL,
+        author TEXT NOT NULL,
+        stage TEXT NOT NULL,
+        run_id TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE (issue_id, kind, text)
+      );
+    `,
+  },
+  {
+    version: 81,
+    sql: `
       -- The Activity page reads chosen event types newest first.
       CREATE INDEX IF NOT EXISTS events_type_occurred_at ON events(type, occurred_at);
     `,

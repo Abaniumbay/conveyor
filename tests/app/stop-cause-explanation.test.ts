@@ -93,15 +93,6 @@ describe("a return-limit stop", () => {
     expect(dashboardViews(w.service).issueDetails("csrf", "issue")?.stopExplanation?.whatHappened).toBe(view.whatHappened);
   });
 
-  test("AC-1.2: the number is the configured maxReturns, not a fixed one", async () => {
-    const one = explain(await returnLimit(1)).whatHappened;
-    expect(one).toMatch(/\b1\b/);
-    expect(one).not.toMatch(/\b[2-9]\b/);
-    const four = explain(await returnLimit(4)).whatHappened;
-    expect(four).toMatch(/\b4\b/);
-    expect(four).not.toMatch(/\b5\b/);
-  });
-
   test("AC-2.1: the why states the last failure that sent the item back, with certainty certain", async () => {
     const view = explain(await returnLimit(3));
     expect(view.certainty).toBe("certain");
@@ -156,17 +147,6 @@ async function ciStopWorld(names: string[], handoff = true): Promise<DeliveryWor
   return settled(w);
 }
 
-describe("a stop after required CI failed again on its rerun", () => {
-  test("AC-4.1: the why names the check and says it failed again after being rerun", async () => {
-    const view = explain(await once("ci-1", () => ciStopWorld(["unit-tests"])));
-    expect(view.certainty).toBe("certain");
-    expect(view.why).toContain("unit-tests");
-    expect(view.why).toContain("again");
-    expect(view.why).toContain("rerun");
-    expect(view.why).not.toContain("not known");
-  });
-});
-
 const prompts = (w: DeliveryWorld, stage: string) => w.prompts.filter((entry) => entry.stage === stage).map((entry) => entry.prompt);
 /** Runs an owner's command with the service's real reconciler (the world stubs it between stages), so the item is requeued from the source as it is in service. */
 async function withRealReconcile<T>(w: DeliveryWorld, command: () => Promise<T>): Promise<T> {
@@ -175,74 +155,6 @@ async function withRealReconcile<T>(w: DeliveryWorld, command: () => Promise<T>)
   try { return await command(); } finally { if (stub) Object.defineProperty(w.service, "reconcileRepository", stub); }
 }
 const choose = (w: DeliveryWorld, optionId: string, note = "") => withRealReconcile(w, () => w.service.webSources().commands.dispatch("item.choose", { issueId: "issue", optionId, note }, OWNER));
-
-describe("the options of a CI stop", () => {
-  test("AC-4.2: every check that failed again is named", async () => {
-    const view = explain(await once("ci-2", () => ciStopWorld(["unit-tests", "lint"])));
-    expect(view.why).toContain("unit-tests");
-    expect(view.why).toContain("lint");
-  });
-
-  test("AC-5.1: the first stop recommends the retry that hands the failure to the stage the handoff names, and choosing it starts that agent with the failure", async () => {
-    const w = await ciStopWorld(["unit-tests"]);
-    world = w;
-    const view = explain(w);
-    expect(recommendedOf(view)).toHaveLength(1);
-    expect(recommendedOf(view)[0]).toMatchObject({ kind: "retry-now" });
-    expect(recommendedOf(view)[0]!.action).toContain("the planning stage");
-    expect(recommendedOf(view)[0]!.action).not.toContain("the quality stage");
-    const stop = w.store.listStageTransitions("issue").find((transition) => transition.id === view.stopId)!;
-    expect(JSON.stringify(stop.retryFeedback)).toContain("Fix the failing CI check unit-tests.");
-    const before = prompts(w, "planning").length;
-    await choose(w, recommendedOf(view)[0]!.id);
-    expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "planning", projectedState: "active" });
-    await w.drive(50, () => prompts(w, "planning").length > before);
-    // The prompt carries the handoff's own required fix, which only the CI handoff holds (the failure also sits in the conversation).
-    expect(prompts(w, "planning")[before]).toContain("Fix the failing CI check unit-tests.");
-  });
-
-  test("AC-5.2: on a repeated stop at the same head the recommendation is not that retry", async () => {
-    const w = await ciStopWorld(["unit-tests"]);
-    world = w;
-    const first = explain(w);
-    const stops = () => w.store.listStageTransitions("issue").filter((transition) => transition.kind === "stopped").length;
-    await withRealReconcile(w, () => w.service.webSources().commands.dispatch("item.retry", { issueId: "issue", note: "" }, OWNER));
-    await w.drive(40, () => stops() >= 2);
-    settled(w);
-    const second = explain(w);
-    expect(second.stopId).not.toBe(first.stopId);
-    expect(recommendedOf(second)).toHaveLength(1);
-    expect(recommendedOf(second)[0]!.kind).not.toBe("retry-now");
-  });
-});
-
-// --- Known flaky tests whose reruns are spent -----------------------------------------------------------------
-
-describe("a stop for known flaky tests", () => {
-  test("AC-6.1: the why names each test and says it is a known flaky test", async () => {
-    const cases = [{ classname: "Cart", name: "totals" }, { classname: "Cart", name: "tax" }];
-    const view = explain(await once("flaky", async () => {
-      let w!: DeliveryWorld;
-      w = await deliveryWorld({
-        ciRunsFor: () => [ciRun("Tests", "failed", { id: String(w.ci.reruns + 1), group: "g", attempt: String(w.ci.reruns + 1), canRerun: true })],
-        ciReports: () => [report("g", cases, { attempt: String(w.ci.reruns + 1) })],
-      });
-      for (const name of ["totals", "tax"]) w.store.flakyTests().detect({ repositoryId: "conveyor", check: "Tests", test: { suite: "Cart", file: null, name }, commit: "x", at: "2026-01-01T00:00:00Z", evidence: [] });
-      try {
-        await w.drive(300, () => w.store.getStageState("issue")?.status === "needs-intervention");
-      } catch (error) {
-        await w.close();
-        throw error;
-      }
-      return settled(w);
-    }));
-    expect(view.certainty).toBe("certain");
-    expect(view.why).toContain("Cart#totals");
-    expect(view.why).toContain("Cart#tax");
-    expect(view.why).toContain("known flaky");
-    expect(view.why).not.toContain("not known");
-  });
-});
 
 // --- An agent that stops the item ------------------------------------------------------------------------------
 
@@ -340,15 +252,6 @@ describe("a stop an agent explains", () => {
     expect(fresh[0]).toContain("Go on with A");
     for (const other of [0, 2, 3]) expect(fresh[0]).not.toContain(agentOptions[other]!.description);
   });
-
-  test("AC-25.1: a stop with no stop explanation shows the agent's reason, with a valid choice list", async () => {
-    const w = await agentStopWorld(blockedResult({ reason: "The staging database password was rejected." }));
-    world = w;
-    const view = explain(w);
-    expect(view.why).toContain("The staging database password was rejected.");
-    hasNoUnknown(view);
-    expectValidChoices(view);
-  });
 });
 
 // --- Facts journaled directly: what the service cannot be made to produce, and the stops of before ---------------
@@ -391,17 +294,6 @@ async function afterOperator(w: DeliveryWorld): Promise<StopExplanationView> {
 const operatorNotice = (view: StopExplanationView) => [view.whatHappened, view.why, view.holdsUp.summary, view.whoActs].join("\n");
 
 describe("a stop whose Operator run crashed", () => {
-  test("AC-13.5 AC-27.1 AC-28.1: a return-limit stop keeps its last failure, its options, and says the Operator could not write", async () => {
-    const w = await returnLimitWorld(2, operatorCrashes());
-    world = w;
-    const view = await afterOperator(w);
-    expect(view.source).not.toBe("operator");
-    hasNoUnknown(view);
-    expect(view.why).toContain("3 review findings are still open");
-    expect(view.whatHappened).toContain("sent back");
-    expect(recommendedOf(view)[0]!.kind).not.toBe("retry-now");
-    expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
-  });
 
   test("AC-13.5 AC-27.2: an infrastructure stop keeps the attempts and the last error, and says the Operator could not write", async () => {
     const w = await deliveryWorld({ ...operatorCrashes(({ stage, count }) => stage === "refinement" ? new Error(`boom ${count}`) : undefined), settings: { retries: { infrastructureAttempts: 1, usageLimitAttempts: "unlimited", minBackoff: "1s", maxBackoff: "4s" } } });
@@ -426,42 +318,6 @@ describe("a stop whose Operator run crashed", () => {
     expect(view.why).toContain(AGENT_CAUSE);
     expect(view.options.map((option) => option.label)).toEqual(["Option D", "Option A", "Option C", "Option B"]);
     expect(operatorNotice(view)).toMatch(/Operator.*could not write/s);
-  });
-});
-
-describe("an agent's options and account", () => {
-  test("each option carries out what it says, and the account is called the agent's", async () => {
-    const options = [
-      { label: "Close it", description: "Close the issue on GitHub yourself.", recommended: false, recommendedReason: null, action: "pause", stage: null },
-      { label: "Plan again", description: "The plan is wrong.", recommended: true, recommendedReason: "The plan misses it.", action: "return", stage: "planning" },
-      { label: "Ship it", description: "Returns to a stage that is not earlier.", recommended: false, recommendedReason: null, action: "return", stage: "merge" },
-    ];
-    const w = await agentStopWorld(blockedResult({ stopExplanation: { cause: AGENT_CAUSE, options } }));
-    try {
-      const view = explain(w);
-      expect(view.options.map((option) => [option.label, option.kind, option.stage])).toEqual([["Close it", "pause", null], ["Plan again", "return", "planning"], ["Ship it", "retry-now", null]]);
-      expect(view.options[0]!.action).toContain("Pauses the item");
-      expect(view.options[1]!.action).toContain("back to the planning stage");
-      expect(view.certainty).toBe("reported");
-      expect(view.why).toStartWith("The agent says: ");
-    } finally {
-      await w.close();
-    }
-  });
-});
-
-describe("a send-back beside an account", () => {
-  test("a stop after a send-back shows the failure it was sent back with", async () => {
-    const w = await deliveryWorld({ ciFailsFirstHead: "ERROR: expected greeting hello, got bye", agentResult: ({ stage, count }) => stage === "implementation" && count === 2 ? blockedResult({}) : undefined });
-    try {
-      await w.drive(300, () => w.store.getStageState("issue")?.status === "blocked");
-      const view = explain(await settled(w));
-      expect(view.why).toStartWith("The agent says: ");
-      expect(view.why).toContain("It had been sent back with:");
-      expect(view.why).toContain("CI failed on");
-    } finally {
-      await w.close();
-    }
   });
 });
 

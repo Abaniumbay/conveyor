@@ -22,6 +22,7 @@ import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals, ReviewBaselines, StageEntryBaselines } from "./review-records";
 import { ReviewThreads } from "./review-threads";
 import { ReviewRounds } from "./review-rounds";
+import { ItemNotes } from "./item-notes";
 import { ItemTodos } from "./todos";
 import { StopExplanations } from "./stop-explanations";
 import { ReleaseLookups } from "./release-lookups";
@@ -517,6 +518,7 @@ export class ConveyorStore {
   readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
+  readonly #notes: ItemNotes;
   readonly #stopExplanations: StopExplanations;
   readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
@@ -540,6 +542,7 @@ export class ConveyorStore {
     this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
+    this.#notes = new ItemNotes(database);
     this.#stopExplanations = new StopExplanations(database, (issueId) => this.currentStopId(issueId));
     this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
@@ -640,6 +643,11 @@ export class ConveyorStore {
   /** Each item's agent todo list. */
   todos(): ItemTodos {
     return this.#todos;
+  }
+
+  /** The short notes agents leave on each item. */
+  notes(): ItemNotes {
+    return this.#notes;
   }
 
   /** The release lookups recorded on each item. */
@@ -3605,6 +3613,8 @@ export class ConveyorStore {
          SELECT 'questions', COUNT(*), COALESCE(MAX(COALESCE(answered_at, created_at)), '') FROM questions
          UNION ALL
          SELECT 'todos', COUNT(*), COALESCE(MAX(updated_at), '') FROM item_todos
+         UNION ALL
+         SELECT 'notes', COUNT(*), COALESCE(MAX(seq), '') FROM item_notes
          UNION ALL
          SELECT 'indicators', COUNT(*), COALESCE(MAX(changed_at), '') FROM item_indicators
          UNION ALL

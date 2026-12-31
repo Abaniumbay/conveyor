@@ -355,6 +355,7 @@ function DetailsDialog({ issue, id, selected = false, canManage = false, questio
         {strayCases.length > 0 && <TestPlanFallback cases={strayCases} />}
         {constraintCount > 0 && <ConstraintsSection groups={constraintGroups} count={constraintCount} />}
         <TodoChecklist issue={issue} />
+        <NotesSection issue={issue} />
         {hasGates && issue.manualGates && <ManualGatesSection issue={issue} gates={issue.manualGates} canManage={canManage} />}
         <IndicatorDetails issue={issue} />
         <ItemFactsSection id={id} facts={facts} usage={live?.usage} />
@@ -751,6 +752,28 @@ function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
             <span class="todo-mark" aria-label={marks[item.status]} />
             <span class="todo-text">{item.status === "skipped" && <span class="todo-skipped-label">Skipped · </span>}{item.text}</span>
             {item.note && <span class="todo-note">{item.note}</span>}
+          </li>
+        ))}
+      </ol>
+    </SummarySection>
+  );
+}
+
+const NOTE_KIND_LABELS = { decision: "Decision", "dead-end": "Dead end", "watch-out": "Watch out" } as const;
+
+/** The notes agents left on the item: claims for later runs, shown as plain text. */
+function NotesSection({ issue }: { issue: IssueCardViewModel }) {
+  const notes = issue.notes;
+  if (!notes || notes.length === 0) return null;
+  return (
+    <SummarySection name="notes" class="notes" title="Notes" meta={plural(notes.length, "note")}>
+      <ol class="note-list">
+        {notes.map((note) => (
+          <li class={`note note--${note.kind}`} key={note.id}>
+            <span class="note-kind">{NOTE_KIND_LABELS[note.kind]}</span>
+            <span class="note-text">{note.text}</span>
+            {note.paths.length > 0 && <ul class="note-paths">{note.paths.map((path) => <li key={path}>{path}</li>)}</ul>}
+            <span class="note-meta">{note.author} · {note.stage} · <time dateTime={note.createdAt}>{note.createdAt}</time></span>
           </li>
         ))}
       </ol>

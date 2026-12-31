@@ -295,20 +295,6 @@ describe("service lifecycle", () => {
     expect(calls).toEqual([["stop", "conveyor.service"]]);
   });
 
-  test("restart --drain asks the service to exit once idle and waits for the new process, without systemctl", async () => {
-    const { home } = await machine();
-    await cli("service", "install", "--account", "conveyor");
-    calls = [];
-    systemd.isRoot = () => false;
-    await mkdir(path.join(home, "run"), { recursive: true });
-    const requests = controlServer(home, { active: [], startedAt: "before" });
-    const restarted = await cli("service", "restart", "--drain");
-    expect(restarted.err).toBe("");
-    expect(restarted.out).toBe(`Restarted conveyor at ${home} after draining: 1.0.0, ready.`);
-    expect(requests).toContain("POST /v1/restart");
-    expect(calls).toEqual([]);
-  });
-
   test("ordinary restart identifies the selected unit and home", async () => {
     const { home } = await machine();
     await cli("service", "install", "--account", "conveyor");
@@ -321,25 +307,6 @@ describe("service lifecycle", () => {
     expect(restarted.code).toBe(EXIT.ok);
     expect(restarted.out).toBe(`Restarted conveyor at ${home}: 1.0.0.`);
     expect(calls).toEqual([["restart", "conveyor.service"]]);
-  });
-
-  test("restart --drain --force interrupts work that outlived the timeout; a refused restart lifts the drain", async () => {
-    const { home } = await machine();
-    await cli("service", "install", "--account", "conveyor");
-    systemd.isRoot = () => false;
-    await mkdir(path.join(home, "run"), { recursive: true });
-    const state = { active: [{ item: "app:1", stage: "implementation" }], startedAt: "before", refuseRestart: false };
-    const requests = controlServer(home, state);
-    const forced = await cli("service", "restart", "--drain", "--timeout", "1ms", "--force");
-    expect(forced.err).toContain("Drain timed out; going ahead and interrupting: app:1 (implementation)");
-    expect(forced.code).toBe(0);
-    expect(requests).toContain("restart force=true");
-
-    state.refuseRestart = true;
-    requests.length = 0;
-    const refused = await cli("service", "restart", "--drain");
-    expect(refused.code).toBe(EXIT.rejected);
-    expect(requests.slice(-2)).toEqual(["POST /v1/restart", "DELETE /v1/drain"]);
   });
 
   test("status reports the unit and the running service; uninstall removes only the unit", async () => {

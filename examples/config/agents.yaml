@@ -46,7 +46,7 @@ tara:
   effort: high
   instructions: ./instructions/test-planner.md
   access: read-only
-  tasks: [item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress,
+  tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, conversation.get, agent.reportProgress,
           agent.reportRationale, agent.reportBlocker, agent.reportResult, agent.reportMilestone,
           agent.askQuestion, item.setTestPlan]
 kaveh:
@@ -74,7 +74,7 @@ kaveh:
       XDG_CACHE_HOME: ~/.cache
     # Long sessions resend their whole context every turn; compact it before it grows expensive.
     model_auto_compact_token_limit: 80000
-  tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+  tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
           agent.reportProgress, agent.reportRationale, agent.reportBlocker, agent.reportResult,
           agent.reportMilestone, agent.recordArtifact, agent.askQuestion, item.comment,
           todo.get, todo.set, todo.update, workspace.fetch, workspace.push, change.setMetadata, change.recordCriterionTests,
@@ -101,7 +101,7 @@ jamshid:                                 # implements when Kaveh cannot run; Cla
       npm_config_cache: ~/.npm
       BUN_INSTALL_CACHE_DIR: ~/.bun/install/cache
       XDG_CACHE_HOME: ~/.cache
-  tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+  tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
           agent.reportProgress, agent.reportRationale, agent.reportBlocker, agent.reportResult,
           agent.reportMilestone, agent.recordArtifact, agent.askQuestion, item.comment,
           todo.get, todo.set, todo.update, workspace.fetch, workspace.push, change.setMetadata, change.recordCriterionTests,
@@ -118,7 +118,7 @@ shaghayegh:                              # reviews first; Claude Code (read-only
   access: read-only
   settings:
     mcpServers: { serena: false }  # the code index is defined for its harness; this agent does not use it
-  tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+  tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
           agent.reportProgress, agent.reportRationale, agent.reportBlocker, agent.reportResult,
           agent.reportMilestone, agent.recordArtifact,
           change.listFindings, change.comment, change.resolveFinding,
@@ -134,7 +134,7 @@ shirin:                                  # reviews when Shaghayegh cannot run
   access: read-only
   settings:
     mcpServers: { serena: false }  # the code index is defined for its harness; this agent does not use it
-  tasks: [item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
+  tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, change.get, ci.getLogs, conversation.get,
           agent.reportProgress, agent.reportRationale, agent.reportBlocker, agent.reportResult,
           agent.reportMilestone, agent.recordArtifact,
           change.listFindings, change.comment, change.resolveFinding,

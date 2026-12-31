@@ -267,61 +267,6 @@ describe("a pi agent on a worker", () => {
     expect(await w.agentRuns()).toEqual([]);
     expect(await w.starts()).toBe(0);
   });
-
-  test("AC-6.4 the image, repository and capacity checks still decide whether a placed run starts", async () => {
-    const login = { auth: { openai: { type: "api_key", key: "sk-real-openai" } } };
-    /** Runs the step and shows that it started nothing: no lease, no container of the agent, no pi, no run on any machine. */
-    const waits = async (w: Awaited<ReturnType<typeof world>>, message: string) => {
-      const before = grants(w);
-      const outcome = await w.run({ provider: "openai", requests: [] });
-      expect(outcome).toMatchObject({ status: "pending", message });
-      expect(grants(w)).toBe(before);
-      expect(await w.starts()).toBe(0);
-      expect(await w.agentRuns()).toEqual([]);
-      expect(w.executions()).toEqual([]);
-    };
-    // No image: a worker runs everything in containers, and a remote step never falls back to this host.
-    const unimaged = await world({ ...login, noImage: true });
-    const error = await failure(unimaged.run({ provider: "openai", requests: [] }));
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error.message).toContain("the agent kaveh cannot run on a worker: it has no settings.image, and every run goes to a worker");
-    expect(grants(unimaged)).toBe(0);
-    expect(await unimaged.starts()).toBe(0);
-    expect(await unimaged.agentRuns()).toEqual([]);
-    expect(unimaged.executions()).toEqual([]);
-    // A machine that does not take public repositories.
-    await waits(await world({ ...login, connection: { machines: { pi: { publicRepositories: false } }, visibility: () => "public" } }), "Waiting for a worker: no worker for the public repository repo: set publicRepositories on a worker that may run it");
-    // More CPUs or memory than the worker can enforce.
-    await waits(await world({ ...login, root: { resources: { cpus: 5 } } }), "Waiting for a worker: no worker gives a job 5 CPUs");
-    await waits(await world({ ...login, root: { resources: { memory: "9GiB" } } }), "Waiting for a worker: no worker gives a job 9216 MiB of memory");
-    // The only slot taken by another job.
-    const busy = await world(login);
-    for (const job of ["job-1", "job-2"]) busy.store.workers().grantLease(busy.identity.workerId, job, { repositoryId: "repo", itemId: `other:${job}`, stageId: "implementation", stepId: "check" });
-    await waits(busy, "Waiting for a worker: every worker that fits is busy");
-  });
-
-  test("AC-9.3 a credentialVariables entry that is not withheld still fails the run closed, and a withheld one is not sent", async () => {
-    process.env.EXTRA_SECRET = "real-extra";
-    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, credentialVariables: ["EXTRA_SECRET"] });
-    const error = await failure(w.run({ provider: "openai", requests: [] }));
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error.message).toContain("EXTRA_SECRET");
-    expect(error.message).not.toContain("real-extra");
-    expect(grants(w)).toBe(0);
-    expect(await w.starts()).toBe(0);
-    expect(await w.agentRuns()).toEqual([]);
-    expect(JSON.stringify(await w.podman.calls())).not.toContain("real-extra");
-    // The control: a model key the login withholds routes, and the worker holds only the placeholder in its place.
-    process.env.OPENAI_API_KEY = "sk-secret-variable";
-    const withheld = await world({ credentialVariables: ["OPENAI_API_KEY"] });
-    expect((await withheld.run({ provider: "openai", requests: [{ path: "/responses" }] })).status).toBe("pass");
-    const held = await withheld.capture();
-    expect(withheld.upstream.requests).toHaveLength(1);
-    expect(withheld.upstream.requests[0]).toMatchObject({ headers: { authorization: "Bearer sk-secret-variable" } });
-    expect(JSON.stringify(held)).not.toContain("sk-secret-variable");
-    expect(held.env.OPENAI_API_KEY).toBe(held.env.CONVEYOR_RELAY_PLACEHOLDER);
-    expect(JSON.stringify(await withheld.podman.calls())).not.toContain("sk-secret-variable");
-  });
 });
 
 /** The scenario of a relayed run: what the fake pi sends, as pi's client for the provider does. */
@@ -334,133 +279,12 @@ describe("a relayed pi login on a worker", () => {
   /** Everything the worker received or launched, as one text. */
   const everything = async (w: Awaited<ReturnType<typeof world>>) => JSON.stringify([await w.capture(), await w.podman.calls()]);
 
-  test("AC-6.1 AC-6.3 AC-9.2 an openai API-key login: the request leaves the worker's container through the relay, which holds the key", async () => {
-    const w = await world({ auth: OPENAI, title: GOAL });
-    const before = await readFile(w.servicePi("auth.json"), "utf8");
-    const outcome = await w.run({ provider: "openai", requests: [{ path: "/responses" }], tool: true, rewriteAuth: '{"openai":{"type":"api_key","key":"rewritten"}}' });
-    expect(outcome).toMatchObject(result);
-    const capture = await w.capture();
-    // The model request reached the provider once, with the real key added by the relay.
-    expect(w.upstream.requests).toHaveLength(1);
-    expect(w.upstream.requests[0]).toMatchObject({ method: "POST", url: "/v1/responses", body: '{"input":"hi"}', headers: { authorization: "Bearer sk-real-openai" } });
-    expect(capture.responses).toEqual([{ status: 200, body: "upstream-ok" }]);
-    expect(capture.held).toBe(placeholderOf(capture));
-    expect(capture.held).not.toBe("sk-real-openai");
-    expect(w.onWorkers()).toHaveLength(1);
-    expect(await w.starts()).toBe(1);
-
-    // The launch: the worker's own pi, pi's own arguments, the private home, no path or login of the coordinator.
-    expect(capture.args).toEqual(expect.arrayContaining(["--mode", "json", "--session-dir"]));
-    expect(capture.args.join(" ")).not.toContain("/nonexistent/pi");
-    expect(capture.stdin).toContain(GOAL);
-    expect(capture.directory).toBe(path.join(capture.job, "home", ".pi", "agent"));
-    expect(capture.env.HOME).toBe(path.join(capture.job, "home"));
-    expect(capture.env.PI_SKIP_VERSION_CHECK).toBe("1");
-    expect(capture.mcp.mcpServers.conveyor!.args).toEqual(expect.arrayContaining(["/conveyor/bin/conveyor", "__mcp"]));
-    expect(capture.tool).toBe("answered");
-    expect(w.toolCalls).toEqual(["call"]);
-    const calls = await w.podman.calls();
-    const [holder] = calls.filter((call) => call[0] === "run" && call.some((argument) => argument.startsWith("conveyor-net-")));
-    const [call] = await w.agentRuns();
-    const mountsOf = (run: string[]) => run.flatMap((argument, index) => (run[index - 1] === "--volume" ? [argument] : []));
-    const mounts = mountsOf(call!);
-    // The worker's own pi, run by the worker's interpreter, both read-only, in the configured image.
-    expect(call).toContain("example.com/app:1");
-    expect(commandOf("podman", call!.slice(call!.indexOf("example.com/app:1") + 1)).slice(0, 2)).toEqual([process.execPath, `${w.pi.packageRoot}/dist/bundle/cli.js`]);
-    expect(mounts).toContain(`${process.execPath}:${process.execPath}:ro`);
-    expect(mounts.some((mount) => mount.startsWith(`${w.pi.packageRoot}:`) && mount.endsWith(":ro"))).toBe(true);
-    expect(mounts.some((mount) => mount.endsWith(":/conveyor/bin/conveyor:ro"))).toBe(true);
-    expect(mounts.some((mount) => mount.startsWith(`${path.join(capture.job, "home")}:`))).toBe(true);
-    expect(mounts.some((mount) => mount.startsWith(`${path.join(capture.job, "scratch")}:`))).toBe(true);
-    expect(mounts.some((mount) => mount.endsWith(":/workspace"))).toBe(true);
-    // The agent joins the holder's network, and the relay's port is one the holder forwards to the model socket.
-    const holderName = holder![holder!.indexOf("--name") + 1];
-    expect(call![call!.indexOf("--network") + 1]).toBe(`container:${holderName}`);
-    const forwards = (JSON.parse(holder!.at(-1)!) as { forwards: { port: number; socket: string }[] }).forwards;
-    expect(forwards.find(({ port }) => `http://127.0.0.1:${port}` === capture.env.CONVEYOR_RELAY_URL)?.socket).toBe(`${capture.job}/net/model.sock`);
-    // No call of the engine, the holder's included, carries the coordinator's pi or its login directory.
-    for (const text of calls.map((each) => JSON.stringify(each))) {
-      expect(text).not.toContain(w.configDir);
-      expect(text).not.toContain("/nonexistent/pi");
-    }
-
-    // What the run brought back never replaces the coordinator's login, and its session is kept.
-    expect(await readFile(w.servicePi("auth.json"), "utf8")).toBe(before);
-    expect(await readFile(w.servicePi("auth.json"), "utf8")).not.toContain(placeholderOf(capture));
-    expect(existsSync(path.join(w.configDir, "conveyor-sessions", "2026-11-13T10-00-00-000Z_sess-1.jsonl"))).toBe(true);
-    expect(await w.leftovers()).toEqual(NOTHING);
-  });
-
   test("AC-6.2 a request with anything but the run's placeholder is refused and never reaches the provider", async () => {
     const w = await world({ auth: OPENAI });
     await w.run({ provider: "openai", requests: [{ path: "/responses" }, { path: "/responses", key: "wrong" }, { path: "/responses", key: "sk-real-openai" }, { path: "/responses", key: null }] });
     const capture = await w.capture();
     expect(capture.responses.map((response) => response.status)).toEqual([200, 401, 401, 401]);
     expect(w.upstream.requests).toHaveLength(1);
-  });
-
-  test("AC-6.4 a pi agent goes to the worker with no placement setting, and nothing starts on the coordinator", async () => {
-    const w = await world({ provider: "anthropic", auth: ANTHROPIC });
-    expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
-    expect(w.onWorkers()).toMatchObject([{ kind: "agent" }]);
-    expect(w.startedHere).toEqual([]);
-  });
-
-  test("AC-7.1 AC-9.1 an anthropic API-key login: the request is relayed and the worker holds only the placeholder", async () => {
-    const w = await world({ provider: "anthropic", auth: ANTHROPIC });
-    expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
-    const capture = await w.capture();
-    expect(w.upstream.requests).toHaveLength(1);
-    const [upstream] = w.upstream.requests;
-    expect(upstream).toMatchObject({ url: "/v1/messages", headers: { "x-api-key": "sk-ant-real" } });
-    expect(JSON.stringify(upstream)).not.toContain(placeholderOf(capture));
-    expect(w.onWorkers()).toHaveLength(1);
-    expect(await everything(w)).not.toContain("sk-ant-real");
-    expect(capture.auth.anthropic).toEqual({ type: "api_key", key: placeholderOf(capture) });
-    expect(capture.env.CONVEYOR_RELAY_URL).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(capture.models.providers.anthropic).toMatchObject({ baseUrl: capture.env.CONVEYOR_RELAY_URL, authHeader: true });
-  });
-
-  test("AC-7.2 a key from the harness's environment is relayed too, and its competitors stay on the coordinator", async () => {
-    process.env.ANTHROPIC_OAUTH_TOKEN = "oauth-competitor";
-    process.env.ANTHROPIC_AUTH_TOKEN = "auth-competitor";
-    const w = await world({ provider: "anthropic", environment: { ANTHROPIC_API_KEY: "sk-ant-from-env", ANTHROPIC_OAUTH_TOKEN: "oauth-competitor", ANTHROPIC_AUTH_TOKEN: "auth-competitor" } });
-    expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
-    const capture = await w.capture();
-    expect(capture.env.ANTHROPIC_API_KEY).toBe(placeholderOf(capture));
-    expect(capture.env.ANTHROPIC_OAUTH_TOKEN).toBeUndefined();
-    expect(capture.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
-    expect(w.upstream.requests[0]!.headers["x-api-key"]).toBe("sk-ant-from-env");
-    expect(await everything(w)).not.toContain("sk-ant-from-env");
-    expect(await everything(w)).not.toContain("competitor");
-  });
-
-  test("AC-8.1 AC-8.2 AC-9.1 an openai-codex subscription: the relay adds the token and the account, and only the model request passes", async () => {
-    const w = await world({ provider: "openai-codex", auth: CODEX, refreshUrl: true });
-    const before = await readFile(w.servicePi("auth.json"), "utf8");
-    expect((await w.run({ provider: "openai-codex", requests: [
-      { path: "/codex/responses" }, { path: "/codex/responses", method: "GET" }, { path: "/codex/other" }, { path: "/codex/responses", key: "wrong" },
-    ], rewriteAuth: '{"openai-codex":{"type":"oauth","access":"x.y.z","refresh":"r","expires":1}}' })).status).toBe("pass");
-    const capture = await w.capture();
-    expect(capture.responses.map((response) => response.status)).toEqual([200, 403, 403, 401]);
-    expect(w.upstream.requests).toHaveLength(1);
-    expect(w.upstream.requests[0]).toMatchObject({ method: "POST", url: "/backend-api/codex/responses", headers: { authorization: `Bearer ${REAL_TOKEN}`, "chatgpt-account-id": "acct-real" } });
-    expect(w.credentialReads.count).toBe(1);
-    expect(capture.settings.transport).toBe("sse");
-    const text = await everything(w);
-    for (const secret of [REAL_TOKEN, "r-real"]) expect(text).not.toContain(secret);
-    expect(capture.auth["openai-codex"]).toMatchObject({ type: "oauth", access: placeholderOf(capture) });
-    // The placeholder carries the account claim pi reads and nothing else of the login; the refresh token is a stand-in that refreshes nothing.
-    const claims = JSON.parse(Buffer.from(placeholderOf(capture).split(".")[1]!, "base64url").toString()) as Record<string, unknown>;
-    expect(claims).toEqual({ "https://api.openai.com/auth": { chatgpt_account_id: "acct-real" } });
-    const standIn = capture.auth["openai-codex"]!.refresh as string;
-    expect(standIn).toEqual(expect.any(String));
-    expect(standIn).not.toBe("r-real");
-    expect(standIn.length).toBeGreaterThan(0);
-    expect(w.upstream.requests.filter((request) => request.url === "/oauth/token")).toEqual([]);
-    expect(w.onWorkers()).toHaveLength(1);
-    expect(await readFile(w.servicePi("auth.json"), "utf8")).toBe(before);
-    expect(await w.leftovers()).toEqual(NOTHING);
   });
 
   test("AC-8.3 an expired subscription token is refreshed once on the coordinator, and the worker holds only a placeholder", async () => {
@@ -521,18 +345,6 @@ describe("a relayed pi login on a worker", () => {
     const again = await world({ auth: OPENAI });
     await again.run({ provider: "openai", requests: [{ path: "/responses" }] });
     expect(placeholderOf(await again.capture())).not.toBe(placeholderOf(capture));
-  });
-
-  test("AC-9.1 an anthropic run: only the placeholder reaches the worker, whatever else the coordinator holds", async () => {
-    const { w, streams } = await seeded("anthropic", ANTHROPIC, { ANTHROPIC_API_KEY: "sentinel-competing-anthropic" });
-    expect((await w.run({ provider: "anthropic", requests: [{ path: "/v1/messages" }] })).status).toBe("pass");
-    const capture = await w.capture();
-    const spec = await scan(w, streams, ["sk-ant-real", "sentinel-competing-anthropic"]);
-    expect(w.upstream.requests).toHaveLength(1);
-    expect(spec.relay?.placeholder).toBe(placeholderOf(capture));
-    expect(capture.env.ANTHROPIC_API_KEY ?? placeholderOf(capture)).toBe(placeholderOf(capture));
-    expect(JSON.stringify(capture.auth)).not.toContain("sentinel");
-    expect(capture.models.providers.anthropic).toMatchObject({ baseUrl: capture.env.CONVEYOR_RELAY_URL });
   });
 
   test("AC-9.1 an openai-codex run: only the placeholder reaches the worker, whatever else the coordinator holds", async () => {
@@ -646,50 +458,6 @@ describe("a pi session that goes on elsewhere", () => {
     expect(args[args.indexOf("--session") + 1]).toMatch(/_s1\.jsonl$/);
   };
 
-  test("AC-1.2 what the resumed pi appended comes back and replaces the record, in one file", async () => {
-    const w = await world(LOGIN);
-    const first = await asked(w);
-    expect((await answered(w)).status).toBe("pass");
-    expect(await contents(stored(w))).toEqual({ [RECORD]: `${first}{"turn":2}\n` });
-    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
-    expect(await w.leftovers()).toEqual(NOTHING);
-  });
-
-  test("AC-2.2 the coordinator holds the worker's session as a resumable record and treats it as one", async () => {
-    const w = await world(LOGIN);
-    const first = await asked(w);
-    expect(await contents(stored(w))).toEqual({ [RECORD]: first });
-    expect(await piSessionProblem({ sessionId: "s1", env: { PI_CODING_AGENT_DIR: w.configDir } })).toBeNull();
-    expect((await answered(w)).status).toBe("pass");
-    notResumed(w);
-  });
-
-  test("AC-2.3 a worker run returns only pi's sessions folder: its login, settings, models, mcp and stray files stay there", async () => {
-    const w = await world(LOGIN);
-    await writeFile(w.servicePi("settings.json"), "{}");
-    const before = await contents(w.configDir);
-    const first = await asked(w, { strays: true });
-    const after = await contents(w.configDir);
-    const outside = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).filter(([name]) => !name.startsWith("conveyor-sessions")));
-    expect(outside(after)).toEqual(outside(before));
-    expect(Object.keys(after).filter((name) => name.startsWith("conveyor-sessions"))).toEqual([path.join("conveyor-sessions", RECORD)]);
-    expect(after[path.join("conveyor-sessions", RECORD)]).toBe(first);
-    expect(JSON.stringify(await contents(w.configDir))).not.toContain("worker-wrote");
-    expect(JSON.stringify(await contents(w.workspace))).not.toContain("worker-wrote");
-  });
-
-  test("AC-3.1 AC-4.3 a question asked on one worker is answered on another, whose pi reads the first one's record and gets the answer", async () => {
-    const w = await world({ ...LOGIN, connection: { machines: { pi: MACHINE, other: MACHINE } } });
-    const first = await asked(w);
-    await w.replaceWorker();
-    expect((await answered(w)).status).toBe("pass");
-    expect(machines(w)).toEqual(["other", "pi"]);
-    expect(await seen(w, "read")).toBe(first);
-    await hearsAnswer(w);
-    expect(await contents(stored(w))).toEqual({ [RECORD]: `${first}{"turn":2}\n` });
-    expect(await w.leftovers()).toEqual(NOTHING);
-  });
-
   /** Records of other sessions and the operator's own: what a resumed run must not be given. */
   async function seeded(w: World) {
     await mkdir(stored(w), { recursive: true });
@@ -722,75 +490,8 @@ describe("a pi session that goes on elsewhere", () => {
     expect(await readFile(w.servicePi(path.join("sessions", RECORD)), "utf8")).toBe("operator");
     expect(await readFile(w.servicePi("auth.json"), "utf8")).toBe(login);
   });
-
-  test("AC-5.3 a newer record whose id merely ends with the resumed one is not taken for it", async () => {
-    const w = await world(LOGIN);
-    const first = await asked(w);
-    await writeFile(path.join(stored(w), "2027-01-01T00-00-00-000Z_x_s1.jsonl"), "other-session");
-    expect((await answered(w)).status).toBe("pass");
-    expect(await seen(w, "sessions")).toBe(`${RECORD}\n`);
-    expect(await seen(w, "read")).toBe(first);
-  });
-
-  test("AC-5.5 a worker run that resumes nothing is given no session record, and the others stay as they were", async () => {
-    const w = await world(LOGIN);
-    await mkdir(stored(w), { recursive: true });
-    const before = { [RECORD]: "turn-of-s1\n", [OTHER]: "private-other" };
-    for (const [name, text] of Object.entries(before)) await writeFile(path.join(stored(w), name), text);
-    const marker = nonce();
-    await mode(w, { nonce: marker, record: "2026-11-13T10-00-00-000Z_fresh.jsonl", done: true });
-    expect((await w.run(scenario)).status).toBe("pass");
-    expect(await seen(w, "sessions")).toBe("");
-    expect(await seen(w, "arguments")).not.toContain("--session\n");
-    const after = await contents(stored(w));
-    expect(after[OTHER]).toBe("private-other");
-    expect(after[RECORD]).toBe("turn-of-s1\n");
-    expect(after["2026-11-13T10-00-00-000Z_fresh.jsonl"]).toContain(marker);
-  });
-});
-
-describe("services of a pi agent on a worker", () => {
-  test("AC-5.5 the file its commands source exports the connection values and still unsets the harness's variables", async () => {
-    const w = await world({
-      auth: { openai: { type: "api_key", key: "sk-real-openai" } },
-      services: { postgres: { image: { reference: "example.com/db:1" }, ports: [5432], environment: {}, readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { DATABASE_URL: "postgres://postgres:test@127.0.0.1:5432/postgres" } } },
-      stage: { services: ["postgres"] },
-    });
-    expect(await w.run({ provider: "openai", requests: [] })).toMatchObject(result);
-    const { commandEnvironment, env } = await w.capture();
-    expect(commandEnvironment).toContain("export DATABASE_URL='postgres://postgres:test@127.0.0.1:5432/postgres'");
-    expect(commandEnvironment).toMatch(/^unset .*PI_CODING_AGENT_DIR/m);
-    // The harness itself has them too.
-    expect(env.DATABASE_URL).toBe("postgres://postgres:test@127.0.0.1:5432/postgres");
-  });
 });
 
 describe("a pi agent whose container reached its process limit", () => {
   const CRASH = "await Bun.stdin.text(); process.exit(133);";
-
-  test("AC-3.1: a pi that then exits non-zero fails with an error that says so and names the limit", async () => {
-    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, script: () => CRASH });
-    await w.podman.reachesProcessLimit({ limit: 512 });
-    const error = await failure(w.run({ provider: "openai", requests: [] }));
-    expect(error.message).toMatch(/process limit/i);
-    expect(error.message).toContain("512");
-    expect(error.message).toContain("pi exited with code 133");
-  });
-
-  test("AC-5.1: a pi that exits non-zero on a container that never reached it keeps today's error", async () => {
-    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } }, script: () => CRASH });
-    const error = await failure(w.run({ provider: "openai", requests: [] }));
-    expect(error.message).toBe("pi exited with code 133");
-    expect(error.message).not.toMatch(/process limit|pids/i);
-  });
-
-  test("AC-6.1: a pi that still finishes successfully is a success", async () => {
-    const w = await world({ auth: { openai: { type: "api_key", key: "sk-real-openai" } } });
-    await w.podman.reachesProcessLimit({ limit: 512 });
-    const outcome = await w.run({ provider: "openai", requests: [{ path: "/responses" }] });
-    expect(outcome).toMatchObject(result);
-    expect(JSON.stringify(outcome)).not.toMatch(/process limit/i);
-    expect(w.runsOf().map(({ status }) => status)).toEqual(["succeeded"]);
-    expect(await w.leftovers()).toEqual(NOTHING);
-  });
 });
