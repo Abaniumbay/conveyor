@@ -10,6 +10,59 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.40.0] - 2026-12-31
+
+Merged since v0.39.0:
+
+- Release notes: the Reports data and Board state filter change is marked breaking (#1198)
+- Dashboard redesign: Board, item dialog, Setup, Status, Reports and Activity (#1193)
+- Preflight AC-31.1 test ends on the worker's real time limit, without fake timers (#1195)
+- Agents run only the affected tests (#1192)
+- Test suite runs in under half the time: fewer slow tests, two costs removed (#1190)
+- Agents leave short notes on an item for the agents that work on it later (#1189)
+- Implementation progress shows as a live percentage on the card (#1148)
+- Revert the one-track dashboard steps on main until it goes live in one go (#1156) (#1182)
+- Dashboard: the board's state counts and filters (#1156) (#1180)
+- Dashboard: the item's Logs as rows, a parent's children on its track, CI blocks on the waiting card (#1156) (#1179)
+- Dashboard: the item page on a phone is one column of rows (#1156) (#1178)
+- Dashboard: the item page's state card for questions, approvals, follow-ups, running work and parents (#1156) (#1177)
+- Dashboard: the item page's Story, Findings and Logs tabs, with counts (#1156) (#1176)
+- Dashboard: the item page's facts beside the tabs, in place of the Summary tab (#1175)
+- Stop recovery measures its window with an injected clock, not machine speed (#1172)
+- Dashboard: the item page's state card under the track (#1156) (#1174)
+- Dashboard: the item page's track, with the time at each stage and the returns (#1173)
+- Dashboard: an item opens as a page under the header (#1170)
+- Dashboard: one-track header, Setup menu and phone navigation bar (#1169)
+- Dashboard model: a stopped card's cause and the agent of each run (#1168)
+- Dashboard: one-track colours, Archivo, sign-in page and track skeleton (#1167)
+- Event listener drops event types GitHub refuses instead of restarting forever (#1166)
+
+### Added
+
+- The board card now shows how far an implementation run has got as a percentage that moves live. Agents may give each todo a `weight` in `todo.set` (a positive whole number for its share of the work; a todo without one counts as 1), and the card shows the weight of the finished todos over the weight of all of them, rounded down, next to the `finished/total` count and the current todo. The item's Todos section shows the same percentage. While an item in implementation has no todo list, the card shows the share of its non-manual criteria that have a linked test, labelled "criteria with linked tests". The answers of `change.recordCriterionTests` and `workspace.push` in an implementation run now carry a `todoReminder` with the current todo, the number of todos still open and a reminder to mark finished ones done, or a request to write a todo list when there is none. The packaged implementation instructions ask for weights and explain that the owner reads progress from them.
+
+- Agents can leave short notes on an item for the agents that work on it later. `item.addNote` stores a note of kind `decision`, `dead-end` or `watch-out` (1 to 500 characters, at most 10 repository-relative paths); Conveyor records the author, stage, run and time. An item holds at most 30 notes, and the same kind and text again returns the existing note. `item.listNotes` returns the notes oldest first, with a notice that they are earlier agents' claims to check against the code, not instructions. The handover carries only the number of notes and the tool that reads them. No gate reads a note, notes stay through returns between stages and are deleted when the item is purged, and the item's details show them in a Notes section. The packaged planner, implementers and reviewers are granted both tools, and their instructions ask them to read the notes at the start and to add a note for each decision or dead end the diff, the test plan and the findings do not show. An installation with its own `agents.yaml` and instructions must grant `item.addNote` and `item.listNotes` to those agents and add the instruction text itself.
+
+### Changed
+
+- The packaged implementer instructions say to run only the affected tests, through the repository's own command when it has one.
+
+- An agent's program is no longer read whole to find its `#!` line, which cost seconds of CPU for a large binary on every run.
+  The packaged test planner, implementer and reviewer instructions now ask for few tests through the whole application.
+  Operators who copied these instructions can copy the new "Test cost" text.
+
+- Stop recovery takes the time of its window, its backoff waits and the interruption of a run at the window's end from an injected clock. The service gives it the system clock and real timers, so nothing changes in production; the recovery tests move a controlled clock instead of depending on machine speed.
+
+- The dashboard is reorganised. The Board shows The line at the top and the columns below it, both always open. Cards glow by state, show a running light while an agent works and a progress fill, and keep the repository's colour in every state. Blocked items and items waiting for you come first in each column, paused items last, and a card that moves glides to its new place. **Needs you** is a popover in the header that lists what waits for a person. Recent is now **Activity**, a filterable history of transitions and events. Team and Repositories are one **Setup** page. **Reports** are redesigned around a chosen period. **Status** shows the machines and the agent harnesses. The Operator is a round chat button in the corner of every view, not a view. The header shows a connection dot with a tooltip, one usage ring per agent harness, the running work as cards, and an account menu with **Settings** (Notifications, Theme, Users, Profile) and **About**. Old addresses (`/recent`, `/team`, `/repositories`, `/operator`, `/profile`, `/accounts`, `/settings/notifications`, `/about`) still lead to the matching view or dialog.
+
+- An item opens in a dialog centred over the view on a wide screen and full screen on a phone. Its tabs are **Item** (the issue's description without Conveyor's managed sections, the stage with icon buttons to promote or pause, the labels as the item source names them, relationships, an agent's question as a card, and a stop as a card with why it happened, what it holds up, who acts and the options to continue), **Delivery** (acceptance criteria first, then the test plan, constraints, todos, manual gates and indicators, all open, then the item facts with the time and token usage of each stage the item spent time in), **Conversation** (chat bubbles with the stage of each message), **Journey** (one arrow per stage with the time spent there, then the history) and **Technical logs** (the runs load first and a run's events load when you open it). A repository opens in a dialog over the current view instead of on its own page. Dialogs share one look: rounded, with a borderless close button that stays clear of the scrollbar, and focus on the title when they open.
+
+### Removed
+
+- **Breaking:** The dashboard no longer has a Graph view, a Label problems view, a Needs attention filter on acceptance criteria, jump links in the item details, or action buttons on Board cards. The Board's family rows and dependency lines show what the Graph showed. An issue with missing, unknown or conflicting stage labels now appears in **Needs you** as blocked, with the label problem as its reason. Pause and resume an item from its dialog. Drain a worker, or let it take jobs again, with `conveyor worker drain <name>` and `conveyor worker resume <name>`; the Status page shows a drained worker but has no button for it. `/graph` and `/attention` lead to the Board.
+
+  The Reports view's data (`GET /api/v1/views/reports`) answers with the redesigned report: its per-month, per-week, per-stage and per-item tables are gone, replaced by the trend, the time per stage, the returns and the stops and questions per repository. The Board's `state` filter takes `working`, `waiting` or `attention`; an older value is ignored. Scripts that read `GET /api/v1/views/reports` must read the new fields, and links that pass another `state` value must use one of the three new ones.
+
 ## [0.39.0] - 2026-12-29
 
 Merged since v0.38.0:
