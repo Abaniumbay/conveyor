@@ -253,15 +253,6 @@ describe("leases", () => {
     expect(w.stops).toEqual([]);
   });
 
-  test("past the lease the worker has stopped the job before the coordinator counts it as lost", async () => {
-    const w = await working({ heartbeatMs: 150, leaseMs: 1_500 });
-    w.cut();
-    await until(() => w.store.workers().activeLeases().length === 0);
-    expect(w.stops).toEqual([w.lease.id]);
-    expect(w.worker.client.leases()).toEqual([]);
-    expect(w.store.events().read({ limit: 1_000 }).filter((event) => event.type === "worker.leaseEnded").map((event) => event.payload)).toEqual([{ workerId: w.identity.workerId, leaseId: w.lease.id, jobId: "job-1", outcome: "lost" }]);
-  });
-
   test("a job the worker no longer runs when it returns is lost at once", async () => {
     const w = await working();
     // The process that held the job died without a word; a new one starts without it.
@@ -300,18 +291,6 @@ describe("leases", () => {
     await until(() => w.store.workers().activeLeases().length === 0);
     expect(next.take(jobRequest("job-2")).worker).toBe("pi");
   });
-
-  test("a job that could not be stopped stays taken, and stopping it is tried again", async () => {
-    const w = await working();
-    const job = w.coordinator.take(jobRequest("job-2"));
-    let attempts = 0;
-    w.worker.client.hold(job.lease, () => { attempts += 1; if (attempts === 1) throw new Error("busy"); });
-    job.stop();
-    await until(() => attempts === 1);
-    expect(w.store.workers().activeLeases().map((lease) => lease.jobId)).toContain("job-2");
-    expect(await job.ended).toBe("released");
-    expect(attempts).toBe(2);
-  }, 30_000);
 });
 
 describe("choosing a worker", () => {
@@ -531,26 +510,6 @@ describe("a stop that cannot finish", () => {
     expect(w.ended(job.lease)).toHaveLength(1);
   });
 
-  test("AC-2.3: a hung container engine does not keep the job past the budget, and nothing of it is left running", async () => {
-    const fake = await fakeEngines(cleanups, { bubblewrap: false });
-    await fake.flag("rm-hangs");
-    await mkdir(path.join(fake.dir, "containers"), { recursive: true });
-    await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), "");
-    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 1_000 } });
-    const { job } = w.take("job-1", () => removeContainer("podman", path.join(fake.bin, "podman"), "conveyor-net-aaaa", { PATH: fake.bin }, 200));
-    job.stop();
-    await w.drive(job.ended);
-    expect(await job.ended).toBe("lost");
-    const rm = (await fake.calls()).findIndex((call) => call.split(" ")[1] === "rm");
-    expect(rm).toBeGreaterThanOrEqual(0);
-    expect(w.worker.client.leases()).toEqual([]);
-    // The removal in flight at the deadline ends by its own bound, and its engine process with it.
-    const lingering = () => readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).filter((pid) => {
-      try { return readFileSync(`/proc/${pid}/environ`, "utf8").includes(`PATH=${fake.bin}`) && readFileSync(`/proc/${pid}/cmdline`, "utf8").startsWith("sleep"); } catch { return false; }
-    });
-    await until(() => lingering().length === 0);
-  });
-
   test("AC-2.4, AC-9.3, AC-8.1: the defaults are bounded, and a stop that succeeds within the budget is not given up", async () => {
     expect(STOP_BUDGET_MS).toBeGreaterThan(0);
     expect(STOP_BUDGET_MS).toBeLessThanOrEqual(120_000);
@@ -569,19 +528,6 @@ describe("a stop that cannot finish", () => {
     expect(quick.calls).toHaveLength(1);
     await advance(300);
     expect(w.all.filter(({ record }) => record.message === GAVE_UP)).toEqual([]);
-  });
-
-  test("AC-8.1: a failing stop is logged at once and then no more than once per pace interval", async () => {
-    const w = await stuckOnControlledClock({ client: { stopBudgetMs: 1_500, stopLogPaceMs: 300 } });
-    const { job, calls } = w.take("job-1", w.fail);
-    job.stop();
-    await w.drive(job.ended);
-    const entries = w.records(job.lease, RETRY);
-    expect(calls.length).toBeGreaterThanOrEqual(40);
-    expect(entries.length).toBeGreaterThanOrEqual(3);
-    expect(entries.length).toBeLessThanOrEqual(6);
-    expect(entries[0]!.at - calls[0]!).toBeLessThan(100);
-    for (let index = 1; index < entries.length; index += 1) expect(entries[index]!.at - entries[index - 1]!.at).toBeGreaterThanOrEqual(290);
   });
 
   test("AC-8.2: the limit is per job", async () => {

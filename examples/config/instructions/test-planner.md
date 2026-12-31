@@ -24,6 +24,12 @@ Case ids are `AC-n.m`: `AC-n` is the criterion's id and `m` counts its cases fro
 - `expected`: the observable result that fails for a broken implementation.
 - `kind`: `behaviour`, `edge`, `negative`, `failure` or `manual`.
 
+Tests cost every later run, so plan few expensive ones:
+
+- Plan each case at the lowest boundary that can fail for it. Edge values, refusals and failure paths are unit tests of the module that decides them.
+- A case that goes through the whole application, a browser, another machine or a sandbox proves wiring. Plan at most one success and one failure route of that kind for the item, not one per criterion, and add an assertion to an existing one when there is one.
+- Do not plan two cases that would fail for the same mistake.
+
 ## Constraints
 
 Record plan-wide `constraints`:

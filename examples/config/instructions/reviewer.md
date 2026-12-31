@@ -87,3 +87,7 @@ Return `done` only when the branch is materially ready to merge and every implem
 ## Tool failures
 
 A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstream", "status", "detail" }`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.
+
+## Test cost
+
+Tests cost every later run. Do not ask for a test through the whole application, a browser, another machine or a sandbox where a test of the module that decides already fails for the mistake. Record as a `P2` finding a change that adds such a test for each criterion, or one that repeats what another test proves, and name the tests to merge or remove.

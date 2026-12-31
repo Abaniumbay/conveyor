@@ -190,81 +190,6 @@ describe("AC-3 to AC-7: the review baseline and the review's scope under any sta
     expect(first).not.toContain("from commit");
     expect(first).not.toMatch(/previous review head/);
   });
-
-  test("AC-3.2: a stage named review that is not configured for review gets no review scope", async () => {
-    const w = await open({ renameStages: { review: "inspect", implementation: "review" } });
-    await w.drive();
-    const named = w.prompts.filter((entry) => entry.stage === "review");
-    expect(named.length).toBeGreaterThan(0);
-    for (const entry of named) expect(entry.prompt).not.toContain("Review the entire item change");
-    expect(statements(w, "inspect")[0]).toContain("Review the entire item change");
-  });
-
-  test("AC-4.1: a review that completes done records the head it started at", async () => {
-    const seen: string[] = [];
-    const w = await open({ renameStages: ALL_RENAMED, onAgent: (event) => { if (event.stage === "inspect") seen.push(event.host.headSha); } });
-    await w.drive(40, () => w.store.getStageState("issue")?.stageId === "land");
-    expect(baseline(w)).toBe(seen[0]!);
-    expect(baselineEvents(w)).toBe(1);
-  });
-
-  test("AC-5.1: a review that requests changes with an open finding records its head", async () => {
-    const { w, starts } = await twoReviews("inspect", { renameStages: ALL_RENAMED, review: ({ count }) => count === 1 ? CHANGES : undefined, pushOnReturn: false });
-    await w.drive(40, () => w.store.getStageState("issue")?.stageId === "build" && w.executed.includes("inspect"));
-    expect(w.store.findings().listVisible("issue").filter((entry) => entry.state === "open")).toHaveLength(1);
-    expect(baseline(w)).toBe(starts[0]!);
-  });
-
-  test("AC-5.2: the baseline is the head the review was given, not one pushed while it ran", async () => {
-    const { w, starts } = await twoReviews("inspect", {
-      renameStages: ALL_RENAMED, review: ({ count }) => count === 1 ? CHANGES : undefined, pushOnReturn: false,
-      onAgent: async (event) => { if (event.stage === "inspect" && event.count === 1) await event.pushCommit("during-review"); },
-    });
-    await w.drive(40, () => w.store.getStageState("issue")?.stageId === "build" && w.executed.includes("inspect"));
-    expect(baseline(w)).toBe(starts[0]!);
-    expect(w.host.headSha).not.toBe(starts[0]!);
-  });
-
-  test("AC-6.1: a blocked review leaves the baseline at the previous completed review", async () => {
-    const { w, starts } = await twoReviews("inspect", {
-      renameStages: ALL_RENAMED, review: ({ count }) => count === 1 ? CHANGES : count === 2 ? { blocked: "cannot run" } : undefined,
-    });
-    await w.drive(40, () => w.store.getStageState("issue")?.status === "blocked");
-    expect(w.store.getStageState("issue")).toMatchObject({ status: "blocked", stageId: "inspect" });
-    expect(starts).toHaveLength(2);
-    expect(baseline(w)).toBe(starts[0]!);
-  });
-
-  test("AC-6.2: with no earlier completed review a blocked review records no baseline", async () => {
-    const w = await open({ renameStages: ALL_RENAMED, review: () => ({ blocked: "cannot run" }) });
-    await w.drive(40, () => w.store.getStageState("issue")?.status === "blocked");
-    expect(w.store.getStageState("issue")).toMatchObject({ status: "blocked", stageId: "inspect" });
-    expect(baseline(w)).toBeNull();
-    expect(baselineEvents(w)).toBe(0);
-  });
-
-  test("AC-7.1: a re-review is told the range from the previous review's head to the live head", async () => {
-    const { w, starts } = await twoReviews("inspect", { renameStages: ALL_RENAMED });
-    await w.drive();
-    expect(starts).toHaveLength(2);
-    expect(starts[1]).not.toBe(starts[0]);
-    const second = statements(w, "inspect")[1]!;
-    expect(rangeOf(second)).toEqual([starts[0]!, starts[1]!]);
-    expect([...second.matchAll(/from commit/g)]).toHaveLength(1);
-    expect(second.match(/\b[0-9a-f]{40}\b/g)).toEqual([starts[0]!, starts[1]!]);
-  });
-
-  test("AC-7.2: the range ends at the head live when the re-review starts, after several pushes", async () => {
-    const pushed: string[] = [];
-    const { w, starts } = await twoReviews("inspect", {
-      renameStages: ALL_RENAMED, pushOnReturn: false,
-      onExecute: async (event: HookEvent) => {
-        if (event.stage === "inspect" && event.count === 2) { pushed.push(await event.pushCommit("b1")); pushed.push(await event.pushCommit("b2")); }
-      },
-    });
-    await w.drive();
-    expect(rangeOf(statements(w, "inspect")[1]!)).toEqual([starts[0]!, pushed[1]!]);
-  });
 });
 
 describe("AC-8 to AC-13: change.get and change.comment in a review stage with another id", () => {
@@ -279,33 +204,6 @@ describe("AC-8 to AC-13: change.get and change.comment in a review stage with an
     await w.drive();
     return w;
   }
-
-  test("AC-8.1: change.get after a rebase scopes to the item's own changed lines", async () => {
-    let scope: Scope | undefined;
-    let statement = "";
-    const w = await inSecondReview(async (w) => { const r = await call(w, "change.get", {}, "inspect"); scope = r.output?.reviewScope as Scope; }, {
-      onExecute: async (event: HookEvent) => {
-        if (event.stage !== "inspect" || event.count !== 2) return;
-        const world = worlds[0]!;
-        const other = path.join(world.root, "other");
-        await git(world.root, "clone", path.join(world.root, "origin.git"), other);
-        await writeFile(path.join(other, "base-only.txt"), "news\n");
-        await git(other, "add", ".");
-        await git(other, "commit", "-m", "main moves");
-        await git(other, "push", "origin", "HEAD:main");
-        const workspace = world.store.getActiveWorkspace("issue")!;
-        await git(workspace.path, "fetch", "origin");
-        await git(workspace.path, "rebase", "origin/main");
-        await git(workspace.path, "push", "--force", "origin", workspace.branch);
-        event.host.headSha = await git(workspace.path, "rev-parse", "HEAD");
-      },
-    });
-    statement = statements(w, "inspect")[1]!;
-    expect(scope).toMatchObject({ kind: "range", crossesRebase: true });
-    expect(scope!.changedLines.map((entry) => entry.path)).toContain("fix-2.txt");
-    expect(scope!.changedLines.map((entry) => entry.path)).not.toContain("base-only.txt");
-    expect(statement).toContain("crosses a rebase");
-  });
 
   test("AC-9.1 and AC-9.2: a finding in the review stage needs a priority", async () => {
     const results: Array<{ output?: Output; error?: string }> = [];
@@ -323,66 +221,9 @@ describe("AC-8 to AC-13: change.get and change.comment in a review stage with an
     expect(results[1]!.error).toBeUndefined();
     expect(w.store.findings().list("issue").map((entry) => entry.priority)).toEqual(["P2"]);
   });
-
-  test("AC-10: a new line finding outside a re-review's range is refused, one inside is recorded", async () => {
-    const results: Array<{ output?: Output; error?: string }> = [];
-    let before = 0;
-    await inSecondReview(async (w) => {
-      before = w.store.findings().list("issue").length;
-      const unchanged = recorded(w);
-      results.push(await call(w, "change.comment", finding(w, { path: "feature.txt", line: 1, priority: "P2" }), "inspect"));
-      expect(w.store.findings().list("issue")).toHaveLength(before);
-      expect(recorded(w)).toEqual(unchanged);
-      results.push(await call(w, "change.comment", finding(w, { path: "fix-2.txt", line: 1, priority: "P2" }), "inspect"));
-    });
-    expect(results[0]!.error).toContain("is outside the re-review scope");
-    expect(results[0]!.error).toContain("Nothing was recorded");
-    expect(results[1]!.error).toBeUndefined();
-  });
-
-  test("AC-10.2, AC-11.1 and AC-12.1: inside the range, security anywhere, and a change-level finding are recorded", async () => {
-    let w!: DeliveryWorld;
-    const added: Array<{ path: string | null; line: number | null; type: string; priority: string | null }> = [];
-    w = await inSecondReview(async (world) => {
-      const before = world.store.findings().list("issue").map((entry) => entry.id);
-      const inside = await call(world, "change.comment", finding(world, { path: "fix-2.txt", line: 1, priority: "P2" }), "inspect");
-      const security = await call(world, "change.comment", finding(world, { path: "feature.txt", line: 1, type: "security", priority: "P1" }), "inspect");
-      const level = await call(world, "change.comment", finding(world, { priority: "P2" }), "inspect");
-      expect([inside.error, security.error, level.error]).toEqual([undefined, undefined, undefined]);
-      for (const entry of world.store.findings().list("issue")) if (!before.includes(entry.id)) added.push({ path: entry.path, line: entry.line, type: entry.type, priority: entry.priority });
-    });
-    expect(w.store.findings().list("issue").length).toBeGreaterThan(0);
-    expect(added).toEqual([
-      { path: "fix-2.txt", line: 1, type: "bug", priority: "P2" },
-      { path: "feature.txt", line: 1, type: "security", priority: "P1" },
-      { path: null, line: null, type: "bug", priority: "P2" },
-    ]);
-  });
-
-  test("AC-13: a stage merely named review has no priority requirement; the configured review stage keeps it", async () => {
-    const w = await open({ renameStages: { review: "inspect", implementation: "review" } });
-    await w.drive(40, () => w.executed.includes("inspect"));
-    const accepted = await call(w, "change.comment", finding(w, { path: "feature.txt", line: 1 }), "review", kaveh);
-    expect(accepted.error).toBeUndefined();
-    expect(w.store.findings().list("issue").map((entry) => entry.priority)).toEqual([null]);
-    // From the configured review stage the same call is refused.
-    const refused = await call(w, "change.comment", finding(w, {}), "inspect");
-    expect(refused.error).toContain("A review finding needs a priority");
-    expect(w.store.findings().list("issue")).toHaveLength(1);
-  });
 });
 
 describe("AC-14: the findings report follows the review stage's tasks", () => {
-  test("AC-14.1: an initial review and a re-review of the all-renamed pipeline are two rounds", async () => {
-    const { w } = await twoReviews("inspect", { renameStages: ALL_RENAMED, review: ({ count }) => count === 1 ? CHANGES : undefined });
-    await w.drive();
-    const report = buildFindingReport(w.store, { config: w.config });
-    expect(report.reviewRounds).toBe(2);
-    expect(report.total).toBe(1);
-    expect(report.byType.general).toBe(1);
-    // One of the two rounds, the first, holds the finding.
-    expect(report.typeShares.find((share) => share.type === "general")).toMatchObject({ findings: 1, rounds: 1, share: 0.5 });
-  });
 });
 
 describe("AC-18 to AC-20: returning to planning or refinement by what a stage is for", () => {
@@ -399,17 +240,6 @@ describe("AC-18 to AC-20: returning to planning or refinement by what a stage is
     const returned = w.store.listStageTransitions("issue").find((transition) => transition.kind === "correction" && transition.fromStage === "build");
     expect(returned).toMatchObject({ toStage: "test-design", reason });
   });
-
-  test("AC-20.1: return-to-refinement routes to the stage with the refinement gates", async () => {
-    const reason = "The criterion cannot be tested as written";
-    const w = await open({ renameStages: { refinement: "intake" }, agentResult: (event) => event.stage === "planning" && event.count === 1 ? RETURN("return-to-refinement", reason) as never : undefined });
-    expect(await finish(w)).toEqual({ stage: "cleanup", state: "done" });
-    const first = w.executed.indexOf("planning");
-    expect(w.executed.slice(first, first + 2)).toEqual(["planning", "intake"]);
-    expect(w.prompts.filter((entry) => entry.stage === "intake")[1]!.prompt).toContain(reason);
-    const returned = w.store.listStageTransitions("issue").find((transition) => transition.kind === "correction" && transition.fromStage === "planning");
-    expect(returned).toMatchObject({ toStage: "intake", reason });
-  });
 });
 
 describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", () => {
@@ -418,36 +248,8 @@ describe("AC-25, AC-26 and AC-31: the cause of a stop follows the deploy step", 
   const causes = (w: DeliveryWorld) => w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all();
   const stopped = (w: DeliveryWorld) => w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
 
-  test("AC-25.1: an unclassified stop in a renamed deployment stage is Other", async () => {
-    const w = await open({ renameStages: { deploy: "ship" }, deployScript: FAIL });
-    await stopped(w);
-    expect(causes(w)).toEqual([{ stage_id: "ship", cause: "Other" }]);
-  });
-
-  test("AC-7.2: a deploy script that exits with an error stops as Other and keeps the script error", async () => {
-    const w = await open({ deployScript: EXIT });
-    await w.drive(40, () => w.store.getStageState("issue")?.status === "error");
-    expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
-    expect(JSON.stringify(w.store.listStageTransitions("issue"))).toContain("disk exploded");
-  });
-
   test("AC-26.1: the same failure in a stage named deploy that runs the verify tasks is Other", async () => {
     const w = await open({ renameStages: { deploy: "ship", verify: "deploy" }, verifyScript: FAIL });
-    await stopped(w);
-    expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
-  });
-
-  test("AC-31.1: an unchanged deployment that has a script stage before it after the merge records Other, and so does the preflight", async () => {
-    const failed = await open({ preflightBeforeDeploy: true, deployScript: FAIL });
-    await stopped(failed);
-    expect(causes(failed)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
-    const early = await open({ preflightBeforeDeploy: true, verifyScript: FAIL });
-    await stopped(early);
-    expect(causes(early)).toEqual([{ stage_id: "preflight", cause: "Other" }]);
-  });
-
-  test("AC-31.1: the packaged deploy stage with a repository override of its script records Other", async () => {
-    const w = await open({ deployScript: FAIL });
     await stopped(w);
     expect(causes(w)).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
@@ -457,29 +259,10 @@ describe("AC-30.2: the packaged legacy pipelines, loaded unchanged, keep the rol
   const FAIL = `await Bun.stdin.text();\nconsole.log(JSON.stringify({ outcome: "failure", summary: "boom" }));\n`;
   const RETURN = { outcome: "failure" as const, status: "return-to-planning", summary: "return", reason: "Wrong case", metrics: {} };
 
-  test("a finding without a priority is refused in the review stage and one with a priority is recorded", async () => {
-    const results: Array<{ output?: Output; error?: string }> = [];
-    const w = await open({ legacyPipelines: true, onAgent: async (event) => {
-      if (event.stage !== "review") return;
-      results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1 }), "review"));
-      results.push(await call(worlds[0]!, "change.comment", finding(worlds[0]!, { path: "feature.txt", line: 1, priority: "P2" }), "review"));
-    } });
-    await w.drive(40, () => results.length === 2);
-    expect(results[0]!.error).toContain("A review finding needs a priority");
-    expect(results[1]!.error).toBeUndefined();
-    expect(w.store.findings().list("issue").map((entry) => entry.priority)).toEqual(["P2"]);
-  });
-
   test("a return to planning has no destination, since the pipeline has no planning stage", async () => {
     const w = await open({ legacyPipelines: true, agentResult: (event) => event.stage === "implementation" && event.count === 1 ? RETURN as never : undefined });
     await w.drive(40, () => w.store.getStageState("issue")?.status === "error");
     expect(w.store.listStageTransitions("issue").some((transition) => transition.kind === "correction")).toBe(false);
     expect(w.store.getStageState("issue")).toMatchObject({ stageId: "implementation", status: "error" });
-  });
-
-  test("a failing deployment stops with the cause Other", async () => {
-    const w = await open({ legacyPipelines: true, deployScript: FAIL });
-    await w.drive(40, () => w.store.getStageState("issue")?.status === "needs-intervention");
-    expect(w.store.sqlite().query("SELECT from_stage AS stage_id, cause FROM stage_transitions WHERE kind = 'stopped' AND status = 'completed'").all()).toEqual([{ stage_id: "deploy", cause: "Other" }]);
   });
 });

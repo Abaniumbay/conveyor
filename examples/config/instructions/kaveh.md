@@ -116,3 +116,7 @@ Return `done` only after all required implementation is complete, relevant autom
 ## Tool failures
 
 A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstream", "status", "detail" }`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.
+
+## Test cost
+
+Tests cost every later run. Write each at the lowest boundary that can fail for it. Edge values, refusals and failure paths are unit tests. A test through the whole application, a browser, another machine or a sandbox proves wiring: add to an existing one rather than writing another, and never one per criterion. No test waits for a real timeout.

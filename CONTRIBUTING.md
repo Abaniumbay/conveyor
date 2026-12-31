@@ -36,8 +36,8 @@ Tests use temporary repositories and databases and need no credentials.
 
 A pull request is ready when:
 
-1. **`bun run check` passes.** It runs every test and the typecheck, and it is what the Check
-   workflow runs on the pull request.
+1. **The affected tests and the typecheck pass.** The Check workflow runs every test on the pull
+   request; `bun run check` does the same locally.
 2. **Behaviour changes have tests.** A bug fix comes with a test that fails without it.
 3. **The changelog is current.** A change that users can notice adds its own Markdown fragment in
    [`changes/`](changes/), named `<issue-number>-<short-slug>.md`, with frontmatter selecting

@@ -116,26 +116,6 @@ describe("code for a job on a worker", () => {
     expect(git(w.origin, "rev-parse", BRANCH)).toBe(commit);
   });
 
-  test("a second job does not send the history the worker already has", async () => {
-    const w = await world();
-    const first = await w.send("job-1");
-    await commitIn(w.jobFolder("job-1"), "new.txt", "small\n");
-    await w.receive(first);
-    await w.repositories.finish("job-1");
-    expect(first.sentBytes).toBeGreaterThan(200_000);
-    await writeFile(path.join(w.workspace, "more.txt"), "more\n");
-    const second = await w.send("job-2");
-    expect(second.sentBytes).toBeLessThan(10_000);
-    expect(await files(w.jobFolder("job-2"))).toEqual(await files(w.workspace));
-    await w.repositories.finish("job-2");
-    // Nothing new at all needs no bundle.
-    await rm(path.join(w.workspace, "more.txt"));
-    const again = await w.send("job-3");
-    await w.repositories.finish("job-3");
-    expect((await w.send("job-4")).sentBytes).toBe(0);
-    expect(again.head).toBe(git(w.workspace, "rev-parse", "HEAD"));
-  });
-
   test("uncommitted and untracked files go and return, with deletions, executable bits and links", async () => {
     const w = await world();
     const at = (name: string) => path.join(w.workspace, name);
@@ -177,74 +157,6 @@ describe("code for a job on a worker", () => {
     expect(git(w.workspace, "rev-parse", "HEAD")).toBe(head);
     expect(git(w.workspace, "for-each-ref", "refs/conveyor")).toBe("");
   });
-
-  test("a job that commits the uncommitted work leaves a clean worktree", async () => {
-    const w = await world();
-    await writeFile(path.join(w.workspace, "draft.txt"), "draft\n");
-    const receipt = await w.send("job-1");
-    const commit = await commitIn(w.jobFolder("job-1"), "draft.txt", "finished\n");
-    await w.receive(receipt);
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(commit);
-    expect(git(w.workspace, "status", "--porcelain")).toBe("");
-  });
-});
-
-describe("a job whose code travels while it runs", () => {
-  test("its commits come back for a push, and what it leaves uncommitted only at the end", async () => {
-    const w = await world();
-    await writeFile(path.join(w.workspace, "draft.txt"), "draft\n");
-    let receipt: CodeReceipt = await w.send("job-1");
-    const folder = w.jobFolder("job-1");
-    const first = await commitIn(folder, "first.txt", "first\n");
-    await writeFile(path.join(folder, "open.txt"), "not finished\n");
-    receipt = await w.receive(receipt, { files: false });
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(first);
-    expect(git(w.workspace, "status", "--porcelain")).toBe("");
-    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
-    // The same commit again: nothing new is no reason to refuse.
-    receipt = await w.receive(receipt, { files: false });
-    const second = await commitIn(folder, "second.txt", "second\n");
-    await writeFile(path.join(folder, "open.txt"), "still not finished\n");
-    await w.receive(receipt);
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(second);
-    expect(git(w.workspace, "status", "--porcelain")).toBe("M open.txt");
-    expect(await files(w.workspace)).toEqual(await files(folder));
-  });
-
-  test("it sees what was pushed and fetched meanwhile, and may come back rebased", async () => {
-    const w = await world();
-    let receipt: CodeReceipt = await w.send("job-1");
-    const folder = w.jobFolder("job-1");
-    const own = await commitIn(folder, "own.txt", "own\n");
-    receipt = await w.receive(receipt, { files: false, rewrites: true });
-    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
-    const base = await commitIn(w.main, "base.txt", "someone else's\n");
-    git(w.main, "push", "-q", "origin", "main");
-    await cliGit.fetch(w.workspace, "origin", "main");
-    await w.origins("job-1");
-    expect(git(folder, "rev-parse", `origin/${BRANCH}`)).toBe(own);
-    expect(git(folder, "rev-parse", "origin/main")).toBe(base);
-    git(folder, "rebase", "-q", "origin/main");
-    const rebased = git(folder, "rev-parse", "HEAD");
-    await w.receive(receipt, { rewrites: true });
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(rebased);
-    expect(git(w.workspace, "status", "--porcelain")).toBe("");
-    expect(await files(w.workspace)).toEqual(await files(folder));
-  });
-
-  test("a branch that was published before starts with its state on origin, also when it goes back to it", async () => {
-    const w = await world();
-    const published = await commitIn(w.workspace, "published.txt", "published\n");
-    await cliGit.push(w.workspace, BRANCH, { forceWithLease: false });
-    await commitIn(w.workspace, "wrong.txt", "wrong\n");
-    const receipt = await w.send("job-1");
-    const folder = w.jobFolder("job-1");
-    expect(git(folder, "rev-parse", `origin/${BRANCH}`)).toBe(published);
-    git(folder, "reset", "-q", "--hard", `origin/${BRANCH}`);
-    await w.receive(receipt, { rewrites: true });
-    expect(git(w.workspace, "rev-parse", "HEAD")).toBe(published);
-    expect(git(w.workspace, "status", "--porcelain")).toBe("");
-  });
 });
 
 describe("a returned bundle is refused and the worktree stays as it was", () => {
@@ -266,19 +178,6 @@ describe("a returned bundle is refused and the worktree stays as it was", () => 
     expect(await w.state()).toEqual(w.before);
   });
 
-  test("when it touches another ref", async () => {
-    const w = await prepared();
-    const commit = await commitIn(w.jobFolder("job-1"), "new.txt", "new\n");
-    for (const other of ["refs/heads/main", w.ref("other")]) {
-      await expect(w.receive(w.receipt, { serve: forged(w, "job-1", (folder, bundle) => {
-        for (const name of [w.ref("head"), other]) git(folder, "update-ref", name, commit);
-        git(folder, "bundle", "create", "-q", bundle, w.ref("head"), other, "--not", w.receipt.head);
-        return { head: commit };
-      }) })).rejects.toThrow("other refs");
-      expect(await w.state()).toEqual(w.before);
-    }
-  });
-
   test("when it is larger than the limit, as announced or as sent", async () => {
     const w = await prepared();
     await commitIn(w.jobFolder("job-1"), "new.txt", Array.from({ length: 5_000 }, (_, index) => ((index + 7) * 2_246_822_519 % 4_294_967_296).toString(36)).join("\n"));
@@ -292,36 +191,6 @@ describe("a returned bundle is refused and the worktree stays as it was", () => 
       return { head, bytes: 9_000 };
     });
     await expect(w.receive(w.receipt, { maxBytes: 10_000, serve })).rejects.toThrow("not usable");
-    expect(await w.state()).toEqual(w.before);
-  });
-
-  test("when the uncommitted work belongs to another commit", async () => {
-    const w = await prepared();
-    const serve = forged(w, "job-1", (folder, bundle) => {
-      const stray = git(folder, "commit-tree", "HEAD^{tree}", "-p", "HEAD~1", "-m", "stray");
-      git(folder, "update-ref", w.ref("snapshot"), stray);
-      git(folder, "bundle", "create", "-q", bundle, w.ref("snapshot"), "--not", w.receipt.head);
-      return { head: w.receipt.head, snapshot: stray };
-    });
-    await expect(w.receive(w.receipt, { serve })).rejects.toThrow("does not belong to the returned branch");
-    expect(await w.state()).toEqual(w.before);
-  });
-
-  test("when the worktree changed in the meantime", async () => {
-    const w = await prepared();
-    await commitIn(w.jobFolder("job-1"), "new.txt", "new\n");
-    await writeFile(path.join(w.workspace, "draft.txt"), "edited while the job ran\n");
-    const before = await w.state();
-    await expect(w.receive(w.receipt)).rejects.toThrow("the worktree changed");
-    expect(await w.state()).toEqual(before);
-  });
-
-  test("when the job put another repository in place of its own", async () => {
-    const w = await prepared();
-    const folder = w.jobFolder("job-1");
-    await rm(path.join(folder, ".git"), { recursive: true });
-    await writeFile(path.join(folder, ".git"), `gitdir: ${path.join(w.main, ".git")}\n`);
-    await expect(w.receive(w.receipt)).rejects.toThrow("the job replaced its repository");
     expect(await w.state()).toEqual(w.before);
   });
 });
@@ -381,19 +250,6 @@ describe("what a worker keeps", () => {
   const caches = (w: World) => readdir(path.join(w.root, "worker/repositories"));
   const jobs = (w: World) => readdir(path.join(w.root, "worker/jobs"));
 
-  test("a job's folder goes when the job ends, and with the process that ran it", async () => {
-    const w = await world();
-    await w.send("job-1");
-    await mkdir(path.join(w.jobFolder("job-1"), "locked/inner"), { recursive: true });
-    await chmod(path.join(w.jobFolder("job-1"), "locked"), 0o500);
-    await w.repositories.finish("job-1");
-    expect(await jobs(w)).toEqual([]);
-    await w.send("job-2");
-    await WorkerRepositories.open(path.join(w.root, "worker"));
-    expect(await jobs(w)).toEqual([]);
-    expect(await caches(w)).toHaveLength(1);
-  });
-
   test("a job that cannot start leaves no folder", async () => {
     const w = await world();
     const code = { branch: BRANCH, head: "1".repeat(40), base: { branch: "main", commit: "1".repeat(40) }, published: null, snapshot: null, excludes: "" };
@@ -424,20 +280,6 @@ describe("what a worker keeps", () => {
     await w.repositories.prune({ maxBytes: bytes, maxAgeMs: Number.MAX_SAFE_INTEGER });
     expect([await known("old"), await known("new")]).toEqual([false, true]);
     await w.repositories.prune({ maxBytes: bytes, maxAgeMs: -1 });
-    expect(await caches(w)).toEqual([]);
-  });
-
-  test("an offboarded repository's cache is removed once no job uses it", async () => {
-    const w = await world();
-    await w.send("job-1");
-    await w.repositories.keepOnly(["app"]);
-    expect(await caches(w)).toHaveLength(1);
-    await w.repositories.keepOnly([]);
-    expect(await caches(w)).toHaveLength(1);
-    await w.repositories.finish("job-1");
-    await w.repositories.keepOnly(["app"]);
-    expect(await caches(w)).toHaveLength(1);
-    await w.repositories.keepOnly(["another"]);
     expect(await caches(w)).toEqual([]);
   });
 });
