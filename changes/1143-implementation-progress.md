@@ -1,5 +1,0 @@
----
-section: Added
----
-
-The board card now shows how far an implementation run has got as a percentage that moves live. Agents may give each todo a `weight` in `todo.set` (a positive whole number for its share of the work; a todo without one counts as 1), and the card shows the weight of the finished todos over the weight of all of them, rounded down, next to the `finished/total` count and the current todo. The item's Todos section shows the same percentage. While an item in implementation has no todo list, the card shows the share of its non-manual criteria that have a linked test, labelled "criteria with linked tests". The answers of `change.recordCriterionTests` and `workspace.push` in an implementation run now carry a `todoReminder` with the current todo, the number of todos still open and a reminder to mark finished ones done, or a request to write a todo list when there is none. The packaged implementation instructions ask for weights and explain that the owner reads progress from them.

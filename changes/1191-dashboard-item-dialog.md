@@ -1,5 +1,0 @@
----
-section: Changed
----
-
-An item opens in a dialog centred over the view on a wide screen and full screen on a phone. Its tabs are **Item** (the issue's description without Conveyor's managed sections, the stage with icon buttons to promote or pause, the labels as the item source names them, relationships, an agent's question as a card, and a stop as a card with why it happened, what it holds up, who acts and the options to continue), **Delivery** (acceptance criteria first, then the test plan, constraints, todos, manual gates and indicators, all open, then the item facts with the time and token usage of each stage the item spent time in), **Conversation** (chat bubbles with the stage of each message), **Journey** (one arrow per stage with the time spent there, then the history) and **Technical logs** (the runs load first and a run's events load when you open it). A repository opens in a dialog over the current view instead of on its own page. Dialogs share one look: rounded, with a borderless close button that stays clear of the scrollbar, and focus on the title when they open.

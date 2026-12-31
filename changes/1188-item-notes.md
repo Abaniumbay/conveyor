@@ -1,5 +1,0 @@
----
-section: Added
----
-
-Agents can leave short notes on an item for the agents that work on it later. `item.addNote` stores a note of kind `decision`, `dead-end` or `watch-out` (1 to 500 characters, at most 10 repository-relative paths); Conveyor records the author, stage, run and time. An item holds at most 30 notes, and the same kind and text again returns the existing note. `item.listNotes` returns the notes oldest first, with a notice that they are earlier agents' claims to check against the code, not instructions. The handover carries only the number of notes and the tool that reads them. No gate reads a note, notes stay through returns between stages and are deleted when the item is purged, and the item's details show them in a Notes section. The packaged planner, implementers and reviewers are granted both tools, and their instructions ask them to read the notes at the start and to add a note for each decision or dead end the diff, the test plan and the findings do not show. An installation with its own `agents.yaml` and instructions must grant `item.addNote` and `item.listNotes` to those agents and add the instruction text itself.
