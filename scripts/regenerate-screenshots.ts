@@ -626,10 +626,9 @@ async function stabilize(page: Page): Promise<void> {
     });
   }, DEMO_COORDINATOR_LOAD);
   await page.evaluate(() => document.fonts.ready);
-  // The header shows "Connecting" until the live stream opens; capture only the settled state.
+  // The header's dot spins until the live stream opens; capture only the settled state.
   await page
-    .locator("[data-connection-state]")
-    .filter({ hasText: "Connected" })
+    .locator('[data-server-status][data-connected="true"]')
     .waitFor({ state: "attached", timeout: 10_000 });
   await page.evaluate(() => window.scrollTo(0, 0));
 }
@@ -702,7 +701,7 @@ async function expectNonScrollerContentToFitPhoneViewport(
   width: number,
 ): Promise<void> {
   const outsideViewport = await page.evaluate(() => {
-    const intentionalHorizontalScrollers = ".board,.tabs,.details-tabs,.report-table-wrap,.mini-line,.agent-history ol";
+    const intentionalHorizontalScrollers = ".board,.line ol,.tabs,.details-tabs,.report-table-wrap,.mini-line";
     const root = document.documentElement;
     const previousScrollTop = window.scrollY;
     window.scrollTo({ top: root.scrollHeight });
@@ -773,20 +772,17 @@ async function expectLastChildReachable(
 async function expectStickyDashboard(page: Page, maximumHeight?: number): Promise<void> {
   const bounds = await page.locator(".dashboard-sticky").evaluate((sticky) => {
     const tabs = sticky.querySelector<HTMLElement>(".tabs");
-    const needsYou = sticky.querySelector<HTMLElement>(".needs-you-link");
     const box = sticky.getBoundingClientRect();
     const tabBox = tabs?.getBoundingClientRect();
-    const needsYouBox = needsYou?.getBoundingClientRect();
     return {
       bottom: box.bottom,
       height: box.height,
-      needsYouVisible: !!needsYouBox && needsYouBox.top >= 0 && needsYouBox.bottom <= innerHeight,
       tabsVisible: !!tabBox && tabBox.top >= 0 && tabBox.bottom <= innerHeight,
       top: box.top,
       viewportHeight: innerHeight,
     };
   });
-  if (bounds.top < -1 || bounds.top > 12 || !bounds.tabsVisible || !bounds.needsYouVisible || (maximumHeight !== undefined && bounds.height > maximumHeight)) {
+  if (bounds.top < -1 || bounds.top > 12 || !bounds.tabsVisible || (maximumHeight !== undefined && bounds.height > maximumHeight)) {
     throw new Error(`Dashboard navigation is not sticky and compact: ${JSON.stringify(bounds)}`);
   }
 }
@@ -849,19 +845,19 @@ async function verifyPhoneStickyNavigation(page: Page, baseUrl: string): Promise
   if (headerHeight > 56)
     throw new Error(`Phone dashboard header is taller than 56px: ${headerHeight}px`);
 
-  await page.locator(".server-status > summary").click();
-  await expectReachableElement(page.locator(".server-popover"), "System popover");
-  await expectReachableText(page, "runners");
-  await expectReachableText(page, "Notifications");
-  await page.getByRole("button", { name: "Dark" }).waitFor({ state: "visible" });
-  await page.locator(".server-status > summary").click();
+  await page.locator("[data-needs-you] > summary").click();
+  await expectReachableElement(page.locator(".needs-you-popover"), "Needs you popover");
+  await page.locator("[data-needs-you] > summary").click();
 
   await page.locator(".account-menu > summary").click();
   await expectReachableElement(page.locator(".account-popover"), "Account popover");
-  await page.locator(".account-menu > summary").click();
+  await page.locator('[data-open-dialog="settings"]').click();
+  await page.locator('[data-settings-tab="theme"]').click();
+  await page.getByRole("button", { name: "Dark" }).waitFor({ state: "visible" });
+  await page.keyboard.press("Escape");
 
-  await page.locator('.tabs a[href="/operator"]').click();
-  await page.locator('.tabs a[aria-current="page"]').filter({ hasText: "Operator" }).waitFor({ state: "visible" });
+  await page.locator('.tabs a[href="/setup"]').click();
+  await page.locator('.tabs a[aria-current="page"]').filter({ hasText: "Setup" }).waitFor({ state: "visible" });
   const activeTab = await page.locator('.tabs a[aria-current="page"]').evaluate((tab) => {
     const tabBounds = tab.getBoundingClientRect();
     const tabsBounds = tab.parentElement!.getBoundingClientRect();
@@ -875,15 +871,7 @@ async function verifyPhoneStickyNavigation(page: Page, baseUrl: string): Promise
 }
 
 async function verifyAnchorOffset(page: Page, baseUrl: string): Promise<void> {
-  await page.goto(`${baseUrl}/board#needs-you-heading`, { waitUntil: "networkidle" });
-  await page.locator("#needs-you-heading").waitFor({ state: "visible", timeout: 10_000 });
-  const needsYou = await page.locator("#needs-you-heading").evaluate((heading) => {
-    const sticky = document.querySelector<HTMLElement>(".dashboard-sticky")!;
-    return { headingTop: heading.getBoundingClientRect().top, stickyBottom: sticky.getBoundingClientRect().bottom };
-  });
-  if (needsYou.headingTop < needsYou.stickyBottom)
-    throw new Error(`Needs you anchor landed beneath sticky navigation: ${JSON.stringify(needsYou)}`);
-
+  await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
   await page.locator(".skip-link").focus();
   await page.locator(".skip-link").click();
   const content = await page.locator("#content").evaluate((target) => {
@@ -892,29 +880,13 @@ async function verifyAnchorOffset(page: Page, baseUrl: string): Promise<void> {
   });
   if (content.targetTop < content.stickyBottom)
     throw new Error(`Skip link landed beneath sticky navigation: ${JSON.stringify(content)}`);
-
-  await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
-  await stabilize(page);
-  const stationLink = page.locator("[data-station-link]").first();
-  const stationTarget = await stationLink.getAttribute("href");
-  if (!stationTarget?.startsWith("#"))
-    throw new Error("Expected the board to provide a line-station anchor link.");
-  await stationLink.focus();
-  await page.keyboard.press("Enter");
-  const station = await page.locator(stationTarget).evaluate((target) => {
-    const sticky = document.querySelector<HTMLElement>(".dashboard-sticky")!;
-    return { targetTop: target.getBoundingClientRect().top, stickyBottom: sticky.getBoundingClientRect().bottom };
-  });
-  if (station.targetTop < station.stickyBottom)
-    throw new Error(`Station anchor landed beneath sticky navigation: ${JSON.stringify(station)}`);
 }
 
 async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
   const pages = [
     ["board", "/board"],
-    ["repositories", "/repositories"],
+    ["setup", "/setup"],
     ["repository detail", `/repositories/${encodeURIComponent(PHONE_OVERFLOW_REPOSITORY)}`],
-    ["team", "/team"],
     ["operator", "/operator"],
     ["reports", "/reports?period=all"],
     ["item detail", `/issues/${PHONE_OVERFLOW_REPOSITORY}/6/conversation`],
@@ -930,28 +902,28 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
         await page.locator(".issue-inspector[open]").waitFor({ state: "visible" });
       await expectDocumentToFitPhoneViewport(page, name, width);
       await expectNonScrollerContentToFitPhoneViewport(page, name, width);
+      // The Operator chat stays open for the tab once opened; close it so it does not cover the next page.
+      if (name === "operator") await page.locator("[data-operator-close]").click();
       if (name === "board") {
-        for (const section of ["needs-you", "filters"]) {
-          const toggle = page.locator(`[data-fold-toggle="${section}"]`);
-          if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
-        }
-        await page.getByRole("button", { name: /^Filters/ }).click();
         await expectReachableElement(
-          page.locator('.tabs a[href="/repositories"]'),
-          "Repositories navigation",
+          page.locator('.tabs a[href="/setup"]'),
+          "Setup navigation",
         );
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);
-        await page.getByLabel("Degraded").first().waitFor({ state: "visible", timeout: 10_000 });
+        // The Repository filter marks a repository that cannot sync.
+        await page.locator("[data-filter-menu] summary").click();
+        await page.locator("[data-filter-menu] [aria-label=Degraded]").first().waitFor({ state: "visible", timeout: 10_000 });
+        await page.locator("[data-filter-menu] summary").click();
       }
-      if (name === "repositories" || name === "repository detail") {
+      if (name === "setup" || name === "repository detail") {
         await expectReachableElement(
-          page.locator('.tabs a[href="/repositories"]'),
-          "Repositories navigation",
+          page.locator('.tabs a[href="/setup"]'),
+          "Setup navigation",
         );
         await expectReachableText(page, PHONE_OVERFLOW_REPOSITORY);
       }
-      // The board names repositories only on cards; their address and health are on the Repositories pages.
-      if (name === "repositories" || name === "repository detail") {
+      // The board names repositories only on cards; their address and health are on Setup and the repository's page.
+      if (name === "setup" || name === "repository detail") {
         await expectReachableText(page, PHONE_OVERFLOW_ADDRESS);
         await expectReachableText(page, DEGRADED_STATUS);
         await expectReachableHealth(page, "Degraded");
@@ -981,7 +953,7 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
       if (name === "reports")
         await expectLastChildReachable(
           page,
-          "[aria-labelledby=report-repositories].report-table-wrap",
+          "#report-repositories .report-table-wrap",
           ".report-table thead th:last-child",
           "Report's last column",
           true,
@@ -991,12 +963,6 @@ async function verifyPhoneLayouts(page: Page, baseUrl: string): Promise<void> {
     }
   }
   await page.setViewportSize({ width: 1440, height: 960 });
-}
-
-/** Opens the criteria disclosure so the capture shows the Needs attention filter. */
-async function openCriteria(page: Page): Promise<void> {
-  const criteria = page.locator('[data-summary-section="acceptance-criteria"]');
-  if (!(await criteria.evaluate((element) => (element as HTMLDetailsElement).open))) await criteria.locator("summary").first().click();
 }
 
 async function capture(
@@ -1106,26 +1072,24 @@ async function main(): Promise<void> {
     await page.fill("input[name=username]", DEMO_USERNAME);
     await page.fill("input[name=password]", DEMO_PASSWORD);
     await Promise.all([
-      page.waitForURL(/\/(board|attention)?$/),
+      page.waitForURL(/\/(board)?$/),
       page.click("button[type=submit]"),
     ]);
     await page.waitForLoadState("networkidle");
 
+    // Needs you is the header's popover: the board shows its count, and the question waits inside it.
     await capture(page, baseUrl, "board", "/board", [
-      "Needs you",
-      "Which migration path should the team use?",
       "Ship a reliable dashboard overview",
-      "No split",
-      "Search board",
-      "Show all",
+      "Repository",
       PHONE_OVERFLOW_REPOSITORY,
     ]);
+    await page.locator("[data-needs-you-count]").waitFor({ state: "visible", timeout: 10_000 });
     await verifyStickyThemeBackgrounds(page);
     await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(page);
     await page.locator(".runner-status > summary").click();
-    await expectText(page, "Active work");
-    await page.locator(".runner-status .active-work-repository", { hasText: "demo" }).first().waitFor({ state: "visible", timeout: 10_000 });
+    await expectText(page, "Running now");
+    await page.locator('.runner-popover .needs-you-card[data-board-repository="demo"]').first().waitFor({ state: "visible", timeout: 10_000 });
     await page.screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-active-work.png") });
     await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(page);
@@ -1133,50 +1097,41 @@ async function main(): Promise<void> {
     await page.screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-scrolled.png") });
     await verifyAnchorOffset(page, baseUrl);
     await capture(page, baseUrl, "board-filtered", "/board?repo=demo&q=dashboard", [
-      "Search board",
-      "Clear filters",
+      "Clear",
       "Showing 1 of",
       "Ship a reliable dashboard overview",
     ]);
     await expectReachableElement(page.locator("[data-sticky-filter-summary]"), "Sticky filter summary");
-    // The Workers section of the connection popover, and the demo worker's own page (#924).
-    await page.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
-    await stabilize(page);
-    await page.locator(".server-status > summary").click();
-    await page.locator(".worker-list", { hasText: DEMO_WORKER }).waitFor({ state: "visible", timeout: 10_000 });
-    await expectText(page, "Workers");
-    // Only the Workers section: the System block above it shows the live memory, disk and uptime of the host.
-    await page.locator(".worker-list").screenshot({ path: path.join(OUTPUT_DIRECTORY, "board-workers.png") });
+    // The Status page: the coordinator and each worker, then the agent harnesses; and the demo worker's own page (#924).
+    await capture(page, baseUrl, "status", "/status", ["Machines", DEMO_WORKER, "Agents"]);
     await capture(page, baseUrl, "worker", `/workers/${DEMO_WORKER}`, [DEMO_WORKER, "Steps it ran"]);
-    await capture(page, baseUrl, "graph", "/graph?stage=review", ["Workflow graph"]);
-    await page.locator(".graph-svg").waitFor({ state: "visible", timeout: 10_000 });
-    await capture(page, baseUrl, "repositories", "/repositories", [
-      "Repositories",
-      PHONE_OVERFLOW_REPOSITORY,
-      PHONE_OVERFLOW_ADDRESS,
-      DEGRADED_STATUS,
-    ], { health: ["Healthy", "Degraded"] });
-    await capture(page, baseUrl, "repository", `/repositories/${encodeURIComponent(PHONE_OVERFLOW_REPOSITORY)}`, [
-      PHONE_OVERFLOW_REPOSITORY,
-      PHONE_OVERFLOW_ADDRESS,
-      DEGRADED_STATUS,
-      "Setup",
-    ], { health: ["Degraded"] });
-    await capture(page, baseUrl, "team", "/team", ["Team", "Jamshid", "Omid"]);
+    // The screenshot shows the top of Setup: the line and who works in it. The other panels are below the fold.
+    await capture(page, baseUrl, "setup", "/setup", ["The line", "Jamshid"]);
+    // A repository is a dialog over Setup; its own text is checked inside the dialog, not on the page behind it.
+    await capture(page, baseUrl, "repository", `/repositories/${encodeURIComponent(PHONE_OVERFLOW_REPOSITORY)}`, [], {
+      health: ["Degraded"],
+      prepare: async (dialogPage) => {
+        const dialog = dialogPage.locator("[data-repository-dialog][open]");
+        for (const text of [PHONE_OVERFLOW_REPOSITORY, PHONE_OVERFLOW_ADDRESS, DEGRADED_STATUS])
+          await dialog.getByText(text, { exact: false }).first().waitFor({ state: "visible", timeout: 10_000 });
+      },
+    });
     await capture(page, baseUrl, "operator", "/operator", [
       "Operator",
       "Show the latest delivery activity.",
     ]);
+    await page.locator("[data-operator-close]").click();
     await capture(page, baseUrl, "reports", "/reports?period=all", [
       "Reports",
-      "16.2K",
-      "Runs",
-      "Merged without a stop",
+      "Delivered",
+      "Moves forward",
+      "Lead time per item",
+      "Sent back",
     ]);
-    await capture(page, baseUrl, "item", "/issues/demo/1", [
+    await capture(page, baseUrl, "item", "/issues/demo/1/delivery", [
       "Ship a reliable dashboard overview",
-      "Acceptance criteria", "Needs attention", "Waiting",
-    ], { prepare: openCriteria });
+      "Acceptance criteria", "Waiting", "Item facts",
+    ]);
     await verifyPhoneLayouts(page, baseUrl);
 
     const phoneContext = await browser.newContext({
@@ -1190,7 +1145,7 @@ async function main(): Promise<void> {
     });
     const phone = await phoneContext.newPage();
     await phone.addInitScript(() => localStorage.setItem("conveyor-theme", "light"));
-    await capture(phone, baseUrl, "board-phone", "/board", ["Search board", "Filters"]);
+    await capture(phone, baseUrl, "board-phone", "/board", ["Repo"]);
     await phone.goto(`${baseUrl}/board`, { waitUntil: "networkidle" });
     await stabilize(phone);
     await scrollPhoneBoardAndExpectSticky(phone);
@@ -1207,20 +1162,23 @@ async function main(): Promise<void> {
     if (collapsedRows > 2)
       throw new Error(`Collapsed phone filter bar uses ${collapsedRows} rows`);
     await capture(phone, baseUrl, "board-phone-filtered", "/board?repo=demo&q=dashboard", [
-      "Search board",
-      "Filters 2",
-      "Clear filters",
+      "Clear",
+      "Showing 1 of",
     ]);
     await expectReachableElement(phone.locator("[data-sticky-filter-summary]"), "Phone sticky filter summary");
     await phoneContext.close();
     await page.goto(`${baseUrl}/issues/demo/1/journey`, {
       waitUntil: "networkidle",
     });
-    await expectText(page, "The plan was approved for implementation.");
+    // A move forward is listed by its stages; only returns and other moves carry their reason.
+    await page.locator("[data-journey-list] .journey-event--advance").first().waitFor({ state: "attached", timeout: 10_000 });
     await page.goto(`${baseUrl}/issues/demo/1/logs`, {
       waitUntil: "networkidle",
     });
-    await expectText(page, "Prepared the change for review");
+    // The runs load first; a run's events load when it is opened.
+    const implementationRun = page.locator('.log-run[data-run-id="demo-implementation-run"]');
+    if (!(await implementationRun.evaluate((run) => (run as HTMLDetailsElement).open))) await implementationRun.locator("summary").first().click();
+    await implementationRun.getByText("Prepared the change for review", { exact: false }).first().waitFor({ state: "visible", timeout: 10_000 });
     await context.close();
   } finally {
     await cleanup();

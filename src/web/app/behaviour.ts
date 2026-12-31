@@ -3,11 +3,11 @@
 // reader's own choices (folds, filters, tracing) after every redraw. Actions are sent as commands;
 // the board changes when their patches arrive, never by reloading anything.
 
-import { serverStatusHasPressure, serverStatusMetrics } from "../server-status";
 import { updateQuotaWindow, quotaCountdown } from "../../usage/quota-time";
 import type { DetailTab } from "../render";
-import { dashboardPath, isItemPath, itemTabOf } from "./derive";
-import { formatBytes, formatClock, formatDateTime, formatElapsed } from "./format";
+import { dashboardPath, isItemPath, isOverlayPath, itemTabOf } from "./derive";
+import { formatAgo, formatClock, formatDateTime, formatSince, formatUntil } from "./format";
+import { closeOperatorChat, openOperatorChat, operatorChat } from "./operator-chat";
 import type { LiveState, LiveStore } from "./store";
 
 /** The reader's view state that lives outside the URL. */
@@ -19,7 +19,7 @@ export const view = {
 };
 
 const detailTab = (value: string | null): DetailTab =>
-  value === "conversation" || value === "journey" || value === "activity" ? value : "summary";
+  value === "delivery" || value === "conversation" || value === "journey" || value === "activity" ? value : "summary";
 
 const FOLDED_ROWS_KEY = "conveyor-folded-rows";
 const foldedRows = new Set<string>();
@@ -40,13 +40,20 @@ const element = <T extends Element>(target: EventTarget | null, selector: string
 // Re-applied after every redraw.
 
 function localizeTimes(root: ParentNode): void {
-  for (const time of root.querySelectorAll("time[datetime]:not([data-relative-time]):not([data-local-clock])")) {
+  for (const time of root.querySelectorAll("time[datetime]:not([data-relative-time]):not([data-local-clock]):not([data-ago]):not([data-until])")) {
     time.textContent = formatDateTime(time.getAttribute("datetime"));
   }
   for (const time of root.querySelectorAll("time[data-local-clock][datetime]")) time.textContent = formatClock(time.getAttribute("datetime"));
+  for (const time of root.querySelectorAll("time[data-ago][datetime]")) time.textContent = formatAgo((Date.now() - Date.parse(time.getAttribute("datetime") ?? "")) / 1000);
+  for (const time of root.querySelectorAll("time[data-until][datetime]")) time.textContent = formatUntil((Date.parse(time.getAttribute("datetime") ?? "") - Date.now()) / 1000);
+  updateRelativeTimes(root);
+}
+
+/** Times since a change, to the second; they tick every second. */
+function updateRelativeTimes(root: ParentNode): void {
   for (const time of root.querySelectorAll("time[data-relative-time][datetime]")) {
     const changedAt = new Date(time.getAttribute("datetime") ?? "").getTime();
-    if (!Number.isNaN(changedAt)) time.textContent = formatElapsed((Date.now() - changedAt) / 1000);
+    if (!Number.isNaN(changedAt)) time.textContent = formatSince((Date.now() - changedAt) / 1000);
   }
 }
 
@@ -86,55 +93,58 @@ function applyRowFolds(root: ParentNode): void {
 }
 
 const narrow = () => window.matchMedia("(max-width: 760px)").matches;
-const lineOpen = () => document.documentElement.dataset.line === "open" || (document.documentElement.dataset.line !== "closed" && !narrow());
-
-function applyLineFold(root: ParentNode): void {
-  const open = lineOpen();
-  root.querySelector("[data-line-toggle]")?.setAttribute("aria-expanded", open ? "true" : "false");
-  const stations = document.getElementById("line-stations");
-  if (stations) stations.inert = !open;
-}
-
-/** The sections that fold like the line; each remembers the reader's choice in the browser. */
+/** The board's fold panels; each remembers the reader's choice in the browser. */
 const FOLD_SECTIONS = {
-  "needs-you": { dataset: "needsYou", storage: "conveyor-needs-you", selector: "[data-needs-you]" },
-  filters: { dataset: "filters", storage: "conveyor-filters", selector: "[data-board-filters]" },
+  filters: { dataset: "filters", storage: "conveyor-filters", body: "[data-board-filters] .fold-body" },
 } as const;
 type FoldSection = keyof typeof FOLD_SECTIONS;
 
-const needsYouCount = (root: ParentNode) => Number(root.querySelector("[data-needs-you]")?.getAttribute("data-count") ?? 0);
-let lastNeedsYouCount: number | null = null;
-
-function foldSectionOpen(root: ParentNode, name: FoldSection): boolean {
+function foldSectionOpen(name: FoldSection): boolean {
   const choice = document.documentElement.dataset[FOLD_SECTIONS[name].dataset];
   if (choice === "open" || choice === "closed") return choice === "open";
-  return !narrow() && (name !== "needs-you" || needsYouCount(root) > 0);
+  // The filters start folded on a phone.
+  return !narrow();
 }
 
-function applyFoldSections(root: ParentNode): void {
-  const count = needsYouCount(root);
-  if (root.querySelector("[data-needs-you]")) {
-    // A change between empty and non-empty starts over: it unfolds when something needs the reader
-    // and folds when nothing does, until the reader folds or opens it again.
-    if (lastNeedsYouCount !== null && (lastNeedsYouCount === 0) !== (count === 0)) {
-      const entry = FOLD_SECTIONS["needs-you"];
-      if (count > 0) document.documentElement.dataset[entry.dataset] = "open";
-      else delete document.documentElement.dataset[entry.dataset];
-      try { localStorage.removeItem(entry.storage); } catch { /* Kept for the page. */ }
-    }
-    lastNeedsYouCount = count;
+/** The reader's choice for each fold panel outside the board's own sections, remembered in the browser. */
+const foldPanelChoice = new Map<string, boolean>();
+
+function foldPanelOpen(panel: Element): boolean {
+  const name = panel.getAttribute("data-fold-panel") ?? "";
+  if (!foldPanelChoice.has(name)) {
+    let stored: string | null = null;
+    try { stored = localStorage.getItem(`conveyor-fold:${name}`); } catch { /* Kept for the page. */ }
+    if (stored === "open" || stored === "closed") foldPanelChoice.set(name, stored === "open");
   }
-  for (const name of Object.keys(FOLD_SECTIONS) as FoldSection[]) {
-    const open = foldSectionOpen(root, name);
-    root.querySelector(`[data-fold-toggle="${name}"]`)?.setAttribute("aria-expanded", open ? "true" : "false");
-    const body = root.querySelector(`${FOLD_SECTIONS[name].selector} .fold-body`);
+  return foldPanelChoice.get(name) ?? panel.getAttribute("data-fold-default") !== "closed";
+}
+
+/** Draws every fold panel as the reader left it; the board's own sections have their rules above. */
+function applyFoldPanels(root: ParentNode): void {
+  for (const panel of root.querySelectorAll("[data-fold-panel]")) {
+    const name = panel.getAttribute("data-fold-panel") ?? "";
+    if (name in FOLD_SECTIONS) continue;
+    const open = foldPanelOpen(panel);
+    panel.querySelector(`[data-fold-toggle="${CSS.escape(name)}"]`)?.setAttribute("aria-expanded", open ? "true" : "false");
+    const body = panel.querySelector(":scope > .fold-body");
     if (body instanceof HTMLElement) body.inert = !open;
   }
 }
 
-const FILTER_STATES = new Set(["needs-you", "running", "waiting"]);
+function applyFoldSections(root: ParentNode): void {
+  for (const name of Object.keys(FOLD_SECTIONS) as FoldSection[]) {
+    const open = foldSectionOpen(name);
+    root.querySelector(`[data-fold-toggle="${name}"]`)?.setAttribute("aria-expanded", open ? "true" : "false");
+    const body = root.querySelector(FOLD_SECTIONS[name].body);
+    if (body instanceof HTMLElement) body.inert = !open;
+  }
+}
 
-interface BoardFilters { repositories: string[]; q: string; state: string | null }
+const FILTER_STATES = new Set(["working", "waiting", "attention"]);
+/** What a click may land on without letting go of the station chosen on the line. */
+const STAGE_KEEPERS = "a, button, input, select, textarea, summary, label, dialog, [data-filter-card], [data-board-filters], .dashboard-header, .line-tip";
+
+interface BoardFilters { repositories: string[]; q: string; state: string | null; stage: string | null }
 
 function filtersFromUrl(): BoardFilters {
   const params = new URLSearchParams(location.search);
@@ -143,6 +153,7 @@ function filtersFromUrl(): BoardFilters {
     repositories: [...new Set(params.getAll("repo").filter(Boolean))],
     q: params.getAll("q").length === 1 ? params.get("q") ?? "" : "",
     state: states.length === 1 && FILTER_STATES.has(states[0]!) ? states[0]! : null,
+    stage: params.getAll("stage").length === 1 ? params.get("stage") || null : null,
   };
 }
 
@@ -151,86 +162,86 @@ const stationForCard = (card: Element): string | null =>
 
 function applyBoardFilters(root: ParentNode): void {
   const filter = root.querySelector("[data-board-filters]");
-  const board = root.querySelector(".board");
+  const board = root.querySelector<HTMLElement>(".board");
   if (!filter || !board) return;
   filter.setAttribute("data-enhanced", "true");
   const values = filtersFromUrl();
   const repositories = new Set(values.repositories);
   const words = values.q.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  // A stage chosen on the line or in the Stage filter shows that station alone; it does not change the line's counts.
+  const stations = new Set([...root.querySelectorAll("[data-line-stage]")].map((station) => station.getAttribute("data-line-stage")));
+  const stage = values.stage !== null && stations.has(values.stage) ? values.stage : null;
   const cards = [...board.querySelectorAll<HTMLElement>("[data-filter-card]")];
   const matches = (card: Element) =>
     (repositories.size === 0 || repositories.has(card.getAttribute("data-board-repository") ?? "")) &&
     words.every((word) => (card.getAttribute("data-board-search") ?? "").includes(word)) &&
-    (values.state === null || card.getAttribute("data-board-state") === values.state);
+    (values.state === null || card.getAttribute("data-board-state") === values.state) &&
+    !(values.state !== null && stationForCard(card) === "done");
   for (const card of cards) {
-    const visible = matches(card) && !(values.state !== null && stationForCard(card) === "done");
+    // A parent's header stays with its children whichever station they are in.
+    const visible = matches(card) && (stage === null || card.matches(".family-head") || stationForCard(card) === stage);
     card.hidden = !visible;
     const item = card.closest("li");
     if (item) item.hidden = !visible;
   }
+  if (stage === null) delete board.dataset.stageFocus;
+  else board.dataset.stageFocus = stage;
+  for (const element of board.querySelectorAll<HTMLElement>(".board-column, .board-head > .stage, .board-cell")) {
+    element.toggleAttribute("data-stage-away", stage !== null && element.getAttribute("data-board-filter-station") !== stage);
+  }
   for (const row of board.querySelectorAll<HTMLElement>("[data-family-row]")) {
-    const rowCards = [...row.querySelectorAll<HTMLElement>("[data-filter-card]")];
-    row.hidden = rowCards.length > 0 && rowCards.every((card) => card.hidden);
+    const head = row.querySelector<HTMLElement>(".family-head");
+    const children = [...row.querySelectorAll<HTMLElement>(".board-cell [data-filter-card]")];
+    const childShown = children.some((card) => !card.hidden);
+    row.hidden = stage !== null ? !childShown : !childShown && (head === null || head.hidden);
   }
   const openCards = cards.filter((card) => stationForCard(card) !== "done");
-  const visibleOpen = openCards.filter((card) => !card.hidden);
+  const counted = openCards.filter(matches);
+  const shown = openCards.filter((card) => !card.hidden);
   const doneCards = cards.filter((card) => stationForCard(card) === "done");
   const byStation = new Map<string, number>();
-  const bySignal = new Map<string, number>();
-  for (const card of visibleOpen) {
+  for (const card of counted) {
     const station = stationForCard(card) ?? "";
     byStation.set(station, (byStation.get(station) ?? 0) + 1);
-    const state = card.getAttribute("data-board-state");
-    const signal = state === "needs-you" ? "stop" : state === "running" ? "run" : "wait";
-    bySignal.set(`${station}:${signal}`, (bySignal.get(`${station}:${signal}`) ?? 0) + 1);
   }
-  const active = values.repositories.length > 0 || words.length > 0 || values.state !== null;
+  const narrowed = values.repositories.length > 0 || words.length > 0 || values.state !== null;
   // Done holds the most recent finished items; a filter counts the ones loaded.
-  const doneShown = values.state ? 0 : doneCards.filter((card) => !card.hidden).length;
+  const doneShown = values.state ? 0 : doneCards.filter(matches).length;
   for (const count of root.querySelectorAll("[data-board-station-count], [data-board-line-count]")) {
     const station = count.getAttribute("data-board-station-count") ?? count.getAttribute("data-board-line-count");
     const total = Number(count.getAttribute("data-board-total") ?? 0);
     const value = station === "done" ? doneShown : byStation.get(station ?? "") ?? 0;
-    count.textContent = active ? `${value} of ${total}` : String(total);
-    if (count.hasAttribute("data-board-station-count")) count.setAttribute("aria-label", `${active ? `${value} of ${total}` : total} issues`);
+    count.textContent = narrowed ? `${value} of ${total}` : String(total);
+    if (count.hasAttribute("data-board-station-count")) count.setAttribute("aria-label", `${narrowed ? `${value} of ${total}` : total} issues`);
   }
-  for (const count of root.querySelectorAll("[data-board-signal-count]")) {
-    const station = count.getAttribute("data-board-station") ?? "";
-    const signal = count.getAttribute("data-board-signal-count") ?? "";
-    const total = Number(count.getAttribute("data-board-total") ?? 0);
-    const value = bySignal.get(`${station}:${signal}`) ?? 0;
-    const small = count.querySelector("small");
-    if (small) small.textContent = active ? `${value} of ${total}` : String(total);
-    count.setAttribute("aria-label", `${active ? `${value} of ${total}` : total} ${signal === "run" ? "running" : signal === "wait" ? "waiting" : "stopped"}`);
+  for (const station of root.querySelectorAll("[data-line-stage]")) {
+    station.setAttribute("aria-pressed", station.getAttribute("data-line-stage") === stage ? "true" : "false");
   }
-  for (const input of filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")) {
-    input.checked = repositories.has(input.value);
-    input.setAttribute("aria-pressed", input.checked ? "true" : "false");
+  for (const input of filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")) input.checked = repositories.has(input.value);
+  // A card's repository badge is lit while the board shows its repository, and says what a click does.
+  for (const badge of board.querySelectorAll<HTMLElement>(".repository-badge")) {
+    const repository = badge.closest("[data-board-repository]")?.getAttribute("data-board-repository") ?? "";
+    const chosen = repositories.has(repository);
+    badge.toggleAttribute("data-filter-chosen", chosen);
+    badge.title = chosen ? `Show every repository again (${repository} is chosen)` : `Show only ${repository}`;
   }
-  for (const choice of filter.querySelectorAll("[data-filter-state]")) {
-    const input = choice.querySelector("input");
-    if (!input) continue;
-    input.checked = input.value === values.state;
-    choice.setAttribute("aria-pressed", input.checked ? "true" : "false");
-  }
+  const repositoryLabel = filter.querySelector("[data-filter-repositories-label]");
+  if (repositoryLabel) repositoryLabel.textContent = values.repositories.length === 0 ? "All" : values.repositories.length === 1 ? values.repositories[0]! : `${values.repositories.length} chosen`;
+  const stateSelect = filter.querySelector("[data-filter-state-select]");
+  if (stateSelect instanceof HTMLSelectElement) stateSelect.value = values.state ?? "";
+  const stageSelect = filter.querySelector("[data-filter-stage-select]");
+  if (stageSelect instanceof HTMLSelectElement) stageSelect.value = stage ?? "";
   const search = filter.querySelector("[data-filter-search]");
   if (search instanceof HTMLInputElement && document.activeElement !== search) search.value = values.q;
-  const selectedCount = values.repositories.length + (words.length > 0 ? 1 : 0) + (values.state ? 1 : 0);
-  const more = filter.querySelector("[data-filter-more]");
-  if (more) {
-    const counter = more.querySelector("[data-filter-count]");
-    if (counter) counter.textContent = String(selectedCount);
-    more.setAttribute("aria-label", `Filters (${selectedCount})`);
-  }
-  const headline = filter.querySelector("[data-filters-summary]");
-  if (headline) headline.textContent = `${selectedCount > 0 ? ` · ${selectedCount} active` : ""}${words.length > 0 ? ` · “${values.q.trim()}”` : ""}`;
+  const optionText = (select: Element | null) => select instanceof HTMLSelectElement ? select.selectedOptions[0]?.textContent?.replace(/\s*\(\d+\)$/, "") ?? "" : "";
   const labels = [
-    ...values.repositories.map((repository) => [...filter.querySelectorAll<HTMLInputElement>("[data-filter-repository]")].find((input) => input.value === repository)?.closest("label")?.textContent?.trim() ?? repository),
+    ...values.repositories,
     ...(words.length > 0 ? [`“${values.q.trim()}”`] : []),
-    ...(values.state ? [filter.querySelector(`[data-filter-state="${values.state}"]`)?.textContent?.trim() ?? values.state] : []),
+    ...(values.state ? [optionText(stateSelect)] : []),
+    ...(stage ? [optionText(stageSelect)] : []),
   ];
   const summary = filter.querySelector("[data-filter-summary]");
-  if (summary) summary.textContent = `Showing ${visibleOpen.length} of ${openCards.length} active board items${labels.length ? ` · ${labels.join(", ")}` : ""}`;
+  if (summary) summary.textContent = labels.length > 0 ? `Showing ${shown.length} of ${openCards.length} active board items` : "";
   const sticky = root.querySelector("[data-sticky-filter-summary]");
   if (sticky instanceof HTMLElement) {
     const text = `Filters: ${labels.join(", ")}`;
@@ -240,16 +251,109 @@ function applyBoardFilters(root: ParentNode): void {
     sticky.setAttribute("title", text);
   }
   const clear = filter.querySelector("[data-filter-clear]");
-  if (clear instanceof HTMLElement) clear.hidden = !active;
+  if (clear instanceof HTMLElement) clear.hidden = labels.length === 0;
+}
+
+/** Escape with no dialog open ends a trace, or else lets go of the station chosen on the line (but not while typing or choosing). */
+// The card hover card. A card keeps its own hidden; one floating copy in the page body shows it, so
+// the board's scrolling cannot clip it, and every redraw fills it again from the card, so it stays
+// open while the item changes under the pointer.
+let tipCardId: string | null = null;
+
+function hideCardTip(): void {
+  tipCardId = null;
+  document.getElementById("card-tip-float")?.remove();
+}
+
+function placeCardTip(tip: HTMLElement, card: Element): void {
+  const box = card.getBoundingClientRect();
+  const gap = 10;
+  const width = tip.offsetWidth;
+  const left = box.right + gap + width <= window.innerWidth - 8 ? box.right + gap : box.left - gap - width >= 8 ? box.left - gap - width : Math.max(8, window.innerWidth - width - 8);
+  const top = Math.min(Math.max(8, box.top), Math.max(8, window.innerHeight - tip.offsetHeight - 8));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+}
+
+function refreshCardTip(root: ParentNode): void {
+  if (tipCardId === null) return;
+  const card = root.querySelector(`article[data-issue-id="${CSS.escape(tipCardId)}"]`);
+  const source = card?.querySelector("[data-card-tip]");
+  if (!card || !(source instanceof HTMLElement)) return hideCardTip();
+  let tip = document.getElementById("card-tip-float");
+  if (!tip) {
+    tip = document.createElement("div");
+    tip.id = "card-tip-float";
+    tip.className = "card-tip-float";
+    tip.setAttribute("aria-hidden", "true");
+    document.body.append(tip);
+  }
+  const copy = source.cloneNode(true);
+  if (copy instanceof HTMLElement) copy.hidden = false;
+  tip.replaceChildren(copy);
+  placeCardTip(tip, card);
+}
+
+function bindCardTips(root: HTMLElement): void {
+  root.addEventListener("pointerover", (event) => {
+    if (event.pointerType !== "mouse") return;
+    const card = element(event.target, "article.issue[data-filter-card]", HTMLElement);
+    const id = card?.getAttribute("data-issue-id") ?? null;
+    if (id === null || id === tipCardId) return;
+    tipCardId = id;
+    refreshCardTip(root);
+  });
+  root.addEventListener("pointerout", (event) => {
+    const card = element(event.target, "article.issue[data-filter-card]", HTMLElement);
+    if (card && !(event.relatedTarget instanceof Node && card.contains(event.relatedTarget))) hideCardTip();
+  });
+  root.addEventListener("click", hideCardTip);
+  // A scroll moves the card under the pointer; the hover card follows it.
+  window.addEventListener("scroll", () => refreshCardTip(root), { capture: true, passive: true });
+}
+
+function letGoOnEscape(root: ParentNode, target: EventTarget | null, redraw: () => void): void {
+  if (view.trace !== null) {
+    view.trace = null;
+    applyTrace(root);
+  } else if (filtersFromUrl().stage !== null && !(target instanceof Element && target.closest("input, select, textarea"))) {
+    writeBoardFilters(root, { ...filtersFromUrl(), stage: null }, redraw);
+  }
+}
+
+/** Writes the Activity page's chosen kinds and repositories to the address; the page loads the entries for it. */
+function writeActivityFilters(root: ParentNode, redraw: () => void): void {
+  const search = new URLSearchParams();
+  for (const input of root.querySelectorAll<HTMLInputElement>("[data-activity-type]:checked")) search.append("type", input.value);
+  for (const input of root.querySelectorAll<HTMLInputElement>("[data-activity-repository]:checked")) search.append("repo", input.value);
+  const query = search.toString();
+  history.replaceState(history.state, "", query ? `/activity?${query}` : "/activity");
+  redraw();
+}
+
+/**
+ * A change in the Reports filters: a repository or a period loads the page for it at once (the form's
+ * fields become the address); a date only gives up the period, and the dates load with their button.
+ */
+function changeReportFilter(form: HTMLFormElement, input: HTMLInputElement): void {
+  if (input.matches("[data-report-date]")) {
+    for (const period of form.querySelectorAll<HTMLInputElement>("[data-report-period]")) period.checked = false;
+    return;
+  }
+  if (input.matches("[data-report-period]")) {
+    for (const date of form.querySelectorAll<HTMLInputElement>("[data-report-date]")) date.value = "";
+  }
+  form.requestSubmit();
 }
 
 /** Writes the filters to the address and applies them at once; the redraw then brings the rest (Done matches, counts). */
 function writeBoardFilters(root: ParentNode, next: BoardFilters, redraw: () => void): void {
   const target = new URL(location.href);
-  for (const key of ["repo", "q", "state"]) target.searchParams.delete(key);
+  for (const key of ["repo", "q", "state", "stage"]) target.searchParams.delete(key);
   for (const repository of new Set(next.repositories.filter(Boolean))) target.searchParams.append("repo", repository);
   if (next.q) target.searchParams.set("q", next.q);
   if (next.state && FILTER_STATES.has(next.state)) target.searchParams.set("state", next.state);
+  if (next.stage) target.searchParams.set("stage", next.stage);
   history.replaceState(history.state, "", target.pathname + target.search + target.hash);
   applyBoardFilters(root);
   redraw();
@@ -345,42 +449,18 @@ function chooseTheme(root: ParentNode, theme: HTMLElement): void {
   if (control instanceof HTMLDetailsElement) control.open = false;
 }
 
-/** Opens the linked Summary section, scrolls its heading clear of the sticky link row and focuses it. */
-function jumpToSection(dialog: HTMLDialogElement, link: HTMLAnchorElement): void {
-  const section = dialog.querySelector(`[id="${CSS.escape(decodeURIComponent(link.hash.slice(1)))}"]`);
-  if (!(section instanceof HTMLDetailsElement)) return;
-  section.open = true;
-  const heading = section.querySelector("summary");
-  const panel = section.closest("[data-detail-panel]");
-  const row = link.closest("[data-summary-links]");
-  if (!(heading instanceof HTMLElement) || !(panel instanceof HTMLElement) || !row) return;
-  heading.focus({ preventScroll: true });
-  panel.scrollTop += heading.getBoundingClientRect().top - row.getBoundingClientRect().bottom - 4;
-}
-
 /** The connection and server status in the header, from the live state. */
 export function showConnection(root: ParentNode, state: LiveState): void {
   const status = root.querySelector("[data-server-status]");
   if (!(status instanceof HTMLElement)) return;
-  const label = state.connection === "signed-out" ? "Session ended" : state.connection === "live" ? "Connected" : "Reconnecting…";
-  status.dataset.connected = state.connection === "live" ? "true" : "false";
-  const word = status.querySelector("[data-connection-state]");
-  if (word) word.textContent = label;
-  const signIn = status.querySelector("[data-session-sign-in]");
-  if (signIn instanceof HTMLAnchorElement) {
-    signIn.hidden = state.connection !== "signed-out";
-    signIn.href = `/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`;
-  }
-  const metrics = status.querySelector("[data-server-metrics]");
-  const pressure = state.status ? serverStatusHasPressure(state.status) : false;
-  if (metrics && state.status) {
-    metrics.textContent = serverStatusMetrics(state.status, formatBytes, formatElapsed);
-    metrics.classList.toggle("server-status-metrics--warning", pressure);
-  }
-  status.dataset.storagePressure = pressure ? "true" : "false";
-  const warning = status.querySelector("[data-storage-warning]");
-  if (warning instanceof HTMLElement) warning.hidden = !pressure;
-  status.querySelector("summary")?.setAttribute("aria-label", `Connection state: ${label}${pressure ? "; storage pressure warning" : ""}`);
+  const live = state.connection === "live";
+  const label = state.connection === "signed-out" ? "Signed out" : live ? "Connected to the server" : "Reconnecting to the server";
+  status.dataset.connected = live ? "true" : "false";
+  status.setAttribute("aria-label", label);
+  const title = status.querySelector("[data-server-tip-title]");
+  const detail = status.querySelector("[data-server-tip-detail]");
+  if (title) title.textContent = state.connection === "signed-out" ? "Signed out" : live ? "Connected" : "Reconnecting…";
+  if (detail) detail.textContent = state.connection === "signed-out" ? "Sign in again to see live changes" : live ? `Live updates from ${location.host}` : `Lost ${location.host}; trying again`;
 }
 
 /** What had focus when a dialog opened, so focus goes back there when it closes. */
@@ -391,8 +471,8 @@ function restoreFocus(root: ParentNode): void {
   const from = opener;
   opener = null;
   if (!from || (document.activeElement && document.activeElement !== document.body)) return;
-  const fallback = [...root.querySelectorAll(".issue[data-issue-id] .card-open, [data-graph-node]")]
-    .find((candidate) => (candidate.closest("[data-issue-id]")?.getAttribute("data-issue-id") ?? candidate.getAttribute("data-graph-node")) === from.issueId);
+  const fallback = [...root.querySelectorAll(".issue[data-issue-id] .card-open")]
+    .find((candidate) => candidate.closest("[data-issue-id]")?.getAttribute("data-issue-id") === from.issueId);
   const target = from.element?.isConnected ? from.element : fallback;
   if (target instanceof HTMLElement || target instanceof SVGElement) target.focus({ preventScroll: true });
 }
@@ -400,7 +480,7 @@ function restoreFocus(root: ParentNode): void {
 /** Opens the selected item's (or agent's) dialog, closes any other, and marks the card behind it. */
 function syncDialog(root: ParentNode, agentId: string | null): void {
   const agent = agentId === null ? null : [...root.querySelectorAll("dialog[data-agent-id]")].find((dialog) => dialog.getAttribute("data-agent-id") === agentId) ?? null;
-  const selected = agent ?? root.querySelector("dialog[data-selected-issue='true']");
+  const selected = agent ?? root.querySelector("dialog[data-repository-dialog]") ?? root.querySelector("dialog[data-selected-issue='true']");
   // Only the dialogs the address opens are closed here; a stage's information stays open across redraws.
   for (const dialog of root.querySelectorAll("dialog.issue-details[open], dialog[data-agent-id][open]")) if (dialog !== selected && dialog instanceof HTMLDialogElement) dialog.close();
   for (const card of root.querySelectorAll(".issue.is-selected")) card.classList.remove("is-selected");
@@ -416,8 +496,9 @@ function syncDialog(root: ParentNode, agentId: string | null): void {
     const tab = selected.querySelector("[role='tab'][aria-selected='true']");
     if (tab instanceof HTMLElement) tab.focus({ preventScroll: true });
   }
-  const heading = selected.querySelector(".details-header h2");
-  if (heading) document.title = `${agent ? "" : `#${selected.getAttribute("data-issue-number") ?? ""} `}${heading.textContent ?? ""} · Conveyor`;
+  const heading = selected.querySelector(".details-header h2, #repository-dialog-title");
+  const number = selected.getAttribute("data-issue-number");
+  if (heading) document.title = `${number ? `#${number} ` : ""}${heading.textContent ?? ""} · Conveyor`;
 }
 
 /** Where the reader is: the card nearest the middle of the screen, its station, and the scroll offsets. */
@@ -428,6 +509,10 @@ export interface ReadingPosition {
   issue: { id: string; top: number } | null;
   stage: { id: string; left: number } | null;
 }
+
+// A card in the header (Needs you) stays put while the page scrolls, and one in a closed list still has
+// a box; following either would scroll the page by however much their list reordered.
+const onPage = (element: Element) => !element.closest(".dashboard-header, details:not([open])");
 
 const clampScroll = (value: number, maximum: number) => Math.min(Math.max(0, value), Math.max(0, maximum));
 const documentScrollMaximum = () => Math.max(0, Math.max(document.documentElement.scrollHeight, document.body.scrollHeight) - window.innerHeight);
@@ -440,7 +525,7 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
     return bounds.bottom > 0 && bounds.top < window.innerHeight && bounds.right > 0 && bounds.left < window.innerWidth;
   };
   const middle = window.innerHeight / 2;
-  const issue = [...(board ?? root).querySelectorAll<HTMLElement>("article.issue[data-issue-id]")].filter(inView)
+  const issue = [...(board ?? root).querySelectorAll<HTMLElement>("article.issue[data-issue-id]")].filter((card) => onPage(card) && inView(card))
     .sort((left, right) => Math.abs(left.getBoundingClientRect().top - middle) - Math.abs(right.getBoundingClientRect().top - middle))[0];
   const boardBounds = board?.getBoundingClientRect();
   const mostInView = board && boardBounds ? [...board.querySelectorAll("[data-station-cell]")]
@@ -459,13 +544,18 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
   };
 }
 
+/** The item's card that is on the page; the same item can also have a card in a hidden list. */
+function shownIssueCard(root: ParentNode, issueId: string): Element | null {
+  return [...root.querySelectorAll(`article.issue[data-issue-id="${CSS.escape(issueId)}"]`)].find(onPage) ?? null;
+}
+
 /**
  * Undoes only what a redraw moved: a scroller is written only when the reader's card or station
  * shifted, and then by that distance, so a scroll or fling in progress is never reset.
  */
 export function restoreReadingPosition(root: ParentNode, position: ReadingPosition): void {
   const board = root.querySelector<HTMLElement>(".board");
-  const issue = position.issue ? root.querySelector(`article.issue[data-issue-id="${CSS.escape(position.issue.id)}"]`) : null;
+  const issue = position.issue ? shownIssueCard(root, position.issue.id) : null;
   if (issue && position.issue) {
     const shift = issue.getBoundingClientRect().top - position.issue.top;
     if (Math.abs(shift) >= 1) {
@@ -484,27 +574,125 @@ export function restoreReadingPosition(root: ParentNode, position: ReadingPositi
   if (Math.abs(drift) >= 1) board.scrollLeft = clampScroll(board.scrollLeft + (stage ? drift : -drift), board.scrollWidth - board.clientWidth);
 }
 
+// Cards glide to their new place when a live update moves them: to another column, or up or down
+// their column when their state changes. Where each card was is read before the redraw and each
+// card is animated from there after it; a card that was not there before fades in.
+const motionAllowed = () => document.body.classList.contains("board-motion") && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const CARD = "article.issue[data-filter-card]";
+
+// Where each tab key moves among an item's tabs: by one, wrapping around, or to the first or last.
+const TAB_KEYS = new Map<string, (index: number, count: number) => number>([
+  ["ArrowRight", (index, count) => (index + 1) % count], ["ArrowDown", (index, count) => (index + 1) % count],
+  ["ArrowLeft", (index, count) => (index - 1 + count) % count], ["ArrowUp", (index, count) => (index - 1 + count) % count],
+  ["Home", () => 0], ["End", (_index, count) => count - 1],
+]);
+const CARD_MOVE = "card-move";
+
+/** Where each shown board card is, by item. */
+export type CardPlaces = Map<string, DOMRect>;
+
+export function captureCardPlaces(root: ParentNode): CardPlaces {
+  const places: CardPlaces = new Map();
+  for (const card of root.querySelectorAll(CARD)) {
+    const id = card.getAttribute("data-issue-id");
+    if (id && card.getClientRects().length > 0) places.set(id, card.getBoundingClientRect());
+  }
+  return places;
+}
+
+export function animateCardMoves(root: ParentNode, before: CardPlaces): void {
+  if (!motionAllowed()) return;
+  for (const card of root.querySelectorAll(CARD)) {
+    const id = card.getAttribute("data-issue-id");
+    if (!(card instanceof HTMLElement) || !id || card.getClientRects().length === 0) continue;
+    // A move still running is replaced: its card was read where it was on the way.
+    for (const running of card.getAnimations()) if (running.id === CARD_MOVE) running.cancel();
+    const was = before.get(id);
+    const now = card.getBoundingClientRect();
+    if (!was) {
+      card.animate([{ opacity: 0, transform: "scale(.94)" }, { opacity: 1, transform: "none" }], { id: CARD_MOVE, duration: 360, easing: "ease-out" });
+      continue;
+    }
+    const dx = was.left - now.left;
+    const dy = was.top - now.top;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) continue;
+    // Lifted while it travels, so it passes over the cards it crosses.
+    card.animate(
+      [
+        { transform: `translate(${dx}px, ${dy}px)`, boxShadow: "var(--popover-shadow)", zIndex: 5 },
+        { transform: `translate(${dx * 0.5}px, ${dy * 0.5}px) scale(1.03)`, boxShadow: "var(--popover-shadow)", zIndex: 5, offset: 0.5 },
+        { transform: "none", zIndex: 5 },
+      ],
+      { id: CARD_MOVE, duration: 650, easing: "cubic-bezier(.22,.8,.24,1)" },
+    );
+  }
+}
+
 /** What every redraw re-applies; `agentId` names the Team profile the address opens. */
+/** How much of an element is on screen, from its top to the bottom of the window. */
+function heightInView(element: HTMLElement, height: number): number {
+  return Math.max(0, Math.min(height, window.innerHeight - element.getBoundingClientRect().top));
+}
+
+/**
+ * A panel can be far taller than the screen (the board always is), so a transition over its whole height
+ * spends itself off screen and looks like a jump. A fold animates only the part in view, then the rest
+ * follows out of sight. Every fold panel folds this way.
+ */
+function animateFold(body: HTMLElement, open: boolean, shownBefore: number): void {
+  if (!motionAllowed()) return;
+  const [from, to] = open ? [0, heightInView(body, body.scrollHeight)] : [shownBefore, 0];
+  body.animate(
+    [{ height: `${from}px`, gridTemplateRows: "1fr" }, { height: `${to}px`, gridTemplateRows: "1fr" }],
+    { duration: 300, easing: "cubic-bezier(.2,.7,.2,1)" },
+  );
+}
+
+/** Folds or opens a fold panel (or the board's filters), remembers the choice and animates the part in view. */
+function toggleFold(root: ParentNode, toggle: HTMLButtonElement): void {
+  const name = toggle.getAttribute("data-fold-toggle") ?? "";
+  const panel = toggle.closest("[data-fold-panel]");
+  const body = panel?.querySelector(":scope > .fold-body");
+  const animated = body instanceof HTMLElement ? body : null;
+  const shownBefore = animated ? heightInView(animated, animated.getBoundingClientRect().height) : 0;
+  let open: boolean;
+  if (name in FOLD_SECTIONS) {
+    const entry = FOLD_SECTIONS[name as FoldSection];
+    open = !foldSectionOpen(name as FoldSection);
+    document.documentElement.dataset[entry.dataset] = open ? "open" : "closed";
+    try { localStorage.setItem(entry.storage, open ? "open" : "closed"); } catch { /* Kept for the page. */ }
+    applyFoldSections(root);
+  } else if (panel) {
+    open = !foldPanelOpen(panel);
+    foldPanelChoice.set(name, open);
+    try { localStorage.setItem(`conveyor-fold:${name}`, open ? "open" : "closed"); } catch { /* Kept for the page. */ }
+    applyFoldPanels(root);
+  } else return;
+  if (animated) animateFold(animated, open, shownBefore);
+}
+
 export function afterRender(root: ParentNode, agentId: string | null = null): void {
   localizeTimes(root);
   updateQuotaCountdowns(root);
   syncThemeControls(root);
   applyRowFolds(root);
-  applyLineFold(root);
   applyFoldSections(root);
+  applyFoldPanels(root);
   applyBoardFilters(root);
   applyTrace(root);
   syncStickyHeight(root);
   syncDialog(root, agentId);
+  refreshCardTip(root);
 }
 
 // ---------------------------------------------------------------------------------------------
 // Navigation inside the application.
 
-/** The history state for an item opened over the current view, which stays behind it. */
+/** The history state for an item or a repository opened over the current view, which stays behind it. */
 function itemState(): { conveyorItem: true; from: string } {
   const from: unknown = history.state?.from;
-  return { conveyorItem: true, from: isItemPath(location.pathname) && typeof from === "string" ? from : location.pathname };
+  return { conveyorItem: true, from: isOverlayPath(location.pathname) && typeof from === "string" ? from : location.pathname };
 }
 
 function openItem(repository: string, number: string, redraw: () => void): void {
@@ -514,11 +702,11 @@ function openItem(repository: string, number: string, redraw: () => void): void 
 }
 
 function closeItem(redraw: () => void): void {
-  if (!isItemPath(location.pathname)) return;
-  // An item opened from a view returns to it; one opened directly returns to the board.
+  if (!isOverlayPath(location.pathname)) return;
+  // An item or a repository opened from a view returns to it; one opened directly returns to the page behind it.
   if (history.state?.conveyorItem === true && history.length > 1) history.back();
   else {
-    history.pushState({}, "", `/${location.search}`);
+    history.pushState({}, "", isItemPath(location.pathname) ? `/${location.search}` : "/setup");
     redraw();
   }
 }
@@ -554,9 +742,10 @@ function questionAnswer(form: HTMLFormElement): string | null {
   return choice?.value ?? null;
 }
 
-function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
+function formFields(form: HTMLFormElement, csrfToken: string, submitter: HTMLElement | null = null): URLSearchParams {
   const fields = new URLSearchParams();
-  for (const [name, value] of new FormData(form)) if (typeof value === "string") fields.append(name, value);
+  // The button that sent the form counts as a field, as it does when the browser posts it (an avatar's choice).
+  for (const [name, value] of new FormData(form, submitter)) if (typeof value === "string") fields.append(name, value);
   if (form.matches("[data-answer-form]")) {
     const answer = questionAnswer(form);
     fields.delete("answer");
@@ -567,28 +756,8 @@ function formFields(form: HTMLFormElement, csrfToken: string): URLSearchParams {
   return fields;
 }
 
-/** Corrects the cause of a stop and shows the outcome in the form's status line. */
-async function submitStopCauseForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
-  const url = form.getAttribute("data-stop-cause-url");
-  const select = form.querySelector("select[name='cause']");
-  const button = form.querySelector("[data-stop-cause-submit]");
-  const status = form.querySelector("[data-stop-cause-status]");
-  if (!url || !(select instanceof HTMLSelectElement) || !(button instanceof HTMLButtonElement)) return true;
-  button.disabled = true;
-  if (status) status.textContent = "Saving…";
-  try {
-    await post(url, new URLSearchParams({ cause: select.value, csrf: csrfToken }));
-    if (status) status.textContent = "Cause corrected. Reload the report to see it counted.";
-  } catch (error) {
-    if (status) status.textContent = `Correction failed${error instanceof Error ? `: ${error.message}` : "."}`;
-  } finally {
-    button.disabled = false;
-  }
-  return true;
-}
-
 /** The forms the application sends itself; any other form posts to the server as it always did. */
-const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-choose-form], [data-stop-answer-form], [data-resume-form], [data-pause-form], [data-stop-cause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-worker-drain], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
+const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-choose-form], [data-stop-answer-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
 /** Shows a form's outcome in its status line. */
 function formStatus(form: HTMLFormElement, message: string, error: boolean): void {
@@ -598,24 +767,36 @@ function formStatus(form: HTMLFormElement, message: string, error: boolean): voi
   status.dataset.error = error ? "true" : "false";
 }
 
-async function submitAccountForm(form: HTMLFormElement, csrfToken: string, onDone: () => void): Promise<void> {
-  const button = form.querySelector("button[type='submit']");
+/** Says what an account change did above the list of accounts, once its dialog closed. */
+function accountFlash(message: string): void {
+  const flash = document.querySelector("[data-account-list-status]");
+  if (flash) flash.textContent = message;
+}
+
+async function submitAccountForm(form: HTMLFormElement, csrfToken: string, onDone: () => void, submitter: HTMLElement | null): Promise<void> {
+  const button = submitter instanceof HTMLButtonElement ? submitter : form.querySelector("button[type='submit']");
+  // Read before the button is disabled: a disabled button is left out of the form's fields.
+  const fields = formFields(form, csrfToken, submitter);
   if (button instanceof HTMLButtonElement) button.disabled = true;
   formStatus(form, "", false);
   try {
-    const { body } = await post(form.action, formFields(form, csrfToken));
+    const { body } = await post(form.action, fields);
     const username = form.dataset.accountUsername ?? "the account";
+    const dialog = form.closest("dialog");
     if (form.matches("[data-profile-avatar-form]")) {
       if (typeof body.avatar !== "string") throw new Error("The server returned an invalid profile update.");
-      for (const avatar of document.querySelectorAll(".account-avatar, [data-profile-avatar]")) avatar.textContent = body.avatar;
-      formStatus(form, "Saved.", false);
-    } else if (form.matches("[data-account-create-form]") || form.hasAttribute("data-account-delete")) {
-      // The list is read again with the new or removed account.
-      onDone();
-    } else {
-      form.reset();
-      formStatus(form, `Password reset for ${username}.`, false);
+      // The application keeps the signed-in account; it redraws every avatar from the new one.
+      window.dispatchEvent(new CustomEvent("conveyor:avatar", { detail: body.avatar }));
+      dialog?.close();
+      return;
     }
+    form.reset();
+    dialog?.close();
+    if (form.matches("[data-account-create-form]")) accountFlash("User added.");
+    else if (form.hasAttribute("data-account-delete")) accountFlash(`${username} deleted.`);
+    else accountFlash(`Password reset for ${username}.`);
+    // The list is read again with the new or removed account.
+    if (form.matches("[data-account-create-form]") || form.hasAttribute("data-account-delete")) onDone();
   } catch (error) {
     formStatus(form, error instanceof Error ? error.message : "The change could not be saved.", true);
   } finally {
@@ -631,7 +812,7 @@ async function startSteering(form: HTMLFormElement, csrfToken: string, redraw: (
     const { body } = await post("/steering", formFields(form, csrfToken));
     if (typeof body.runId !== "string") throw new Error("The server did not return the new run.");
     if (field instanceof HTMLTextAreaElement) field.value = "";
-    history.pushState({}, "", `/operator/runs/${encodeURIComponent(body.runId)}`);
+    openOperatorChat(body.runId);
     redraw();
   } catch (error) {
     const hint = form.querySelector(".compose-actions span");
@@ -689,7 +870,6 @@ async function submitStopForm(form: HTMLFormElement, csrfToken: string): Promise
 
 /** The promotion forms and the stop explanation's forms: the ones that leave the page where it is. */
 function submitPromotionOrStopForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
-  if (form.matches("[data-stop-cause-form]")) return submitStopCauseForm(form, csrfToken);
   return form.matches("[data-choose-form], [data-stop-answer-form]") ? submitStopForm(form, csrfToken) : submitPromotionForm(form, csrfToken);
 }
 
@@ -807,7 +987,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
-  if (form.matches("[data-promote-form], [data-unpromote-form], [data-choose-form], [data-stop-answer-form], [data-stop-cause-form]")) return submitPromotionOrStopForm(form, csrfToken);
+  if (form.matches("[data-promote-form], [data-unpromote-form], [data-choose-form], [data-stop-answer-form]")) return submitPromotionOrStopForm(form, csrfToken);
   if (form.matches("[data-retry-form], [data-resume-form], [data-pause-form], [data-resume-rollup-form]")) {
     const retry = form.matches("[data-retry-form]");
     const rollup = form.matches("[data-resume-rollup-form]");
@@ -858,20 +1038,6 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     return true;
   }
   return false;
-}
-
-async function cardAction(button: HTMLButtonElement, url: string, done: string, failed: string, csrfToken: string): Promise<void> {
-  if (button.disabled) return;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  try {
-    await post(url, new URLSearchParams({ note: "", csrf: csrfToken }));
-    button.textContent = done;
-  } catch {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    button.textContent = failed;
-  }
 }
 
 // Backlog ordering: drag a row or use its arrows. The row moves at once, the position is saved in
@@ -937,6 +1103,29 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     const target = event.target;
     if (!(target instanceof Element)) return;
     closeHeaderPopovers(target.closest(".dashboard-header details"));
+    // A Needs you card that opens its item closes the list; a question's card opens its answer over the list instead.
+    target.closest(".needs-you-card:not([data-full-result-open])")?.closest("details")?.removeAttribute("open");
+
+    if (target.closest("[data-operator-toggle]")) {
+      if (operatorChat.open) closeOperatorChat();
+      else openOperatorChat();
+      redraw();
+      if (operatorChat.open) requestAnimationFrame(() => root.querySelector<HTMLElement>("#steering-prompt:not(:disabled)")?.focus() ?? root.querySelector<HTMLElement>("[data-operator-close]")?.focus());
+      return;
+    }
+    if (target.closest("[data-operator-close]")) {
+      closeOperatorChat();
+      redraw();
+      requestAnimationFrame(() => root.querySelector<HTMLElement>("[data-operator-toggle]")?.focus());
+      return;
+    }
+    const operatorRun = target.closest("[data-operator-run]")?.getAttribute("data-operator-run");
+    if (operatorRun) {
+      target.closest("details")?.removeAttribute("open");
+      openOperatorChat(operatorRun);
+      redraw();
+      return;
+    }
 
     const trace = element(target, "[data-trace]", HTMLButtonElement);
     if (trace) {
@@ -950,21 +1139,9 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       applyTrace(root);
       return;
     }
-    if (target.closest("[data-line-toggle]")) {
-      const open = !lineOpen();
-      document.documentElement.dataset.line = open ? "open" : "closed";
-      try { localStorage.setItem("conveyor-line", open ? "open" : "closed"); } catch { /* Kept for the page. */ }
-      applyLineFold(root);
-      return;
-    }
     const sectionToggle = element(target, "[data-fold-toggle]", HTMLButtonElement);
     if (sectionToggle) {
-      const name = sectionToggle.getAttribute("data-fold-toggle") as FoldSection;
-      const entry = FOLD_SECTIONS[name];
-      const open = !foldSectionOpen(root, name);
-      document.documentElement.dataset[entry.dataset] = open ? "open" : "closed";
-      try { localStorage.setItem(entry.storage, open ? "open" : "closed"); } catch { /* Kept for the page. */ }
-      applyFoldSections(root);
+      toggleFold(root, sectionToggle);
       return;
     }
     const fold = element(target, "[data-row-fold]", HTMLButtonElement);
@@ -977,26 +1154,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
         applyRowFolds(root);
         if (view.trace !== null) applyTrace(root);
       }
-      return;
-    }
-    const retry = element(target, "[data-retry-card]", HTMLButtonElement);
-    if (retry) {
-      void cardAction(retry, retry.getAttribute("data-retry-url") ?? "", "Retry accepted", "Retry failed · try again", csrf());
-      return;
-    }
-    const pauseItem = element(target, "[data-pause-card]", HTMLButtonElement);
-    if (pauseItem) {
-      void cardAction(pauseItem, pauseItem.getAttribute("data-pause-url") ?? "", "Item paused", "Pause failed · try again", csrf());
-      return;
-    }
-    const resumeItem = element(target, "[data-resume-card]", HTMLButtonElement);
-    if (resumeItem) {
-      void cardAction(resumeItem, resumeItem.getAttribute("data-resume-url") ?? "", "Item resumed", "Resume failed · try again", csrf());
-      return;
-    }
-    const resume = element(target, "[data-resume-rollup-card]", HTMLButtonElement);
-    if (resume) {
-      void cardAction(resume, resume.getAttribute("data-resume-rollup-url") ?? "", "Waiting resumed", "Resume failed · try again", csrf());
       return;
     }
     const theme = element(target, "[data-theme-choice]", HTMLButtonElement);
@@ -1012,12 +1169,6 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     const dialog = target.closest("dialog");
     if (dialog instanceof HTMLDialogElement) {
-      const jump = target.closest("[data-summary-link]");
-      if (jump instanceof HTMLAnchorElement) {
-        event.preventDefault();
-        jumpToSection(dialog, jump);
-        return;
-      }
       const tab = target.closest("[data-detail-tab]");
       if (tab) {
         view.tab = detailTab(tab.getAttribute("data-detail-tab"));
@@ -1030,9 +1181,23 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
         const inside = event instanceof MouseEvent && event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
         if (!inside) dialog.close();
       }
+      // A link in a dialog (a repository, a related item) is followed inside the application, like any other.
+      if (!target.closest("a[href]")) return;
+    }
+    // On the board a card's repository badge adds its repository to the filter instead of leaving
+    // the board, and takes it out again when it is already chosen.
+    const badge = target.closest(".board .repository-badge");
+    const badgeRepository = badge?.closest("[data-board-repository]")?.getAttribute("data-board-repository");
+    if (badgeRepository && root.querySelector("[data-board-filters]") && event instanceof MouseEvent && !event.metaKey && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      const current = filtersFromUrl();
+      const repositories = current.repositories.includes(badgeRepository)
+        ? current.repositories.filter((repository) => repository !== badgeRepository)
+        : [...current.repositories, badgeRepository];
+      writeBoardFilters(root, { ...current, repositories }, redraw);
       return;
     }
-    // Graph nodes are SVG links, whose address and target are animated strings.
+    // An SVG link's address and target are animated strings.
     const link = target.closest("a[href]");
     const href = link instanceof HTMLAnchorElement ? link.href : link instanceof SVGAElement ? link.href.baseVal : null;
     const opensElsewhere = link instanceof HTMLAnchorElement ? link.target !== "" : link instanceof SVGAElement && link.target.baseVal !== "";
@@ -1041,23 +1206,14 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       const destination = url.origin === location.origin ? dashboardPath(url.pathname) : null;
       if (destination) {
         event.preventDefault();
-        const item = isItemPath(destination);
-        if (item) view.tab = itemTabOf(destination);
+        const item = isOverlayPath(destination);
+        if (isItemPath(destination)) view.tab = itemTabOf(destination);
         // An item opens over the current view; any other view starts at the top.
         history.pushState(item ? itemState() : {}, "", `${destination}${item ? location.search : url.search}${url.hash}`);
         closeHeaderPopovers();
         redraw();
         if (!item) window.scrollTo(0, 0);
         return;
-      }
-      return;
-    }
-    const cancel = element(target, "[data-account-delete-cancel]", HTMLButtonElement);
-    if (cancel) {
-      const details = cancel.closest("details");
-      if (details instanceof HTMLDetailsElement) {
-        details.open = false;
-        details.querySelector("summary")?.focus();
       }
       return;
     }
@@ -1094,45 +1250,76 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
 
   root.addEventListener("close", (event) => {
     if (!(event.target instanceof HTMLDialogElement)) return;
-    if (event.target.matches("[data-selected-issue='true']")) closeItem(redraw);
+    if (event.target.matches("[data-selected-issue='true'], [data-repository-dialog]")) closeItem(redraw);
     else if (event.target.matches("[data-agent-id]") && location.pathname.startsWith("/team/")) {
-      history.pushState({}, "", "/team");
+      history.pushState({}, "", "/setup");
       redraw();
     }
   }, true);
 
+  // With nothing focused, Escape closes the open Operator chat; such a key press never reaches the application's root.
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || event.target !== document.body || !operatorChat.open || root.querySelector("dialog[open]")) return;
+    closeOperatorChat();
+    redraw();
+  });
+
+  // Escape inside the Operator chat, or on its button, closes a menu open in it first, then the chat.
+  const escapeOperatorChat = (event: KeyboardEvent): void => {
+    event.preventDefault();
+    const menu = root.querySelector<HTMLDetailsElement>("#operator-chat details[open]");
+    if (menu) {
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+      return;
+    }
+    closeOperatorChat();
+    redraw();
+    requestAnimationFrame(() => root.querySelector<HTMLElement>("[data-operator-toggle]")?.focus());
+  };
+  // Escape anywhere else: a header list closes first, such as Needs you, unless a dialog opened from it is open.
+  const escapeElsewhere = (event: KeyboardEvent, target: EventTarget | null): void => {
+    const open = document.querySelector("dialog[open]") ? null : root.querySelector(".dashboard-header details[open]");
+    if (open instanceof HTMLDetailsElement) {
+      event.preventDefault();
+      open.open = false;
+      open.querySelector("summary")?.focus();
+      return;
+    }
+    if (!root.querySelector("dialog[open]")) letGoOnEscape(root, target, redraw);
+  };
+  // The arrow keys, Home and End move between an item's tabs.
+  const moveBetweenTabs = (event: KeyboardEvent, tab: Element): void => {
+    const tabs = [...(tab.closest("[role='tablist']")?.querySelectorAll("[data-detail-tab]") ?? [])];
+    const step = TAB_KEYS.get(event.key);
+    const next = step ? tabs[step(tabs.indexOf(tab), tabs.length)] : undefined;
+    if (!(next instanceof HTMLElement)) return;
+    event.preventDefault();
+    view.tab = detailTab(next.getAttribute("data-detail-tab"));
+    redraw();
+    requestAnimationFrame(() => next.focus());
+  };
   root.addEventListener("keydown", (event) => {
     const target = event.target;
+    // Ctrl or Command with Enter sends a message to the Operator.
+    if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && target instanceof HTMLTextAreaElement && target.id === "steering-prompt") {
+      event.preventDefault();
+      target.form?.requestSubmit();
+      return;
+    }
     if (event.key === "Escape") {
-      const open = root.querySelector(".dashboard-header details[open]");
-      if (open instanceof HTMLDetailsElement) {
-        event.preventDefault();
-        open.open = false;
-        open.querySelector("summary")?.focus();
-        return;
-      }
-      if (!root.querySelector("dialog[open]") && view.trace !== null) {
-        view.trace = null;
-        applyTrace(root);
-      }
+      if (operatorChat.open && target instanceof Element && target.closest("#operator-chat, [data-operator-toggle]")) escapeOperatorChat(event);
+      else escapeElsewhere(event, target);
       return;
     }
     const tab = target instanceof Element ? target.closest("[role='tab'][data-detail-tab]") : null;
-    if (!tab) return;
-    const tabs = [...(tab.closest("[role='tablist']")?.querySelectorAll("[data-detail-tab]") ?? [])];
-    const index = tabs.indexOf(tab);
-    const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? tabs[(index + 1) % tabs.length]
-      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? tabs[(index - 1 + tabs.length) % tabs.length]
-      : event.key === "Home" ? tabs[0]
-      : event.key === "End" ? tabs[tabs.length - 1]
-      : undefined;
-    if (next instanceof HTMLElement) {
-      event.preventDefault();
-      view.tab = detailTab(next.getAttribute("data-detail-tab"));
-      redraw();
-      requestAnimationFrame(() => next.focus());
-    }
+    if (tab) moveBetweenTabs(event, tab);
   });
+
+  root.addEventListener("pointerleave", (event) => {
+    if (event.target instanceof Element && event.target.matches(".line-station")) event.target.removeAttribute("data-tip-dismissed");
+  }, true);
+  bindCardTips(root);
 
   root.addEventListener("toggle", (event) => {
     const opened = event.target;
@@ -1158,21 +1345,37 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     if (input.matches("[data-filter-search]")) writeBoardFilters(root, currentFilters(), redraw);
   });
-  root.addEventListener("change", (event) => {
-    const input = event.target;
-    if (input instanceof HTMLInputElement && input.matches("[data-answer-choice]") && input.checked) {
+  // A change to an answer's choice or to a report or Activity filter; true when that was all the change did.
+  const changeInput = (input: HTMLInputElement): boolean => {
+    if (input.matches("[data-answer-choice]") && input.checked) {
       const form = input.closest<HTMLFormElement>("[data-answer-form]");
       if (form) form.dataset.answerSource = "choice";
     }
-    if (!(input instanceof HTMLInputElement) || !input.closest("[data-board-filters]")) return;
+    const reportFilters = input.closest<HTMLFormElement>("[data-report-filters]");
+    if (reportFilters) {
+      changeReportFilter(reportFilters, input);
+      return true;
+    }
+    if (!input.closest("[data-activity-filters]")) return false;
+    writeActivityFilters(root, redraw);
+    return true;
+  };
+  // The board filters after a change to one of their fields; null for a field that is none of them.
+  const changedBoardFilters = (input: HTMLInputElement | HTMLSelectElement): BoardFilters | null => {
     const next = currentFilters();
     if (input.matches("[data-filter-repository]")) {
       next.repositories = [...root.querySelectorAll<HTMLInputElement>("[data-filter-repository]:checked")].map((choice) => choice.value);
-    } else if (input.name === "state") {
-      // Choosing the selected state again clears it.
-      next.state = input.value === filtersFromUrl().state ? null : input.value;
-    } else return;
-    writeBoardFilters(root, next, redraw);
+    } else if (input.matches("[data-filter-state-select]")) next.state = input.value || null;
+    else if (input.matches("[data-filter-stage-select]")) next.stage = input.value || null;
+    else return null;
+    return next;
+  };
+  root.addEventListener("change", (event) => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && changeInput(input)) return;
+    if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement) || !input.closest("[data-board-filters]")) return;
+    const next = changedBoardFilters(input);
+    if (next) writeBoardFilters(root, next, redraw);
   });
   root.addEventListener("click", (event) => {
     const target = event.target;
@@ -1181,13 +1384,22 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       // The field empties at once; the board redraws on the next frame.
       const search = root.querySelector("[data-filter-search]");
       if (search instanceof HTMLInputElement) search.value = "";
-      writeBoardFilters(root, { repositories: [], q: "", state: null }, redraw);
+      writeBoardFilters(root, { repositories: [], q: "", state: null, stage: null }, redraw);
     }
-    const more = target.closest("[data-filter-more]");
-    if (more) {
-      const expanded = more.getAttribute("aria-expanded") === "true";
-      more.setAttribute("aria-expanded", expanded ? "false" : "true");
-      more.closest("[data-board-filters]")?.toggleAttribute("data-filters-open", !expanded);
+    // A station on the line shows that station alone; choosing it again shows them all.
+    const station = target.closest("[data-line-stage]");
+    if (station) {
+      const id = station.getAttribute("data-line-stage");
+      // The hover card steps aside once its station is chosen, so the board it filtered is in view; it returns on the next hover.
+      station.closest(".line-station")?.setAttribute("data-tip-dismissed", "");
+      writeBoardFilters(root, { ...currentFilters(), stage: filtersFromUrl().stage === id ? null : id }, redraw);
+    } else if (filtersFromUrl().stage !== null && !target.closest(STAGE_KEEPERS)) {
+      // A click on an empty spot lets go of the chosen station; working with what it shows keeps it.
+      writeBoardFilters(root, { ...currentFilters(), stage: null }, redraw);
+    }
+    // Clicking outside the repository menu closes it.
+    for (const menu of root.querySelectorAll<HTMLDetailsElement>("[data-filter-menu][open]")) {
+      if (!menu.contains(target)) menu.open = false;
     }
   });
 
@@ -1230,7 +1442,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       return;
     }
     if (form.getAttribute("method")?.toLowerCase() === "get" && form.hasAttribute("action")) {
-      // A view's filter form (Graph, Recent): its fields become the address. Forms the page script
+      // A view's filter form (Recent): its fields become the address. Forms the page script
       // sends itself name no method, so they are not mistaken for one.
       const destination = dashboardPath(new URL(form.action, location.href).pathname);
       if (!destination) return;
@@ -1249,7 +1461,7 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       return void submitAccountForm(form, csrf(), () => {
         window.dispatchEvent(new Event("conveyor:view-data-stale"));
         redraw();
-      });
+      }, event.submitter);
     }
     void submitForm(form, csrf());
   });
@@ -1297,12 +1509,14 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
   });
 
   window.addEventListener("resize", () => syncStickyHeight(root));
-  window.matchMedia("(max-width: 760px)").addEventListener("change", () => { applyLineFold(root); applyFoldSections(root); });
+  window.matchMedia("(max-width: 760px)").addEventListener("change", () => applyFoldSections(root));
   // Relative times and quota countdowns move on without new data.
   setInterval(() => {
     localizeTimes(root);
     updateQuotaCountdowns(root);
   }, 60_000);
+  // The whole document, so the floating hover card's time ticks too.
+  setInterval(() => updateRelativeTimes(document), 1_000);
   // Rows animate only after the first state is drawn, so loading the page does not replay a fold.
   requestAnimationFrame(() => requestAnimationFrame(() => document.body.classList.add("board-motion")));
 }

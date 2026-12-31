@@ -1,34 +1,31 @@
-// The Reports view: delivery, usage and time per repository, month, stage and item. Charts are plain
-// HTML bars (one series, one hue each) with a focusable tooltip; every chart sits beside a table of
-// the same numbers.
+// The Reports view: what happened over a period. Headline tiles with the trend of each behind it, then
+// folding panels on flow, waits, tokens, time per stage, returns, stops, repositories and machines. Charts are drawn
+// in SVG or plain HTML bars; the numbers behind the trends are in a table beside them. What stands still
+// right now is the board's to show, not the report's.
 
-import { STOP_CAUSES } from "../core/stop-cause";
-import type { DeliveryDrilldown, DeliveryEntry, DeliveryShare, ReportFindingCountRow, ReportItemRow, ReportPeriod, ReportTotals, ReportViewModel } from "./types";
+import { FoldPanel, chevronIcon, type FoldPanelProps } from "./fold-panel";
+import { Sparkline, stepLabel, TrendChart, type Tone } from "./report-charts";
+import type {
+  DeliveryShare, ReportPeriod, ReportProviderRow, ReportTrendPoint, ReportViewModel, RepositoryDashboardSummary,
+} from "./types";
 
 export const REPORT_PERIOD_VALUES: readonly ReportPeriod[] = ["7d", "30d", "90d", "12m", "all"];
 
-const PERIOD_LABELS: Record<ReportPeriod, string> = { "7d": "7 days", "30d": "30 days", "90d": "90 days", "12m": "12 months", all: "All time" };
+const PERIOD_LABELS: Record<ReportPeriod, string> = { "7d": "Last 7 days", "30d": "Last 30 days", "90d": "Last 90 days", "12m": "Last 12 months", all: "All time" };
+const STEP_WORDS = { day: "day", week: "week", month: "month" } as const;
+const PROVIDER_LABELS: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "pi", unknown: "Not known" };
 
-export function reportHref(repository: string | null, period: ReportPeriod): string {
-  const base = repository ? `/reports/${encodeURIComponent(repository)}` : "/reports";
-  return `${base}?period=${period}`;
-}
-
-/** The address of the Reports page for chosen dates (`YYYY-MM-DD`, both included). */
-export function reportDatesHref(repository: string | null, from: string, to: string): string {
-  const base = repository ? `/reports/${encodeURIComponent(repository)}` : "/reports";
-  return `${base}?from=${from}&to=${to}`;
+/** The repositories chosen on the page; none when the figures cover every repository. */
+function chosen(report: ReportViewModel): readonly string[] {
+  return report.selected.length === report.repositories.length ? [] : report.selected;
 }
 
 /** The scope of the page as query parameters, for links that keep it. */
-function scopeQuery(report: ReportViewModel): string {
-  return report.range ? `from=${report.range.from}&to=${report.range.to}` : `period=${report.period}`;
-}
-
-/** The address that opens the items or stops behind a delivery figure, in the page's scope. */
-export function drilldownHref(report: ReportViewModel, figure: string, value?: string): string {
-  const base = report.repository ? `/reports/${encodeURIComponent(report.repository)}` : "/reports";
-  return `${base}?${scopeQuery(report)}&figure=${encodeURIComponent(figure)}${value === undefined ? "" : `&value=${encodeURIComponent(value)}`}`;
+/** The Reports page of one repository, in the page's period or dates. */
+function repositoryHref(report: ReportViewModel, repository: string): string {
+  const query = new URLSearchParams(report.range ? { from: report.range.from, to: report.range.to } : { period: report.period });
+  query.append("repository", repository);
+  return `/reports?${query.toString()}`;
 }
 
 function issueHref(repository: string, number: number): string {
@@ -55,30 +52,339 @@ export function formatSpan(ms: number): string {
 
 const orDash = <T,>(value: T | null, format: (value: T) => string) => (value === null ? "–" : format(value));
 const percent = (value: number) => `${Math.round(value * 100)}%`;
-const tokensOf = (totals: Pick<ReportTotals, "inputTokens" | "outputTokens">) => totals.inputTokens + totals.outputTokens;
+const count = (value: number) => String(Math.round(value));
+const sum = (points: readonly ReportTrendPoint[], pick: (point: ReportTrendPoint) => number) => points.reduce((total, point) => total + pick(point), 0);
+const providerLabel = (provider: string) => PROVIDER_LABELS[provider] ?? provider;
+const providerTokens = (row: ReportProviderRow) => row.inputTokens + row.outputTokens;
 
-function Tile({ label, value, detail }: { label: string; value: string; detail?: string | undefined }) {
+/** A folding panel of the report, with the report's padding inside. */
+function Panel({ children, ...props }: Omit<FoldPanelProps, "class">) {
+  return <FoldPanel {...props} class="report-panel"><div class="report-panel-body">{children}</div></FoldPanel>;
+}
+
+function scopeLabel(report: ReportViewModel): string {
+  const when = report.range ? `${report.range.from} to ${report.range.to}` : PERIOD_LABELS[report.period];
+  const picked = chosen(report);
+  return `${when} · ${picked.length === 0 ? "every repository" : picked.join(", ")}`;
+}
+
+function RepositoryMenu({ report, colors }: { report: ReportViewModel; colors: ReadonlyMap<string, number> }) {
+  const picked = new Set(chosen(report));
   return (
-    <div class="report-tile">
+    <details class="filter-menu" data-filter-menu>
+      <summary><span class="filter-label">Repository</span><b>{picked.size === 0 ? "All" : [...picked].join(", ")}</b>{chevronIcon}</summary>
+      <fieldset class="filter-menu-panel"><legend class="sr-only">Repositories</legend>
+        {report.repositories.map((repository) => (
+          <label class="repository-filter" key={repository}>
+            <input type="checkbox" name="repository" value={repository} checked={picked.has(repository)} data-report-repository />
+            <i class={`repository-dot repo-color-${colors.get(repository) ?? 0}`} aria-hidden="true" />
+            <span class="repository-filter-name">{repository}</span>
+          </label>
+        ))}
+      </fieldset>
+    </details>
+  );
+}
+
+function DurationMenu({ report }: { report: ReportViewModel }) {
+  return (
+    <details class="filter-menu" data-filter-menu>
+      <summary><span class="filter-label">Duration</span><b>{report.range ? `${report.range.from} – ${report.range.to}` : PERIOD_LABELS[report.period]}</b>{chevronIcon}</summary>
+      <fieldset class="filter-menu-panel"><legend class="sr-only">Duration</legend>
+        {REPORT_PERIOD_VALUES.map((period) => (
+          <label class="repository-filter" key={period}>
+            <input type="radio" name="period" value={period} checked={report.range === null && report.period === period} data-report-period />
+            <span class="repository-filter-name">{PERIOD_LABELS[period]}</span>
+          </label>
+        ))}
+        <div class="report-dates">
+          <label>From <input type="date" name="from" value={report.range?.from ?? ""} data-report-date /></label>
+          <label>To <input type="date" name="to" value={report.range?.to ?? ""} data-report-date /></label>
+          <button type="submit" class="action-button action-button--secondary">Show these dates</button>
+        </div>
+      </fieldset>
+    </details>
+  );
+}
+
+/** The filters: a change of repository or period loads the page for it at once; dates load with their button. */
+function Filters({ report, colors }: { report: ReportViewModel; colors: ReadonlyMap<string, number> }) {
+  return (
+    <section class="board-filters report-filters" aria-label="Report filters">
+      <form method="get" action="/reports" data-report-filters>
+        <RepositoryMenu report={report} colors={colors} />
+        <DurationMenu report={report} />
+        <p class="board-filter-summary">{scopeLabel(report)}</p>
+      </form>
+    </section>
+  );
+}
+
+interface TileProps { label: string; value: string; detail?: string | undefined; trend?: readonly number[] | undefined; tone?: Tone }
+
+function Tile({ label, value, detail, trend, tone = "signal" }: TileProps) {
+  return (
+    <div class={`report-tile report-tone--${tone}`}>
+      {trend && <Sparkline values={trend} />}
       <dt>{label}</dt>
       <dd><span class="report-tile-value">{value}</span>{detail && <span class="report-tile-detail">{detail}</span>}</dd>
     </div>
   );
 }
 
-function Kpis({ totals }: { totals: ReportTotals }) {
-  const tokens = tokensOf(totals);
+const sharePercent = (value: DeliveryShare) => (value.share === null ? "Unavailable" : percent(value.share));
+
+/** The eight figures that say most about the period, each over the faded shape of its trend. */
+function Tiles({ report }: { report: ReportViewModel }) {
+  const { totals, trend, delivery } = report;
+  const series = (pick: (point: ReportTrendPoint) => number) => trend.map(pick);
+  const returns = sum(trend, (point) => point.returns);
+  const ciWait = sum(trend, (point) => point.ciWaitMs);
+  const stops = sum(trend, (point) => point.stops);
+  const questions = sum(trend, (point) => point.questions);
+  const moved = sum(trend, (point) => point.moved);
+  const cause = delivery.causes[0];
   return (
     <dl class="report-kpis" aria-label="Headline figures">
-      <Tile label="Items delivered" value={String(totals.delivered)} detail={`${totals.inProgress} in progress`} />
-      <Tile label="Tokens" value={formatCompact(tokens)} detail={totals.inputTokens > 0 ? `${percent(totals.cachedTokens / totals.inputTokens)} of input cached` : undefined} />
-      <Tile label="Runs" value={String(totals.runs)} detail={totals.failedRuns > 0 ? `${totals.failedRuns} did not succeed` : undefined} />
-      <Tile label="Agent time" value={formatSpan(totals.agentMs)} />
-      <Tile label="Tokens per item" value={orDash(totals.avgTokensPerItem, formatCompact)} detail={orDash(totals.avgRunsPerItem, (runs) => `${runs.toFixed(1)} runs`)} />
-      <Tile label="Lead time per item" value={orDash(totals.avgLeadMs, formatSpan)} detail="enrolled to done" />
-      <Tile label="Waiting for you per item" value={orDash(totals.avgWaitingForYouMs, formatSpan)} detail="while stopped" />
-      <Tile label="First-pass rate" value={orDash(totals.firstPassRate, percent)} detail={orDash(totals.avgReturnsPerItem, (returns) => `${returns.toFixed(1)} returns per item`)} />
+      <Tile label="Delivered" value={count(totals.delivered)} detail={`${count(moved)} ${moved === 1 ? "move" : "moves"} forward`} trend={series((point) => point.delivered)} tone="run" />
+      <Tile label="Lead time per item" value={orDash(totals.avgLeadMs, formatSpan)} detail="enrolled to done" trend={series((point) => point.avgLeadMs ?? 0)} />
+      <Tile label="Merged without a stop" value={sharePercent(delivery.stopFree)} detail={`target ${delivery.target}%${delivery.previous ? ` · ${sharePercent(delivery.previous)} the period before` : ""}`} tone="run" />
+      <Tile label="Sent back" value={count(returns)} detail={`${orDash(totals.avgReturnsPerItem, (value) => value.toFixed(1))} per delivered item · ${orDash(totals.firstPassRate, percent)} first pass`} trend={series((point) => point.returns)} tone="wait" />
+      <Tile label="Stops" value={count(stops)} detail={cause ? `most often ${cause.cause}` : "none in the period"} trend={series((point) => point.stops)} tone="stop" />
+      <Tile label="Questions" value={count(questions)} detail="agents asked a person" trend={series((point) => point.questions)} tone="wait" />
+      <Tile label="Tokens" value={formatCompact(totals.inputTokens + totals.outputTokens)} detail={`${orDash(totals.avgTokensPerItem, formatCompact)} per delivered item`} trend={series((point) => point.tokens)} />
+      <Tile label="Waiting on CI" value={formatSpan(ciWait)} detail={`${formatSpan(sum(trend, (point) => point.otherWaitMs))} on other waits`} trend={series((point) => point.ciWaitMs)} tone="wait" />
     </dl>
+  );
+}
+
+/** Every step's numbers, for reading the trends exactly. */
+function TrendTable({ report }: { report: ReportViewModel }) {
+  return (
+    <details class="report-numbers">
+      <summary>The numbers per {STEP_WORDS[report.granularity]}</summary>
+      <div class="report-table-wrap" role="group" aria-label={`The numbers per ${STEP_WORDS[report.granularity]}`} tabIndex={0}>
+        <table class="report-table">
+          <thead><tr><th scope="col">{report.granularity === "day" ? "Day" : report.granularity === "week" ? "Week" : "Month"}</th><th scope="col">Moves forward</th><th scope="col">Delivered</th><th scope="col">Sent back</th><th scope="col">Stops</th><th scope="col">Blocked at the end</th><th scope="col">Needs input at the end</th><th scope="col">Waiting on CI</th><th scope="col">Other waits</th><th scope="col">Agent time</th><th scope="col">Tokens</th></tr></thead>
+          <tbody>
+            {[...report.trend].reverse().map((point) => (
+              <tr key={point.start}>
+                <th scope="row">{stepLabel(point.start, report.granularity)}</th>
+                <td>{point.moved}</td><td>{point.delivered}</td><td>{point.returns}</td><td>{point.stops}</td><td>{point.questions}</td>
+                <td>{formatSpan(point.ciWaitMs)}</td><td>{formatSpan(point.otherWaitMs)}</td><td>{formatSpan(point.agentMs)}</td><td>{formatCompact(point.tokens)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
+  );
+}
+
+function Flow({ report }: { report: ReportViewModel }) {
+  const chart = { points: report.trend, granularity: report.granularity, format: count };
+  const total = (pick: (point: ReportTrendPoint) => number) => `${sum(report.trend, pick)} in total`;
+  return (
+    <Panel name="report-flow" title="Flow">
+      <div class="report-trends">
+        <TrendChart {...chart} title="Moves forward" caption={total((point) => point.moved)} value={(point) => point.moved} tone="signal" />
+        <TrendChart {...chart} title="Delivered" caption={total((point) => point.delivered)} value={(point) => point.delivered} tone="run" />
+        <TrendChart {...chart} title="Sent back" caption={total((point) => point.returns)} value={(point) => point.returns} tone="wait" />
+        <TrendChart {...chart} title="Stops" caption={total((point) => point.stops)} value={(point) => point.stops} tone="stop" />
+        <TrendChart {...chart} title="Questions" caption={total((point) => point.questions)} value={(point) => point.questions} tone="wait" />
+      </div>
+      <TrendTable report={report} />
+    </Panel>
+  );
+}
+
+function Waits({ report }: { report: ReportViewModel }) {
+  const { totals } = report;
+  const chart = { points: report.trend, granularity: report.granularity, format: formatSpan };
+  const total = (pick: (point: ReportTrendPoint) => number) => `${formatSpan(sum(report.trend, pick))} in total`;
+  const phases: Bar[] = totals.avgLeadMs === null ? [] : [
+    { label: "Agents working", value: totals.avgAgentMs ?? 0, display: formatSpan(totals.avgAgentMs ?? 0) },
+    { label: "Waiting on CI and checks", value: totals.avgChecksWaitMs ?? 0, display: formatSpan(totals.avgChecksWaitMs ?? 0) },
+    { label: "Waiting for you", value: totals.avgWaitingForYouMs ?? 0, display: formatSpan(totals.avgWaitingForYouMs ?? 0) },
+    { label: "Queued and other", value: totals.avgQueuedMs ?? 0, display: formatSpan(totals.avgQueuedMs ?? 0) },
+  ];
+  return (
+    <Panel name="report-waits" title="Waiting">
+      <div class="report-trends">
+        <TrendChart {...chart} title="Waiting on CI" caption={total((point) => point.ciWaitMs)} value={(point) => point.ciWaitMs} tone="wait" />
+        <TrendChart {...chart} title="Other waits" caption={`${total((point) => point.otherWaitMs)}: deploys, scripts, other items`} value={(point) => point.otherWaitMs} tone="wait" />
+        <TrendChart {...chart} title="Agent time" caption={total((point) => point.agentMs)} value={(point) => point.agentMs} tone="signal" />
+      </div>
+      <BarChart title="Where a delivered item's time goes" caption={orDash(totals.avgLeadMs, (lead) => `average lead time ${formatSpan(lead)}`)} bars={phases} />
+    </Panel>
+  );
+}
+
+function ProviderCard({ row, total }: { row: ReportProviderRow; total: number }) {
+  const tokens = providerTokens(row);
+  const max = Math.max(...row.byRepository.map((entry) => entry.tokens), 1);
+  return (
+    <article class="report-provider">
+      <header>
+        <h3>{providerLabel(row.provider)}</h3>
+        <span class="report-provider-total">{formatCompact(tokens)}</span>
+      </header>
+      <span class="report-share" role="img" aria-label={`${percent(total === 0 ? 0 : tokens / total)} of all tokens`}><span style={`width:${total === 0 ? 0 : (tokens / total) * 100}%`} /></span>
+      <p class="report-provider-facts">{row.runs} runs · {formatCompact(row.inputTokens)} in · {formatCompact(row.outputTokens)} out{row.inputTokens > 0 ? ` · ${percent(row.cachedTokens / row.inputTokens)} of input cached` : ""}</p>
+      <ol class="report-bars">
+        {row.byRepository.map((entry) => (
+          <li key={entry.id}>
+            <span class="report-bar-label">{entry.id}</span>
+            <span class="report-bar-track"><span class="report-bar" style={`width:${Math.max(1, (entry.tokens / max) * 100)}%`} /></span>
+            <span class="report-bar-value">{formatCompact(entry.tokens)}</span>
+          </li>
+        ))}
+      </ol>
+    </article>
+  );
+}
+
+function Tokens({ report }: { report: ReportViewModel }) {
+  const total = report.providers.reduce((all, row) => all + providerTokens(row), 0);
+  return (
+    <Panel name="report-tokens" title="Tokens">
+      {report.providers.length === 0
+        ? <p class="report-empty">No agent ran in this period.</p>
+        : <div class="report-providers">{report.providers.map((row) => <ProviderCard row={row} total={total} key={row.provider} />)}</div>}
+      <div class="report-trends report-trends--wide">
+        <TrendChart points={report.trend} granularity={report.granularity} format={formatCompact} title="Tokens" caption={`${formatCompact(total)} in total, input and output`} value={(point) => point.tokens} tone="signal" />
+      </div>
+    </Panel>
+  );
+}
+
+function StageTime({ report }: { report: ReportViewModel }) {
+  const max = Math.max(...report.stageTime.map((row) => row.avgMs ?? 0), 1);
+  return (
+    <Panel name="report-stages" title="Time per stage">
+      {report.stageTime.length === 0
+        ? <p class="report-empty">No item spent time in a stage in this period.</p>
+        : (
+          <>
+            <ol class="report-stage-times">
+              {report.stageTime.map((row) => (
+                <li key={row.id}>
+                  <span class="report-stage-name">{row.name}</span>
+                  <span class="report-stage-value">{orDash(row.avgMs, formatSpan)}</span>
+                  <span class="report-stage-track" role="img" aria-label={`${row.name}: ${orDash(row.avgMs, formatSpan)} per item, agents ${orDash(row.avgAgentMs, formatSpan)}`}>
+                    <span class="report-stage-wall" style={`width:${((row.avgMs ?? 0) / max) * 100}%`}>
+                      <span class="report-stage-agent" style={`width:${row.avgMs ? Math.min(100, ((row.avgAgentMs ?? 0) / row.avgMs) * 100) : 0}%`} />
+                    </span>
+                  </span>
+                  <span class="report-stage-facts">{row.items} {row.items === 1 ? "item" : "items"} · agents {orDash(row.avgAgentMs, formatSpan)}{row.returnsFrom > 0 ? ` · sent back ${row.returnsFrom}` : ""}</span>
+                </li>
+              ))}
+            </ol>
+            <p class="report-notes">{"The average time an item spent in each stage, from arriving until it moved on; the darker part is the agents' run time in it."}</p>
+          </>
+        )}
+    </Panel>
+  );
+}
+
+function Returns({ report }: { report: ReportViewModel }) {
+  const { distribution, most } = report.returns;
+  return (
+    <Panel name="report-returns" title="Sent back">
+      <div class="report-chart-row">
+        <BarChart title="Items by times sent back" caption="items active in the period" bars={distribution.map((row) => ({ label: row.returns === "3+" ? "3 or more" : row.returns === "1" ? "Once" : row.returns === "2" ? "Twice" : "Never", value: row.items, display: String(row.items) }))} />
+        <BarChart title="Sent back from" caption="the stage whose gate sent the item back" bars={report.stageTime.filter((row) => row.returnsFrom > 0).map((row) => ({ label: row.name, value: row.returnsFrom, display: String(row.returnsFrom) }))} />
+      </div>
+      {most.length > 0 && (
+        <div class="report-table-wrap" role="group" aria-labelledby="report-most-returned" tabIndex={0}>
+          <table class="report-table report-table--items">
+            <caption id="report-most-returned">Sent back most</caption>
+            <thead><tr><th scope="col">Item</th><th scope="col">Sent back</th><th scope="col">Stops</th><th scope="col">State</th></tr></thead>
+            <tbody>
+              {most.map((item) => (
+                <tr key={`${item.repository}/${item.number}`}>
+                  <th scope="row"><a href={issueHref(item.repository, item.number)}>{item.repository}#{item.number}</a> <span class="report-item-title">{item.title}</span></th>
+                  <td>{item.returns}</td><td>{item.stops}</td><td>{item.delivered ? "Delivered" : "Open"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <Rework report={report} />
+    </Panel>
+  );
+}
+
+function Rework({ report }: { report: ReportViewModel }) {
+  const bars = report.delivery.rework.map((row) => ({ label: `${row.stage}: ${row.reason}`, value: row.returns, display: String(row.returns) }));
+  return <BarChart title="Why items were sent back" caption="the stage and the gate or step that sent them" bars={bars} />;
+}
+
+/** Why work stopped in the period, how long it stayed stopped and who got it going again. */
+function Stops({ report }: { report: ReportViewModel }) {
+  const { causes, clearedBy } = report.delivery;
+  const items = (value: number) => `${value} ${value === 1 ? "item" : "items"}`;
+  return (
+    <Panel name="report-stops" title="Stops">
+      <div class="report-chart-row">
+        <BarChart title="Why items stopped" caption="stops that began in the period" bars={causes.map((row) => ({ label: row.cause, value: row.stops, display: String(row.stops), tip: `${row.cause}: ${row.stops} stops, ${items(row.items)}` }))} />
+        <BarChart title="Time stopped" caption="the median, per cause" bars={causes.map((row) => ({ label: row.cause, value: row.medianMs ?? 0, display: orDash(row.medianMs, formatSpan) }))} />
+        <BarChart title="Who got them going again" bars={clearedBy.map((row) => ({ label: row.actor, value: row.stops, display: String(row.stops) }))} />
+      </div>
+    </Panel>
+  );
+}
+
+function Repositories({ report }: { report: ReportViewModel }) {
+  const calls = new Map(report.calls.map((row) => [row.id, row]));
+  const tokens = (row: { inputTokens: number; outputTokens: number }) => row.inputTokens + row.outputTokens;
+  return (
+    <Panel name="report-repositories" title="Repositories" count={report.byRepository.length}>
+      <div class="report-table-wrap" role="group" aria-label="Repositories" tabIndex={0}>
+        <table class="report-table">
+          <thead><tr><th scope="col">Repository</th><th scope="col">Delivered</th><th scope="col">Lead time per item</th><th scope="col">Sent back per item</th><th scope="col">First pass</th><th scope="col">Stops</th><th scope="col">Questions</th><th scope="col">Tokens</th><th scope="col">Tokens per item</th></tr></thead>
+          <tbody>
+            {report.byRepository.map((row) => (
+              <tr key={row.id}>
+                <th scope="row"><a href={repositoryHref(report, row.id)}>{row.id}</a></th>
+                <td>{row.delivered}</td><td>{orDash(row.avgLeadMs, formatSpan)}</td>
+                <td>{orDash(row.avgReturnsPerItem, (value) => value.toFixed(1))}</td><td>{orDash(row.firstPassRate, percent)}</td>
+                <td>{calls.get(row.id)?.stops ?? 0}</td><td>{calls.get(row.id)?.questions ?? 0}</td>
+                <td>{formatCompact(tokens(row))}</td><td>{orDash(row.avgTokensPerItem, formatCompact)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Panel>
+  );
+}
+
+/** Each machine that ran steps in the period: how much ran there, how much failed or was lost, and how long a step waited for it. */
+function Machines({ report }: { report: ReportViewModel }) {
+  return (
+    <Panel name="report-machines" title="Machines" count={report.byMachine.length}>
+      {report.byMachine.length === 0
+        ? <p class="report-empty">Nothing recorded in this period.</p>
+        : (
+          <div class="report-providers">
+            {report.byMachine.map((row) => (
+              <article class="report-provider report-machine" key={row.key}>
+                <header><h3>{row.name}</h3></header>
+                <span class="report-share report-share--stop" role="img" aria-label={`${percent(row.failedShare)} of its steps failed`}><span style={`width:${row.failedShare * 100}%`} /></span>
+                <dl class="report-machine-facts">
+                  <div><dt>Steps</dt><dd>{row.steps}</dd></div>
+                  <div><dt>Run time</dt><dd>{formatSpan(row.runMs)}</dd></div>
+                  <div><dt>Failed</dt><dd>{percent(row.failedShare)}</dd></div>
+                  <div><dt>Lost with the worker</dt><dd>{percent(row.lostShare)}</dd></div>
+                  <div><dt>Average wait for a worker</dt><dd>{orDash(row.avgWaitMs, formatSpan)}</dd></div>
+                </dl>
+              </article>
+            ))}
+          </div>
+        )}
+    </Panel>
   );
 }
 
@@ -109,409 +415,23 @@ function BarChart({ title, caption, bars }: { title: string; caption?: string; b
   );
 }
 
-/** Columns over time, one series, with three hairline gridlines and the value on each cap. */
-function ColumnChart({ title, caption, columns, format }: { title: string; caption?: string; columns: readonly Bar[]; format: (value: number) => string }) {
-  const max = Math.max(...columns.map((column) => column.value), 0);
-  const ticks = max === 0 ? [] : [max, max / 2, 0];
-  return (
-    <figure class="report-chart">
-      <figcaption><strong>{title}</strong>{caption && <span>{caption}</span>}</figcaption>
-      {columns.length === 0 || max === 0
-        ? <p class="report-empty">Nothing recorded in this period.</p>
-        : (
-          <div class="report-columns-frame">
-            <ol class="report-ticks" aria-hidden="true">{ticks.map((tick) => <li key={tick}>{format(tick)}</li>)}</ol>
-            <ol class="report-columns">
-              {columns.map((column) => (
-                <li key={column.label}>
-                  <span class="report-column-plot">
-                    {column.value > 0 && (
-                      <span class="report-column" style={`height:${Math.max(1, (column.value / max) * 100)}%`} tabIndex={0} role="img" data-tip={column.tip ?? `${column.label}: ${column.display}`} aria-label={column.tip ?? `${column.label}: ${column.display}`}>
-                        <span class="report-column-value">{column.display}</span>
-                      </span>
-                    )}
-                  </span>
-                  <span class="report-column-label">{column.label}</span>
-                </li>
-              ))}
-            </ol>
-          </div>
-        )}
-    </figure>
-  );
-}
-
-function monthLabel(month: string): string {
-  const [year, number] = month.split("-");
-  const name = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][Number(number) - 1] ?? month;
-  return `${name} ${year}`;
-}
-
-function Filters({ report }: { report: ReportViewModel }) {
-  const preset = (period: ReportPeriod) => report.range === null && period === report.period;
-  return (
-    <div class="report-filters">
-      <nav aria-label="Period">
-        {(Object.keys(PERIOD_LABELS) as ReportPeriod[]).map((period) => (
-          <a key={period} href={reportHref(report.repository, period)} class={preset(period) ? "report-chip report-chip--active" : "report-chip"} aria-current={preset(period) ? "page" : undefined}>{PERIOD_LABELS[period]}</a>
-        ))}
-      </nav>
-      <form class="report-dates" method="get" action={report.repository ? `/reports/${encodeURIComponent(report.repository)}` : "/reports"} aria-label="Dates">
-        <label>From <input type="date" name="from" value={report.range?.from ?? ""} required /></label>
-        <label>To <input type="date" name="to" value={report.range?.to ?? ""} required /></label>
-        <button type="submit" class={report.range ? "report-chip report-chip--active" : "report-chip"}>Show dates</button>
-      </form>
-      <nav aria-label="Repository">
-        <a href={reportHref(null, report.period)} class={report.repository === null ? "report-chip report-chip--active" : "report-chip"} aria-current={report.repository === null ? "page" : undefined}>All repositories</a>
-        {report.repositories.map((repository) => (
-          <a key={repository} href={reportHref(repository, report.period)} class={repository === report.repository ? "report-chip report-chip--active" : "report-chip"} aria-current={repository === report.repository ? "page" : undefined}>{repository}</a>
-        ))}
-      </nav>
-    </div>
-  );
-}
-
-function RepositoryTable({ report }: { report: ReportViewModel }) {
-  return (
-    <section class="report-section" aria-labelledby="report-repositories">
-      <h3 id="report-repositories">By repository</h3>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-repositories" tabIndex={0}>
-        <table class="report-table">
-          <thead><tr><th scope="col">Repository</th><th scope="col">Delivered</th><th scope="col">In progress</th><th scope="col">Runs</th><th scope="col">Tokens</th><th scope="col">Agent time</th><th scope="col">Tokens per item</th><th scope="col">Lead time per item</th><th scope="col">Returns per item</th><th scope="col">First pass</th></tr></thead>
-          <tbody>
-            {report.byRepository.map((row) => (
-              <tr key={row.id}>
-                <th scope="row"><a href={reportHref(row.id, report.period)}>{row.id}</a></th>
-                <td>{row.delivered}</td><td>{row.inProgress}</td><td>{row.runs}</td>
-                <td>{formatCompact(tokensOf(row))}</td><td>{formatSpan(row.agentMs)}</td>
-                <td>{orDash(row.avgTokensPerItem, formatCompact)}</td><td>{orDash(row.avgLeadMs, formatSpan)}</td>
-                <td>{orDash(row.avgReturnsPerItem, (value) => value.toFixed(1))}</td><td>{orDash(row.firstPassRate, percent)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
-function Machines({ report }: { report: ReportViewModel }) {
-  return (
-    <section class="report-section" aria-labelledby="report-machines">
-      <h3 id="report-machines">By machine</h3>
-      {report.byMachine.length === 0
-        ? <p class="report-empty">Nothing recorded in this period.</p>
-        : (
-          <div class="report-table-wrap" role="group" aria-labelledby="report-machines" tabIndex={0}>
-            <table class="report-table report-table--machines">
-              <thead><tr><th scope="col">Machine</th><th scope="col">Steps</th><th scope="col">Run time</th><th scope="col">Failed</th><th scope="col">Lost with the worker</th><th scope="col">Average wait for a worker</th></tr></thead>
-              <tbody>
-                {report.byMachine.map((row) => (
-                  <tr key={row.key}>
-                    <th scope="row">{row.name}</th>
-                    <td data-label="Steps">{row.steps}</td><td data-label="Run time">{formatSpan(row.runMs)}</td>
-                    <td data-label="Failed">{percent(row.failedShare)}</td><td data-label="Lost with the worker">{percent(row.lostShare)}</td>
-                    <td data-label="Average wait for a worker">{orDash(row.avgWaitMs, formatSpan)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-    </section>
-  );
-}
-
-function Weeks({ report }: { report: ReportViewModel }) {
-  return (
-    <section class="report-section" aria-labelledby="report-weeks">
-      <h3 id="report-weeks">By week</h3>
-      {report.byWeek.length === 0
-        ? <p class="report-empty">No item was delivered in this period.</p>
-        : (
-          <div class="report-table-wrap" role="group" aria-labelledby="report-weeks" tabIndex={0}>
-            <table class="report-table">
-              <thead><tr><th scope="col">Week</th><th scope="col">Delivered</th><th scope="col">First-pass rate</th><th scope="col">Average returns per item</th></tr></thead>
-              <tbody>
-                {report.byWeek.map((row) => (
-                  <tr key={row.week}><th scope="row">{row.week}</th><td>{row.delivered}</td><td>{percent(row.firstPassRate)}</td><td>{row.avgReturnsPerItem.toFixed(1)}</td></tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-    </section>
-  );
-}
-
-function Months({ report }: { report: ReportViewModel }) {
-  const months = report.byMonth;
-  return (
-    <section class="report-section" aria-labelledby="report-months">
-      <h3 id="report-months">By month</h3>
-      <div class="report-chart-row">
-        <ColumnChart title="Items delivered" columns={months.map((row) => ({ label: monthLabel(row.month), value: row.delivered, display: String(row.delivered) }))} format={(value) => String(Math.round(value))} />
-        <ColumnChart title="Tokens" caption="input and output" columns={months.map((row) => ({ label: monthLabel(row.month), value: row.tokens, display: formatCompact(row.tokens) }))} format={formatCompact} />
-        <ColumnChart title="Tokens per delivered item" columns={months.flatMap((row) => row.avgTokensPerItem === null ? [] : [{ label: monthLabel(row.month), value: row.avgTokensPerItem, display: formatCompact(row.avgTokensPerItem) }])} format={formatCompact} />
-      </div>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-months" tabIndex={0}>
-        <table class="report-table">
-          <thead><tr><th scope="col">Month</th><th scope="col">Delivered</th><th scope="col">Runs</th><th scope="col">Tokens</th><th scope="col">Agent time</th><th scope="col">Tokens per item</th><th scope="col">Lead time per item</th></tr></thead>
-          <tbody>
-            {months.map((row) => (
-              <tr key={row.month}>
-                <th scope="row">{monthLabel(row.month)}</th><td>{row.delivered}</td><td>{row.runs}</td><td>{formatCompact(row.tokens)}</td>
-                <td>{formatSpan(row.agentMs)}</td><td>{orDash(row.avgTokensPerItem, formatCompact)}</td><td>{orDash(row.avgLeadMs, formatSpan)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
-function TimeAndStages({ report }: { report: ReportViewModel }) {
-  const totals = report.totals;
-  const phases: Bar[] = totals.avgLeadMs === null ? [] : [
-    { label: "Agents working", value: totals.avgAgentMs ?? 0, display: formatSpan(totals.avgAgentMs ?? 0) },
-    { label: "Waiting on CI and checks", value: totals.avgChecksWaitMs ?? 0, display: formatSpan(totals.avgChecksWaitMs ?? 0) },
-    { label: "Waiting for you", value: totals.avgWaitingForYouMs ?? 0, display: formatSpan(totals.avgWaitingForYouMs ?? 0) },
-    { label: "Queued and other", value: totals.avgQueuedMs ?? 0, display: formatSpan(totals.avgQueuedMs ?? 0) },
-  ];
-  return (
-    <section class="report-section" aria-labelledby="report-time">
-      <h3 id="report-time">Where the time and tokens go</h3>
-      <div class="report-chart-row">
-        <BarChart title="Time per delivered item" caption={orDash(totals.avgLeadMs, (lead) => `average lead time ${formatSpan(lead)}`)} bars={phases} />
-        <BarChart title="Tokens by stage" bars={report.byStage.map((stage) => ({ label: stage.name, value: stage.tokens, display: formatCompact(stage.tokens) }))} />
-        <BarChart title="Agent time by stage" bars={report.byStage.map((stage) => ({ label: stage.name, value: stage.agentMs, display: formatSpan(stage.agentMs) }))} />
-      </div>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-time" tabIndex={0}>
-        <table class="report-table">
-          <thead><tr><th scope="col">Stage</th><th scope="col">Runs</th><th scope="col">Did not succeed</th><th scope="col">Tokens</th><th scope="col">Agent time</th><th scope="col">Average run</th></tr></thead>
-          <tbody>
-            {report.byStage.map((stage) => (
-              <tr key={stage.id}>
-                <th scope="row">{stage.name}</th><td>{stage.runs}</td><td>{stage.failedRuns}</td><td>{formatCompact(stage.tokens)}</td>
-                <td>{formatSpan(stage.agentMs)}</td><td>{orDash(stage.avgRunMs, formatSpan)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </section>
-  );
-}
-
-function stateLabel(item: ReportItemRow): string {
-  if (item.state === "done") return "Done";
-  return item.state.replaceAll(/[-_]/g, " ").replace(/^./, (letter) => letter.toUpperCase());
-}
-
-function Items({ report }: { report: ReportViewModel }) {
-  return (
-    <section class="report-section" aria-labelledby="report-items">
-      <h3 id="report-items">Items</h3>
-      {report.items.length === 0
-        ? <p class="report-empty">No item was active in this period.</p>
-        : (
-          <div class="report-table-wrap" role="group" aria-labelledby="report-items" tabIndex={0}>
-            <table class="report-table report-table--items">
-              <thead><tr><th scope="col">Item</th><th scope="col">State</th><th scope="col">Lead time</th><th scope="col">Agent time</th><th scope="col">Waiting on checks</th><th scope="col">Waiting for you</th><th scope="col">Runs</th><th scope="col">Tokens</th><th scope="col">Returns</th><th scope="col">Stops</th></tr></thead>
-              <tbody>
-                {report.items.map((item) => (
-                  <tr key={item.number}>
-                    <th scope="row"><a href={issueHref(item.repository, item.number)}>#{item.number}</a> <span class="report-item-title">{item.title}</span></th>
-                    <td>{stateLabel(item)}</td><td>{orDash(item.leadMs, formatSpan)}</td><td>{formatSpan(item.agentMs)}</td>
-                    <td>{formatSpan(item.checksWaitMs)}</td><td>{formatSpan(item.waitingForYouMs)}</td><td>{item.runs}</td>
-                    <td>{formatCompact(item.tokens)}</td><td>{item.returns}</td><td>{item.stops}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-    </section>
-  );
-}
-
-function FindingCounts({ id, title, label, rows }: { id: string; title: string; label: string; rows: readonly ReportFindingCountRow[] }) {
-  return (
-    <div class="report-table-wrap" role="group" aria-labelledby={id} tabIndex={0}>
-      <table class="report-table report-table--findings">
-        <caption id={id}>{title}</caption>
-        <thead><tr><th scope="col">{label}</th><th scope="col">Findings</th></tr></thead>
-        <tbody>{rows.map((row) => <tr key={row.key}><th scope="row">{row.key}</th><td>{row.count}</td></tr>)}</tbody>
-      </table>
-    </div>
-  );
-}
-
-function Findings({ report }: { report: ReportViewModel }) {
-  const findings = report.findings;
-  return (
-    <section class="report-section" aria-labelledby="report-findings">
-      <h3 id="report-findings">Review findings</h3>
-      {findings.total === 0
-        ? <p class="report-empty">No review findings{report.repository ? ` for ${report.repository}` : ""} in this period.</p>
-        : (
-          <>
-            <p class="report-notes">{findings.total} {findings.total === 1 ? "finding" : "findings"} across {findings.reviewRounds} review {findings.reviewRounds === 1 ? "round" : "rounds"}. Each counts once by its stored type; a type's share is the review rounds that raised at least one finding of it.</p>
-            <div class="report-table-wrap" role="group" aria-labelledby="report-finding-types" tabIndex={0}>
-              <table class="report-table report-table--findings">
-                <caption id="report-finding-types">By type</caption>
-                <thead><tr><th scope="col">Type</th><th scope="col">Findings</th><th scope="col">Rounds</th><th scope="col">Share of rounds</th></tr></thead>
-                <tbody>
-                  {findings.byType.map((row) => (
-                    <tr key={row.type}><th scope="row">{row.type}</th><td>{row.findings}</td><td>{row.rounds}</td><td>{orDash(row.share, percent)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <div class="report-chart-row">
-              {report.repository === null && <FindingCounts id="report-finding-repositories" title="By repository" label="Repository" rows={findings.byRepository} />}
-              <FindingCounts id="report-finding-authors" title="By author" label="Author" rows={findings.byAuthor} />
-              <FindingCounts id="report-finding-weeks" title="By UTC ISO week" label="Week" rows={findings.byWeek} />
-            </div>
-          </>
-        )}
-    </section>
-  );
-}
-
-const UNAVAILABLE = "Unavailable";
-const sharePercent = (value: DeliveryShare) => (value.share === null ? UNAVAILABLE : percent(value.share));
-
-function Delivery({ report, csrfToken, canCorrect }: { report: ReportViewModel; csrfToken: string; canCorrect: boolean }) {
-  const delivery = report.delivery;
-  const change = delivery.changePoints;
-  const href = (figure: string, value?: string) => drilldownHref(report, figure, value);
-  return (
-    <section class="report-section" aria-labelledby="report-delivery">
-      <h3 id="report-delivery">Delivery without help</h3>
-      <dl class="report-kpis" aria-label="Delivery without help">
-        <div class="report-tile">
-          <dt>Merged without a stop</dt>
-          <dd>
-            <span class="report-tile-value">{sharePercent(delivery.stopFree)}</span>
-            <span class="report-tile-detail"><a href={href("stop-free")}>{delivery.stopFree.count}</a> of <a href={href("cohort")}>{delivery.stopFree.of}</a> merged items</span>
-          </dd>
-        </div>
-        <Tile label="Target" value={`${delivery.target}%`} />
-        <div class="report-tile">
-          <dt>Change from the previous period</dt>
-          <dd>
-            <span class="report-tile-value">{change === null ? UNAVAILABLE : `${change > 0 ? "+" : ""}${change} pp`}</span>
-            {delivery.previous !== null && <span class="report-tile-detail"><a href={href("comparison")}>Previous period: {sharePercent(delivery.previous)}</a></span>}
-          </dd>
-        </div>
-        <div class="report-tile">
-          <dt>Merged without a person</dt>
-          <dd>
-            <span class="report-tile-value">{sharePercent(delivery.withoutPerson)}</span>
-            <span class="report-tile-detail"><a href={href("without-person")}>{delivery.withoutPerson.count}</a> of {delivery.withoutPerson.of} merged items</span>
-            {delivery.withoutPersonPartial && <span class="report-tile-detail">Based on available records: some items' history does not reach back to their enrolment.</span>}
-          </dd>
-        </div>
-      </dl>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-causes" tabIndex={0}>
-        <table class="report-table">
-          <caption id="report-causes">Stops by cause</caption>
-          <thead><tr><th scope="col">Cause</th><th scope="col">Stops</th><th scope="col">Items</th><th scope="col">Median time stopped</th></tr></thead>
-          <tbody>
-            {delivery.causes.length === 0 && <tr><th scope="row">No stops began in this period</th><td /><td /><td /></tr>}
-            {delivery.causes.map((row) => (
-              <tr key={row.cause}>
-                <th scope="row">{row.cause}</th>
-                <td><a href={href("cause-stops", row.cause)}>{row.stops}</a></td>
-                <td><a href={href("cause-items", row.cause)}>{row.items}</a></td>
-                <td>{orDash(row.medianMs, formatSpan)}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-cleared" tabIndex={0}>
-        <table class="report-table">
-          <caption id="report-cleared">Who cleared the stops</caption>
-          <thead><tr><th scope="col">Cleared by</th><th scope="col">Stops</th></tr></thead>
-          <tbody>{delivery.clearedBy.map((row) => <tr key={row.actor}><th scope="row">{row.actor}</th><td><a href={href("actor-stops", row.actor)}>{row.stops}</a></td></tr>)}</tbody>
-        </table>
-      </div>
-      <div class="report-table-wrap" role="group" aria-labelledby="report-rework" tabIndex={0}>
-        <table class="report-table">
-          <caption id="report-rework">Rework: items sent back</caption>
-          <thead><tr><th scope="col">Stage</th><th scope="col">Sent back by</th><th scope="col">Returns</th></tr></thead>
-          <tbody>
-            {delivery.rework.length === 0 && <tr><th scope="row">No item was sent back in this period</th><td /><td /></tr>}
-            {delivery.rework.map((row) => <tr key={`${row.stage}/${row.reason}`}><th scope="row">{row.stage}</th><td>{row.reason}</td><td>{row.returns}</td></tr>)}
-          </tbody>
-        </table>
-      </div>
-      <p class="report-notes">Time on checks that ran again on unchanged code: {formatSpan(delivery.unchangedCodeCheckMs)}.</p>
-      {report.drilldown && <Drilldown drilldown={report.drilldown} csrfToken={canCorrect ? csrfToken : null} />}
-    </section>
-  );
-}
-
-function Drilldown({ drilldown, csrfToken }: { drilldown: DeliveryDrilldown; csrfToken: string | null }) {
-  return (
-    <div class="report-drilldown" role="group" aria-labelledby="report-drilldown-title" tabIndex={0}>
-      <table class="report-table">
-        <caption id="report-drilldown-title">{drilldown.title} ({drilldown.entries.length})</caption>
-        <thead><tr><th scope="col">Item</th><th scope="col">When</th><th scope="col">Details</th></tr></thead>
-        <tbody>
-          {drilldown.entries.length === 0 && <tr><th scope="row">Nothing behind this figure</th><td /><td /></tr>}
-          {drilldown.entries.map((entry, index) => <tr key={`${entry.stopId ?? entry.number}/${index}`}>
-            <th scope="row"><a href={issueHref(entry.repository, entry.number)}>#{entry.number}</a> <span class="report-item-title">{entry.title}</span></th>
-            <td>{entry.at.slice(0, 16).replace("T", " ")}</td>
-            <td>{entryDetails(entry)}{csrfToken !== null && entry.issueId !== undefined && entry.stopId !== undefined && <CauseForm entry={entry} csrfToken={csrfToken} />}</td>
-          </tr>)}
-        </tbody>
-      </table>
-    </div>
-  );
-}
-
-function CauseForm({ entry, csrfToken }: { entry: DeliveryEntry; csrfToken: string }) {
-  return (
-    <form class="report-cause-form" data-stop-cause-form data-stop-cause-url={`/api/issues/${encodeURIComponent(entry.issueId ?? "")}/stops/${encodeURIComponent(entry.stopId ?? "")}/cause`}>
-      <input type="hidden" name="csrf" value={csrfToken} />
-      <label>Cause <select name="cause">{STOP_CAUSES.map((cause) => <option key={cause} value={cause} selected={cause === entry.cause}>{cause}</option>)}</select></label>
-      <button type="submit" class="action-button action-button--secondary" data-stop-cause-submit>Correct</button>
-      <span role="status" aria-live="polite" data-stop-cause-status />
-    </form>
-  );
-}
-
-function entryDetails(entry: DeliveryEntry): string {
-  if (entry.period !== undefined) return entry.period === "selected" ? "Selected period" : "Preceding period";
-  if (entry.stopId === undefined) return "Merged";
-  return entry.open ? `${entry.cause}; Open` : `${entry.cause}; cleared by ${entry.clearedBy ?? "Not recorded"}`;
-}
-
-export function Reports({ report, csrfToken = "", canCorrect = false }: { report: ReportViewModel; csrfToken?: string; canCorrect?: boolean }) {
+export function Reports({ report, repositories = [] }: { report: ReportViewModel; repositories?: readonly RepositoryDashboardSummary[] }) {
+  const colors = new Map(repositories.map((repository) => [repository.id, repository.color]));
   return (
     <section class="report" aria-labelledby="report-heading">
-      <header class="section-heading report-heading">
-        <div>
-          <h2 id="report-heading">{report.repository ? `Reports · ${report.repository}` : "Reports"}</h2>
-          <p>Delivery, usage and time{report.range ? ` for ${report.range.from} to ${report.range.to}; the figures below the delivery section start at the first date` : report.since ? ` over the last ${PERIOD_LABELS[report.period]}` : ""}. An item counts as delivered when it finishes its last stage; per-item figures cover its whole life.</p>
-        </div>
-      </header>
-      <Filters report={report} />
-      <Delivery report={report} csrfToken={csrfToken} canCorrect={canCorrect} />
-      <Kpis totals={report.totals} />
-      {report.repository === null && <RepositoryTable report={report} />}
-      {report.repository !== null && <Items report={report} />}
-      <TimeAndStages report={report} />
+      <h2 class="sr-only" id="report-heading">Reports</h2>
+      <Filters report={report} colors={colors} />
+      <Tiles report={report} />
+      <Flow report={report} />
+      <Waits report={report} />
+      <Tokens report={report} />
+      <StageTime report={report} />
+      <Returns report={report} />
+      <Stops report={report} />
+      {report.selected.length > 1 && <Repositories report={report} />}
       <Machines report={report} />
-      <Findings report={report} />
-      <Weeks report={report} />
-      <Months report={report} />
       <p class="report-notes">
-        Agent time is the wall time of runs. A machine's steps are the agent runs and script steps that started on it in the period; steps with no recorded machine are not counted, and the wait is of steps that waited for a worker before starting on it. Waiting on CI and checks is time a stage spent parked on CI, a deploy or a dependency; waiting for you is time an item spent stopped (blocked, needs input, error) until it resumed; queued and other is the rest of the lead time.
+        {"An item counts as delivered when it finishes its last stage; per-item figures cover its whole life. Agent time is the wall time of runs. Waiting on CI is time a stage spent parked on a CI task; other waits are the rest of the parked time (deploys, scripts, other items). Stops and questions count the stops that began and the questions agents asked in each step; merged without a stop is the share of the period's merged items that reached their merge with no stop since they were enrolled. A machine's steps are the agent runs and script steps that started on it in the period."}
         {report.importedWithoutHistory > 0 && ` ${report.importedWithoutHistory} items imported as done without a recorded delivery are left out.`}
       </p>
     </section>

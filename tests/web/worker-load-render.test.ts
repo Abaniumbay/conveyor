@@ -11,7 +11,7 @@ const emptyColumn = (id: string, name: string): StageColumnViewModel => ({ id, n
 
 const dashboard: DashboardViewModel = {
   title: "Conveyor", project: "sample/repo", totalUsage: "0 in · 0 out", harnessUsage: [], draining: null, updatedAt: NOW, revision: "r", view: "board", repositoryId: null,
-  graph: { nodes: [], relationships: [] }, counts: { board: 0, attention: 0 }, activeWork: { runnerCount: 0, runnerCapacity: 4, runs: [] }, stages: [], backlog: [],
+  counts: { board: 0, attention: 0 }, activeWork: { runnerCount: 0, runnerCapacity: 4, runs: [] }, stages: [], backlog: [],
   done: emptyColumn("done", "Done"), attention: emptyColumn("attention", "Label problems"), questions: [], needsYou: [], systemWarnings: [], repositories: [], restrictedRepositories: [],
   steering: { enabled: false, agent: null, selected: null, recent: [] }, selectedIssue: null, csrfToken: "csrf-token", now: NOW,
 };
@@ -28,20 +28,26 @@ const status = (overrides: Partial<SystemStatusViewModel> = {}): SystemStatusVie
   storage: { artifacts: { available: false }, temporaryDirectory: { available: false }, workspaceScratch: { available: false } }, uptimeSeconds: 1, ...overrides,
 });
 
-/** The entry of one worker in the Workers section. */
-const entryOf = (html: string, name: string) => {
-  const start = html.indexOf(`<strong>${name}</strong>`);
-  const end = html.indexOf("</li>", start);
-  return html.slice(start, end);
+/** The Status page for these workers and this coordinator status. */
+const statusPage = (workers: WorkerViewModel[], coordinator: SystemStatusViewModel | null = null) =>
+  renderDashboard({ ...dashboard, view: "status", status: coordinator, workers });
+/** One machine's card on the Status page, by the id of its heading. */
+const cardOf = (html: string, headingId: string) => {
+  const start = html.lastIndexOf("<article", html.indexOf(`id="${headingId}"`));
+  return start < 0 ? "" : html.slice(start, html.indexOf("</article>", start));
 };
+const entryOf = (html: string, name: string) => cardOf(html, `status-worker-w-${name}`);
+/** The value of one labelled meter in a card. */
+const meter = (card: string, label: string) =>
+  new RegExp(`<span class="status-meter-label">${label}</span><span class="status-meter-value">([^<]*)</span>`).exec(card)?.[1];
 
-describe("the load of each machine on the System panel", () => {
-  test("a worker that reported shows CPU, memory in use, free disk and the age of the report [AC-1.1]", () => {
-    const entry = entryOf(renderDashboard({ ...dashboard, workers: [worker("pi", load())] }), "pi");
-    expect(entry).toContain("<dt>CPU</dt><dd>42%</dd>");
-    expect(entry).toContain("<dt>Memory</dt><dd>3.0 GB</dd>");
-    expect(entry).toContain("<dt>Disk free</dt><dd>120 GB</dd>");
-    expect(entry).toContain("Reported 2 min ago");
+describe("the load of each machine on the Status page", () => {
+  test("a worker that reported shows CPU, memory in use, disk in use and the age of the report [AC-1.1]", () => {
+    const entry = entryOf(statusPage([worker("pi", load())]), "pi");
+    expect(meter(entry, "CPU")).toBe("42%");
+    expect(meter(entry, "Memory")).toBe("3.0 GB of 8.0 GB");
+    expect(meter(entry, "Disk")).toBe("80 GB of 200 GB");
+    expect(entry).toContain("<dt>Reported</dt><dd>2 min ago</dd>");
   });
 
   test("age wording runs from just now to days, and a time ahead of now reads just now [AC-1.3]", () => {
@@ -49,54 +55,52 @@ describe("the load of each machine on the System panel", () => {
     expect([age(5), age(59), age(120), age(59 * 60), age(3 * 3_600), age(2 * 86_400)]).toEqual(["just now", "just now", "2 min ago", "59 min ago", "3 h ago", "2 d ago"]);
     expect(age(-30)).toBe("just now");
     expect(formatAge("not a time", NOW)).toBe("just now");
-    expect(entryOf(renderDashboard({ ...dashboard, workers: [worker("pi", load({ at: minutesAgo(-5) }))] }), "pi")).toContain("Reported just now");
+    expect(entryOf(statusPage([worker("pi", load({ at: minutesAgo(-5) }))]), "pi")).toContain("<dt>Reported</dt><dd>just now</dd>");
   });
 
   test("a worker without values says so, with no zeros or age, and its neighbour is unaffected [AC-2.1]", () => {
-    const html = renderDashboard({ ...dashboard, workers: [worker("old", null), worker("older", undefined), worker("pi", load())] });
+    const html = statusPage([worker("old", null), worker("older", undefined), worker("pi", load())]);
     for (const name of ["old", "older"]) {
       const entry = entryOf(html, name);
-      expect(entry).toContain("No values known");
-      expect(entry).not.toMatch(/0%|0 B|0 GB|CPU|Reported/);
+      expect(entry).toContain("It has not reported its load.");
+      expect(entry).not.toMatch(/0%|0 B|status-meter|Reported/);
     }
-    expect(entryOf(html, "pi")).toContain("42%");
-    expect(entryOf(html, "pi")).not.toContain("No values known");
+    expect(meter(entryOf(html, "pi"), "CPU")).toBe("42%");
+    expect(entryOf(html, "pi")).not.toContain("It has not reported its load.");
   });
 
   test("a reported zero is shown as zero, not as no values [AC-2.2]", () => {
-    const entry = entryOf(renderDashboard({ ...dashboard, workers: [worker("pi", load({ cpuLoad: 0, memoryUsedBytes: 0, diskFreeBytes: 0, at: minutesAgo(1) }))] }), "pi");
-    expect(entry).toContain("<dt>CPU</dt><dd>0%</dd>");
-    expect(entry).toContain("<dt>Memory</dt><dd>0 B</dd>");
-    expect(entry).toContain("<dt>Disk free</dt><dd>0 B</dd>");
-    expect(entry).toContain("Reported 1 min ago");
-    expect(entry).not.toContain("No values known");
+    const entry = entryOf(statusPage([worker("pi", load({ cpuLoad: 0, memoryUsedBytes: 0, diskFreeBytes: 200 * GIB, at: minutesAgo(1) }))]), "pi");
+    expect(meter(entry, "CPU")).toBe("0%");
+    expect(meter(entry, "Memory")).toBe("0 B of 8.0 GB");
+    expect(meter(entry, "Disk")).toBe("0 B of 200 GB");
+    expect(entry).toContain("<dt>Reported</dt><dd>1 min ago</dd>");
+    expect(entry).not.toContain("It has not reported its load.");
   });
 
-  test("the coordinator's CPU, memory in use and free disk are listed before the workers [AC-3.1]", () => {
-    const html = renderDashboard({ ...dashboard, status: status(), workers: [worker("pi", load())] });
-    const section = html.slice(html.indexOf("<h2>Workers</h2>"));
-    const coordinator = section.slice(section.indexOf("Coordinator"), section.indexOf("<strong>pi</strong>"));
-    expect(coordinator).toContain("<dt>CPU</dt><dd>7%</dd>");
-    expect(coordinator).toContain("<dt>Memory</dt><dd>2.0 GB</dd>");
-    expect(coordinator).toContain("<dt>Disk free</dt><dd>50 GB</dd>");
-    expect(section.indexOf("Coordinator")).toBeLessThan(section.indexOf("<strong>pi</strong>"));
+  test("the coordinator's CPU, memory in use and disk in use are listed before the workers [AC-3.1]", () => {
+    const html = statusPage([worker("pi", load())], status());
+    const coordinator = cardOf(html, "status-coordinator");
+    expect(meter(coordinator, "CPU")).toBe("7%");
+    expect(meter(coordinator, "Memory")).toBe("2.0 GB of 8.0 GB");
+    expect(meter(coordinator, "Disk")).toBe("50 GB of 100 GB");
+    expect(html.indexOf('id="status-coordinator"')).toBeLessThan(html.indexOf('id="status-worker-w-pi"'));
   });
 
   test("the coordinator is listed with no worker, and an unmeasured disk reads unavailable [AC-3.2]", () => {
-    const html = renderDashboard({ ...dashboard, status: status({ disk: { available: false } }), workers: [] });
-    expect(html).toContain("No worker has joined.");
-    expect(html).toContain("Coordinator");
-    expect(html).toContain("<dt>Disk free</dt><dd>unavailable</dd>");
-    expect(html).not.toContain("<dt>Disk free</dt><dd>0 B</dd>");
+    const coordinator = cardOf(statusPage([], status({ disk: { available: false } })), "status-coordinator");
+    expect(coordinator).toContain("Coordinator");
+    expect(meter(coordinator, "Disk")).toBe("unavailable");
+    expect(coordinator).not.toContain("0 B of");
   });
 
   test("a status from before CPU load was measured parses and shows CPU as unknown [AC-3.4]", () => {
     const { cpuLoad: _cpu, ...older } = status();
     expect(systemStatusSchema.safeParse(older).success).toBe(true);
-    const html = renderDashboard({ ...dashboard, status: older, workers: [] });
-    expect(html).toContain("<dt>CPU</dt><dd>unknown</dd>");
-    expect(html).toContain("<dt>Memory</dt><dd>2.0 GB</dd>");
-    expect(html).toContain("<dt>Disk free</dt><dd>50 GB</dd>");
+    const coordinator = cardOf(statusPage([], older), "status-coordinator");
+    expect(meter(coordinator, "CPU")).toBe("unknown");
+    expect(meter(coordinator, "Memory")).toBe("2.0 GB of 8.0 GB");
+    expect(meter(coordinator, "Disk")).toBe("50 GB of 100 GB");
   });
 });
 
@@ -104,13 +108,16 @@ describe("the load on a worker's page", () => {
   const page = (latest: WorkerLoadViewModel | null, day: WorkerLoadViewModel[] = [], week: WorkerLoadViewModel[] = [], name = "pi") =>
     renderDashboard({ ...dashboard, view: "worker", workerPage: { worker: worker(name, latest), steps: [], nextBefore: null, timeline: [], history: { day, week }, now: NOW } });
 
-  test("shows the same figures and age as the System panel [AC-4.1]", () => {
-    const panel = entryOf(renderDashboard({ ...dashboard, workers: [worker("pi", load())] }), "pi");
+  test("shows the same CPU, memory in use and age as the Status page [AC-4.1]", () => {
+    const panel = entryOf(statusPage([worker("pi", load())]), "pi");
     const html = page(load());
-    for (const figure of ["<dt>CPU</dt><dd>42%</dd>", "<dt>Memory</dt><dd>3.0 GB</dd>", "<dt>Disk free</dt><dd>120 GB</dd>", "Reported 2 min ago"]) {
-      expect(panel).toContain(figure);
-      expect(html).toContain(figure);
-    }
+    expect(meter(panel, "CPU")).toBe("42%");
+    expect(html).toContain("<dt>CPU</dt><dd>42%</dd>");
+    expect(meter(panel, "Memory")).toStartWith("3.0 GB of");
+    expect(html).toContain("<dt>Memory</dt><dd>3.0 GB</dd>");
+    expect(panel).toContain("<dt>Reported</dt><dd>2 min ago</dd>");
+    expect(html).toContain("Reported 2 min ago");
+    expect(html).toContain("<dt>Disk free</dt><dd>120 GB</dd>");
   });
 
   test("a worker without values shows no values known and empty periods [AC-4.2]", () => {
@@ -133,7 +140,7 @@ describe("the load on a worker's page", () => {
 
   test("worker-supplied names are text, and widths never come from strings [AC-7.1]", () => {
     const names = ["<img src=x onerror=alert(1)>", '"><script>x</script>', 'a" style="x'];
-    const panel = renderDashboard({ ...dashboard, workers: names.map((name, index) => worker(name, load(), `w${index}`)) });
+    const panel = statusPage(names.map((name, index) => worker(name, load(), `w${index}`)));
     const html = page(load(), [load()], [load()], names[0]);
     for (const out of [panel, html]) {
       expect(out).toContain("&lt;img");

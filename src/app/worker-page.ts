@@ -19,6 +19,7 @@ export function workerView(
   return {
     id, name, presence, since: presenceAt, architecture: facts?.architecture ?? null, slots: facts && slotsOf({ facts, machine }), drained: drainedAt !== null,
     leases: leases.length,
+    ...(facts ? { release: facts.version, engine: facts.engine && `${facts.engine.name} ${facts.engine.version}`, harnesses: facts.harnesses } : {}),
     problems: workerProblems(store, machines, worker),
     jobs: leases.flatMap(({ id: job, grantedAt, origin }) => (origin
       ? [{ id: job, repository: origin.repositoryId, issueNumber: store.getIssue(origin.itemId)?.sourceNumber ?? null, stageId: origin.stageId, stepId: origin.stepId, since: grantedAt }]

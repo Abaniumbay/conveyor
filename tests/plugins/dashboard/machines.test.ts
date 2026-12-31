@@ -10,7 +10,7 @@ cleanFixtures();
 afterEach(() => { jest.useRealTimers(); });
 
 describe("the machine of a running step", () => {
-  test("AC-1.1 AC-3.1 a card and an Active work entry name the worker whose lease runs the step", async () => {
+  test("AC-1.1 AC-3.1 a card and a Running now card name the worker whose lease runs the step", async () => {
     const t = await fixture();
     const pi = t.worker("pi");
     t.running(31); t.running(27);
@@ -21,7 +21,9 @@ describe("the machine of a running step", () => {
     expect(t.article(page, 31)).toContain("<strong>pi</strong>");
     expect(t.article(page, 31)).not.toContain("coordinator");
     expect(t.article(page, 27)).not.toContain("<strong>pi</strong>");
-    expect(page).toContain(`class="active-work-machine"`);
+    const running = page.slice(page.indexOf('<details class="runner-status'), page.indexOf("</details>", page.indexOf('<details class="runner-status')));
+    const entry = running.slice(running.indexOf(`data-number="31"`), running.indexOf("</article>", running.indexOf(`data-number="31"`)));
+    expect(entry).toContain('<span class="needs-you-reason">on <strong title="pi">pi</strong></span>');
     t.store.close();
   });
 

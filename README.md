@@ -55,10 +55,10 @@ is the packaged default, one list for the installation. A repository changes a t
 | Item details and its conversation | Reports |
 | --- | --- |
 | ![An item's story: stages, conversation and runs](docs/screenshots/item.png) | ![Delivery, usage and time per repository](docs/screenshots/reports.png) |
-| **The operator: ask Conveyor to inspect or change the board** | **The team: every agent, its model and its tools** |
-| ![The Operator view under shared navigation](docs/screenshots/operator.png) | ![The Team view under shared navigation](docs/screenshots/team.png) |
-| **Configured repositories** | **A repository's delivery detail** |
-| ![Read-only configured repository list](docs/screenshots/repositories.png) | ![Read-only repository detail](docs/screenshots/repository.png) |
+| **The operator: ask Conveyor to inspect or change the board** | **Setup: the line, repositories, team and rules, read-only** |
+| ![The Operator chat open over the board](docs/screenshots/operator.png) | ![Setup: the whole configuration, read-only](docs/screenshots/setup.png) |
+| **A repository's delivery detail** | |
+| ![Read-only repository detail](docs/screenshots/repository.png) | |
 
 ## Quick start
 
@@ -183,8 +183,8 @@ After installing dependencies and Playwright Chromium, run `bun run docs:screens
 repository root to regenerate the dashboard images. When you change the dashboard layout, run that
 command and commit the regenerated images (in `docs/screenshots/`) in the same pull request. It
 starts Conveyor with isolated demo data and captures each view at a fixed viewport. For pull requests
-that touch the dashboard, the Screenshots workflow runs it twice and verifies pixel-identical output;
-it does not compare the result with the committed images.
+that touch the dashboard, the Screenshots workflow runs it and checks only that the images are
+created; it never checks what they show or compares them with the committed images.
 
 ## Status and limits
 

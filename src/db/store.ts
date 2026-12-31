@@ -333,19 +333,41 @@ export interface StoredStageTransition extends StageTransitionDetail {
 }
 
 /** A durable source record for the cross-repository Recent feed. */
+/**
+ * One entry of the activity feed. A transition or a completion always names its item; an event of
+ * the event log names one only when it is about an item (a worker or a configuration change is not).
+ * For an event `fromStage` is the stage of the run it names, if any.
+ */
 export interface StoredRecentActivity {
   id: string;
-  source: "transition" | "done" | "done-fallback";
-  issueId: string;
-  repositoryId: string;
-  issueNumber: number;
-  issueTitle: string;
+  source: "transition" | "done" | "done-fallback" | "event";
+  issueId: string | null;
+  repositoryId: string | null;
+  issueNumber: number | null;
+  issueTitle: string | null;
   occurredAt: string;
   fromStage: string | null;
   toStage: string | null;
   kind: string;
   resultStatus: string | null;
   reason: string | null;
+  /** The logged event, for an entry from the event log. */
+  event: {
+    type: string;
+    payload: Record<string, unknown>;
+    /** Who caused it; `name` is a dashboard account's username while the account exists. */
+    actor: { kind: string; id: string | null; name: string | null };
+    /** The name of the worker the payload's `workerId` names, while the store holds it. */
+    workerName: string | null;
+    /** The kind of the run the payload's `runId` names. */
+    runKind: string | null;
+  } | null;
+}
+
+interface RecentActivityScope {
+  window: SQLQueryBindings[];
+  repositoryIds: readonly string[];
+  limit: number;
 }
 
 export interface StoredQuestion {
@@ -1624,22 +1646,21 @@ export class ConveyorStore {
   }
 
   /**
-   * Returns durable activity ordered by its event time and a source-prefixed ID. A Done push event
-   * is the source of truth for a completion; only legacy done items without one use merged_at.
+   * Returns durable activity ordered by its event time and a source-prefixed ID: completed stage
+   * transitions, completions, and the event log's events of `eventTypes`. A Done push event is the
+   * source of truth for a completion; only legacy done items without one use merged_at.
    */
   listRecentActivity(input: {
     from: string | null;
     before: { occurredAt: string; id: string | null } | null;
     limit: number;
     repositoryIds?: readonly string[];
+    eventTypes?: readonly string[];
   }): StoredRecentActivity[] {
     const limit = Math.max(1, Math.min(500, Math.floor(input.limit)));
     const before = input.before;
     const repositoryIds = [...new Set(input.repositoryIds ?? [])];
-    const repositoryFilter = repositoryIds.length === 0
-      ? ""
-      : ` AND i.repository_id IN (${repositoryIds.map(() => "?").join(", ")})`;
-    const bindings: SQLQueryBindings[] = [
+    const window: SQLQueryBindings[] = [
       input.from,
       input.from,
       before?.occurredAt ?? null,
@@ -1648,8 +1669,28 @@ export class ConveyorStore {
       before?.id ?? null,
       before?.id ?? null,
     ];
-    const page = (rows: Array<Record<string, SQLQueryBindings>>) => rows.map((row) => this.mapRecentActivity(row));
-    const transitionRows = this.#database.query(
+    const scope = { window, repositoryIds, limit };
+    const rows = [
+      ...this.recentTransitionRows(scope),
+      ...this.recentDoneRows(scope),
+      ...this.recentLegacyDoneRows(scope),
+      ...this.recentEventRows(scope, [...new Set(input.eventTypes ?? [])]),
+    ];
+    return rows.map((row) => this.mapRecentActivity(row))
+      // SQLite compares these cursor keys with its binary collation. Keep the in-memory merge
+      // identical so a timestamp tie cannot be reordered between one page and the next.
+      .sort((left, right) => left.occurredAt === right.occurredAt
+        ? left.id === right.id ? 0 : left.id > right.id ? -1 : 1
+        : left.occurredAt > right.occurredAt ? -1 : 1)
+      .slice(0, limit);
+  }
+
+  private recentRepositoryFilter(column: string, repositoryIds: readonly string[]): string {
+    return repositoryIds.length === 0 ? "" : ` AND ${column} IN (${repositoryIds.map(() => "?").join(", ")})`;
+  }
+
+  private recentTransitionRows(scope: RecentActivityScope): Array<Record<string, SQLQueryBindings>> {
+    return this.#database.query(
       `SELECT 'transition' AS source, 'transition:' || st.id AS id, st.issue_id AS issue_id,
               i.repository_id AS repository_id, i.source_number AS issue_number, i.title AS issue_title,
               st.created_at AS occurred_at, st.from_stage AS from_stage, st.to_stage AS to_stage,
@@ -1660,11 +1701,14 @@ export class ConveyorStore {
           AND COALESCE(i.projected_state, '') <> 'unlisted'
           AND (? IS NULL OR st.created_at >= ?)
           AND (? IS NULL OR st.created_at < ? OR (st.created_at = ? AND (? IS NOT NULL AND ('transition:' || st.id) < ?)))
-          ${repositoryFilter}
+          ${this.recentRepositoryFilter("i.repository_id", scope.repositoryIds)}
         ORDER BY st.created_at DESC, st.id DESC
         LIMIT ?`,
-    ).all(...bindings, ...repositoryIds, limit) as Array<Record<string, SQLQueryBindings>>;
-    const doneRows = this.#database.query(
+    ).all(...scope.window, ...scope.repositoryIds, scope.limit) as Array<Record<string, SQLQueryBindings>>;
+  }
+
+  private recentDoneRows(scope: RecentActivityScope): Array<Record<string, SQLQueryBindings>> {
+    return this.#database.query(
       `SELECT 'done' AS source, 'done:' || p.id AS id, i.id AS issue_id,
               i.repository_id AS repository_id, i.source_number AS issue_number, i.title AS issue_title,
               p.created_at AS occurred_at, NULL AS from_stage, NULL AS to_stage, 'done' AS kind, NULL AS detail_json
@@ -1674,11 +1718,14 @@ export class ConveyorStore {
           AND COALESCE(i.projected_state, '') <> 'unlisted'
           AND (? IS NULL OR p.created_at >= ?)
           AND (? IS NULL OR p.created_at < ? OR (p.created_at = ? AND (? IS NOT NULL AND ('done:' || p.id) < ?)))
-          ${repositoryFilter}
+          ${this.recentRepositoryFilter("i.repository_id", scope.repositoryIds)}
         ORDER BY p.created_at DESC, p.id DESC
         LIMIT ?`,
-    ).all(...bindings, ...repositoryIds, limit) as Array<Record<string, SQLQueryBindings>>;
-    const fallbackRows = this.#database.query(
+    ).all(...scope.window, ...scope.repositoryIds, scope.limit) as Array<Record<string, SQLQueryBindings>>;
+  }
+
+  private recentLegacyDoneRows(scope: RecentActivityScope): Array<Record<string, SQLQueryBindings>> {
+    return this.#database.query(
       `WITH legacy_done AS (
          SELECT 'done-fallback' AS source, 'done:fallback:' || i.id AS id, i.id AS issue_id,
                 i.repository_id AS repository_id, i.source_number AS issue_number, i.title AS issue_title,
@@ -1702,36 +1749,67 @@ export class ConveyorStore {
             )
             AND (? IS NULL OR pr.merged_at >= ?)
             AND (? IS NULL OR pr.merged_at < ? OR (pr.merged_at = ? AND (? IS NOT NULL AND ('done:fallback:' || i.id) < ?)))
-            ${repositoryFilter}
+            ${this.recentRepositoryFilter("i.repository_id", scope.repositoryIds)}
        )
        SELECT * FROM legacy_done
         ORDER BY occurred_at DESC, id DESC
         LIMIT ?`,
-    ).all(...bindings, ...repositoryIds, limit) as Array<Record<string, SQLQueryBindings>>;
-    return page([...transitionRows, ...doneRows, ...fallbackRows])
-      // SQLite compares these cursor keys with its binary collation. Keep the in-memory merge
-      // identical so a timestamp tie cannot be reordered between one page and the next.
-      .sort((left, right) => left.occurredAt === right.occurredAt
-        ? left.id === right.id ? 0 : left.id > right.id ? -1 : 1
-        : left.occurredAt > right.occurredAt ? -1 : 1)
-      .slice(0, limit);
+    ).all(...scope.window, ...scope.repositoryIds, scope.limit) as Array<Record<string, SQLQueryBindings>>;
+  }
+
+  /**
+   * The event log's events of the chosen types. An item's event names its item; one of an item that
+   * was purged or left the board is left out, like its transitions. The id pads the sequence so the
+   * text order of ids is their order in the log.
+   */
+  private recentEventRows(scope: RecentActivityScope, eventTypes: readonly string[]): Array<Record<string, SQLQueryBindings>> {
+    if (eventTypes.length === 0) return [];
+    return this.#database.query(
+      `SELECT 'event' AS source, 'event:' || printf('%015d', e.seq) AS id, e.issue_id AS issue_id,
+              COALESCE(i.repository_id, e.repository_id) AS repository_id, i.source_number AS issue_number, i.title AS issue_title,
+              e.occurred_at AS occurred_at, r.stage_id AS from_stage, NULL AS to_stage, e.type AS kind, e.payload_json AS payload_json,
+              e.actor_kind AS actor_kind, e.actor_id AS actor_id, a.username AS actor_name, w.name AS worker_name, r.kind AS run_kind
+         FROM events AS e INDEXED BY events_type_occurred_at
+         LEFT JOIN issues AS i ON i.id = e.issue_id
+         LEFT JOIN workers AS w ON w.id = json_extract(e.payload_json, '$.workerId')
+         LEFT JOIN runs AS r ON r.id = json_extract(e.payload_json, '$.runId')
+         LEFT JOIN dashboard_accounts AS a ON e.actor_kind = 'user' AND a.id = e.actor_id
+        WHERE e.type IN (${eventTypes.map(() => "?").join(", ")})
+          AND (e.issue_id IS NULL OR (i.id IS NOT NULL AND COALESCE(i.projected_state, '') <> 'unlisted'))
+          AND (? IS NULL OR e.occurred_at >= ?)
+          AND (? IS NULL OR e.occurred_at < ? OR (e.occurred_at = ? AND (? IS NOT NULL AND ('event:' || printf('%015d', e.seq)) < ?)))
+          ${this.recentRepositoryFilter("COALESCE(i.repository_id, e.repository_id)", scope.repositoryIds)}
+        ORDER BY e.occurred_at DESC, e.seq DESC
+        LIMIT ?`,
+    ).all(...eventTypes, ...scope.window, ...scope.repositoryIds, scope.limit) as Array<Record<string, SQLQueryBindings>>;
   }
 
   private mapRecentActivity(row: Record<string, SQLQueryBindings>): StoredRecentActivity {
-    const detail = row.detail_json === null ? {} : parseJson<Partial<StageTransitionDetail>>(String(row.detail_json)) ?? {};
+    const detail = row.detail_json === null || row.detail_json === undefined ? {} : parseJson<Partial<StageTransitionDetail>>(String(row.detail_json)) ?? {};
+    const text = (value: SQLQueryBindings | undefined) => value === null || value === undefined ? null : String(value);
+    const event = row.source === "event"
+      ? {
+        type: String(row.kind),
+        payload: parseJson<Record<string, unknown>>(String(row.payload_json)) ?? {},
+        actor: { kind: String(row.actor_kind), id: text(row.actor_id), name: text(row.actor_name) },
+        workerName: text(row.worker_name),
+        runKind: text(row.run_kind),
+      }
+      : null;
     return {
       id: String(row.id),
       source: String(row.source) as StoredRecentActivity["source"],
-      issueId: String(row.issue_id),
-      repositoryId: String(row.repository_id),
-      issueNumber: Number(row.issue_number),
-      issueTitle: String(row.issue_title),
+      issueId: text(row.issue_id),
+      repositoryId: text(row.repository_id),
+      issueNumber: row.issue_number === null || row.issue_number === undefined ? null : Number(row.issue_number),
+      issueTitle: text(row.issue_title),
       occurredAt: String(row.occurred_at),
-      fromStage: row.from_stage === null ? null : String(row.from_stage),
-      toStage: row.to_stage === null ? null : String(row.to_stage),
+      fromStage: text(row.from_stage),
+      toStage: text(row.to_stage),
       kind: String(row.kind),
       resultStatus: typeof detail.resultStatus === "string" ? detail.resultStatus : null,
       reason: typeof detail.reason === "string" ? detail.reason : null,
+      event,
     };
   }
 
@@ -3649,8 +3727,9 @@ export class ConveyorStore {
     };
   }
 
-  /** Returns every stage's usage in one query for board column summaries. */
-  costSummaryByStage(): Map<string, CostSummary> {
+  /** Returns every stage's usage in one query, for board column summaries or, given an item, for that item's stages. */
+  costSummaryByStage(filters: { issueId?: string } = {}): Map<string, CostSummary> {
+    const where = filters.issueId ? "WHERE r.issue_id = ?" : "";
     const rows = this.#database
       .query(
         `SELECT r.stage_id,
@@ -3660,10 +3739,10 @@ export class ConveyorStore {
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
            COALESCE(SUM(CASE WHEN source = 'unavailable' THEN 1 ELSE 0 END), 0) AS unavailable_runs
-         FROM usage_cost_entries u JOIN runs r ON r.id = u.run_id
+         FROM usage_cost_entries u JOIN runs r ON r.id = u.run_id ${where}
          GROUP BY r.stage_id`,
       )
-      .all() as Array<Record<string, SQLQueryBindings>>;
+      .all(...(filters.issueId ? [filters.issueId] : [])) as Array<Record<string, SQLQueryBindings>>;
     return new Map(rows.map((row) => [String(row.stage_id), {
       runs: Number(row.runs),
       amount: Number(row.amount),

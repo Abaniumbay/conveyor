@@ -1,12 +1,12 @@
-// The details dialog's live tabs: the shared conversation, the stage journey and the technical logs.
+// The details dialog's live tabs: the item's description, the shared conversation, the stage journey and the technical logs.
 // Each loads from its JSON endpoint when it is first shown, and reloads only when the item changed.
 
 import { useEffect, useRef, useState } from "preact/hooks";
 
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
-import type { FindingViewModel, IssueActivityViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
-import { formatDateTime } from "./format";
+import type { FindingViewModel, IssueActivityViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
+import { formatClock, formatDateTime, formatElapsed } from "./format";
 
 type Load<T> = { status: "idle" | "loading" | "ready" | "failed"; data: T | null };
 
@@ -57,15 +57,33 @@ function Avatar({ name, type, avatar }: { name: string; type: string; avatar: st
   return <span class={`agent-avatar agent-avatar--${actorTone(name)}`} aria-hidden="true">{actorInitials(name, type)}</span>;
 }
 
-export function ConversationPanel({ issueId, active, revision }: { issueId: string; active: boolean; revision: number | null }) {
+/** What the item is, as its author wrote it; Conveyor's delivery blocks are on the Delivery tab. */
+export function DescriptionPanel({ issueId, active, revision }: { issueId: string; active: boolean; revision: unknown }) {
+  const { status, data } = useJson<IssueDescriptionViewModel>(`/api/issues/${encodeURIComponent(issueId)}/description`, active, revision);
+  if (!data) {
+    return <p class={`item-description-status${status === "loading" ? " status--loading" : ""}`} data-description-status>
+      {status === "failed" ? "The description is temporarily unavailable." : "Loading the description…"}
+    </p>;
+  }
+  if (data.description.length === 0) return <p class="item-description-status" data-description-status>The issue has no description.</p>;
+  return <div class="markdown item-description-text" data-description dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(data.description) }} />;
+}
+
+export function ConversationPanel({ issueId, active, revision, stages = [] }: { issueId: string; active: boolean; revision: number | null; stages?: readonly JourneyStage[] }) {
+  const stageNames = new Map(stages.map((stage) => [stage.id, stage.name]));
   const { status, data } = useJson<IssueConversationViewModel>(`/api/issues/${encodeURIComponent(issueId)}/conversation`, active, revision);
   const list = useRef<HTMLOListElement>(null);
   const messages = data?.messages ?? [];
+  // The thread opens at its newest message and follows new ones; a reader who scrolled back is left where they are.
+  const following = useRef(true);
   useEffect(() => {
-    // A reader at the bottom follows new messages; one reading back is left where they are.
     const element = list.current;
-    if (element && element.scrollHeight - element.scrollTop - element.clientHeight < 160) element.scrollTop = element.scrollHeight;
-  }, [messages.length]);
+    if (active && element && following.current) element.scrollTop = element.scrollHeight;
+  }, [messages.length, active]);
+  const onScroll = () => {
+    const element = list.current;
+    if (element) following.current = element.scrollHeight - element.scrollTop - element.clientHeight < 160;
+  };
   const summary = status === "failed" && !data
     ? "Conversation is temporarily unavailable. Retrying…"
     : !data
@@ -75,16 +93,30 @@ export function ConversationPanel({ issueId, active, revision }: { issueId: stri
     : `${messages.length} shared message${messages.length === 1 ? "" : "s"}.`;
   return <>
     <p class={`conversation-status${status === "loading" ? " status--loading" : ""}`} data-conversation-status>{summary}</p>
-    <ol class="conversation-messages" data-conversation-messages ref={list}>
+    <ol class="conversation-messages" data-conversation-messages ref={list} onScroll={onScroll}>
       {messages.map((message) => {
         const name = message.actorName || (message.actorType === "user" ? "User" : "Agent");
+        const stage = message.stageId ? stageNames.get(message.stageId) ?? humanize(message.stageId) : null;
+        if (message.actorType === "conveyor") {
+          return (
+            <li key={message.id} class="conversation-message conversation-message--conveyor">
+              <span class="conversation-note"><strong>Conveyor</strong> <span class="markdown conversation-note-text" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(message.message) }} /></span>
+              <small>{stage ? `${stage} · ` : ""}<Time value={message.createdAt} /></small>
+            </li>
+          );
+        }
         return (
           <li key={message.id} class={`conversation-message conversation-message--${message.actorType.replace(/[^a-z0-9_-]/gi, "")}`}>
-            <header>
-              <span class="conversation-actor"><Avatar name={name} type={message.actorType} avatar={message.actorAvatar} /><strong>{name}{message.actorTitle ? ` · ${message.actorTitle}` : ""}</strong></span>
-              <small>{message.stageId ? `${message.stageId} · ` : ""}<Time value={message.createdAt} /></small>
-            </header>
-            <div class="markdown" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(message.message) }} />
+            <Avatar name={name} type={message.actorType} avatar={message.actorAvatar} />
+            <div class="conversation-bubble">
+              <header class="conversation-actor">
+                <strong>{name}</strong>
+                {message.actorTitle && <span class="conversation-role">{message.actorTitle}</span>}
+                {stage && <span class="conversation-stage">{stage}</span>}
+              </header>
+              <div class="markdown" dangerouslySetInnerHTML={{ __html: renderSafeMarkdown(message.message) }} />
+              <small class="conversation-time"><Time value={message.createdAt} /></small>
+            </div>
           </li>
         );
       })}
@@ -187,63 +219,160 @@ function FindingRow({ issueId, finding, csrfToken, canReclassify, onDismissed }:
   );
 }
 
-export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassify }: { issueId: string; active: boolean; revision: unknown; csrfToken: string; canReclassify: boolean }) {
+/** A stage of the line, as the journey draws it. */
+export interface JourneyStage {
+  id: string;
+  name: string;
+  icon: string | null;
+}
+
+type StepStatus = "passed" | "current" | "ahead";
+
+/** How long the item spent in each stage, how often a stage sent it back, and where it is now. */
+function journeySteps(stages: readonly JourneyStage[], data: IssueJourneyViewModel, nowMs: number) {
+  const finished = data.now.state === "done" || data.now.state === "completed";
+  const current = finished ? stages.length : stages.findIndex((stage) => stage.id === data.now.stage);
+  const entries = [...data.transitions].filter((transition) => transition.toStage).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const spent = new Map<string, number>();
+  entries.forEach((entry, index) => {
+    const start = Date.parse(entry.createdAt);
+    const next = entries[index + 1];
+    const end = next ? Date.parse(next.createdAt) : finished ? start : nowMs;
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start) spent.set(entry.toStage!, (spent.get(entry.toStage!) ?? 0) + (end - start) / 1000);
+  });
+  return stages.map((stage, index) => ({
+    ...stage,
+    status: (index < current ? "passed" : index === current ? "current" : "ahead") as StepStatus,
+    seconds: spent.get(stage.id) ?? null,
+    returns: data.transitions.filter((transition) => transition.kind === "correction" && transition.fromStage === stage.id).length,
+  }));
+}
+
+function tokens(value: number): string {
+  return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${Math.round(value / 1_000)}k` : String(value);
+}
+
+/** Where an item's time and tokens went, stage by stage: time in each stage from its moves, tokens from its agents' runs. */
+export function StageUsagePanel({ issueId, active, revision, stages = [] }: { issueId: string; active: boolean; revision: unknown; stages?: readonly JourneyStage[] }) {
+  const { status, data } = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, active, revision);
+  if (!data) return <p class={`stage-usage-status${status === "loading" ? " status--loading" : ""}`} data-stage-usage-status>{status === "failed" ? "Usage by stage is temporarily unavailable." : "Loading usage by stage…"}</p>;
+  const usage = new Map(data.usage.map((entry) => [entry.stageId, entry]));
+  const rows = journeySteps(stages, data, Date.now()).filter((step) => step.seconds !== null || usage.has(step.id));
+  if (rows.length === 0) return <p class="stage-usage-status" data-stage-usage-status>No stage has recorded time or usage yet.</p>;
+  const longest = Math.max(1, ...rows.map((row) => row.seconds ?? 0));
+  return (
+    <ol class="stage-usage" data-stage-usage>
+      {rows.map((row, index) => {
+        const used = usage.get(row.id);
+        return (
+          <li key={row.id} class={`stage-usage-row stage-usage-row--${row.status}`} style={`--i:${index};--share:${((row.seconds ?? 0) / longest).toFixed(3)}`}>
+            <span class="stage-usage-name"><span aria-hidden="true">{row.icon ?? "•"}</span> {row.name}</span>
+            <span class="stage-usage-time">
+              <span class="stage-usage-bar" aria-hidden="true"><span /></span>
+              <span>{row.seconds === null ? "—" : formatElapsed(Math.round(row.seconds))}{row.status === "current" && row.seconds !== null ? " so far" : ""}</span>
+            </span>
+            {used
+              ? <span class="stage-usage-tokens">
+                <strong>{tokens(used.inputTokens)} in · {tokens(used.outputTokens)} out</strong>
+                <small>{used.cachedTokens > 0 ? `${tokens(used.cachedTokens)} cached · ` : ""}{used.runs} run{used.runs === 1 ? "" : "s"} · {formatElapsed(used.runSeconds)} working</small>
+              </span>
+              : <span class="stage-usage-tokens stage-usage-tokens--none"><small>No agent tokens</small></span>}
+            <span class="stage-usage-cost">{used ? used.amount === null ? "price unknown" : `$${used.amount.toFixed(2)}` : ""}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** The tone of where the item is now: a stop is red, a wait amber, work green. */
+function nowTone(state: string): "run" | "wait" | "stop" {
+  if (["needs-intervention", "blocked", "error", "rejected"].includes(state)) return "stop";
+  if (["needs-input", "waiting", "queued", "paused"].includes(state)) return "wait";
+  return "run";
+}
+
+const EVENT_MARKS: Record<string, string> = { correction: "↺", stopped: "■", resumed: "▶", restarted: "▶", onboarded: "＋" };
+
+export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassify, stages = [] }: { issueId: string; active: boolean; revision: unknown; csrfToken: string; canReclassify: boolean; stages?: readonly JourneyStage[] }) {
   const [reloads, setReloads] = useState(0);
   const { status, data } = useJson<IssueJourneyViewModel>(`/api/issues/${encodeURIComponent(issueId)}/journey`, active, [revision, reloads]);
   const findings = data?.findings ?? [];
   const transitions = data?.transitions ?? [];
   const skipped = data?.skippedReviews ?? [];
-  const summary = status === "failed" && !data
-    ? "Journey is temporarily unavailable. Retry by reopening this tab."
-    : !data
-    ? "Loading stage journey…"
-    : transitions.length === 0 && skipped.length === 0
-    ? "No stage changes or ignored native reviews have been recorded yet."
-    : `${transitions.length} recorded stage change${transitions.length === 1 ? "" : "s"}; ${skipped.length} ignored native review${skipped.length === 1 ? "" : "s"}.`;
-  const now = data?.now ?? null;
+  const names = new Map(stages.map((stage) => [stage.id, stage.name]));
+  const nameOf = (id: string | null) => id ? names.get(id) ?? humanize(id) : null;
+  if (!data) {
+    return <p class={`journey-status${status === "loading" ? " status--loading" : ""}`} data-journey-status>
+      {status === "failed" ? "Journey is temporarily unavailable. Retry by reopening this tab." : "Loading stage journey…"}
+    </p>;
+  }
+  const now = data.now;
+  const finished = now.state === "done" || now.state === "completed";
+  const steps = journeySteps(stages, data, Date.now());
+  const tone = nowTone(now.state);
+  const history = [...transitions].reverse();
   return <>
-    <p class={`journey-status${status === "loading" ? " status--loading" : ""}`} data-journey-status>{summary}</p>
+    {steps.length > 0 && <ol class="journey-track" data-journey-track aria-label="Stages">
+      {steps.map((step, index) => (
+        <li key={step.id} class={`journey-step journey-step--${step.status}${step.status === "current" ? ` journey-step--${tone}` : ""}`} style={{ "--i": index }} aria-current={step.status === "current" ? "step" : undefined}>
+          <span class="journey-step-icon" aria-hidden="true">{step.status === "passed" ? "✓" : step.icon ?? "•"}</span>
+          <span class="journey-step-name">{step.name}</span>
+          <span class="journey-step-time">{step.status === "current" ? humanize(now.state || "active") : step.seconds !== null ? formatElapsed(Math.round(step.seconds)) : step.status === "ahead" ? "" : "—"}</span>
+          {step.returns > 0 && <span class="journey-step-returns" title={`Sent the item back ${step.returns} time${step.returns === 1 ? "" : "s"}`}>↺ {step.returns}</span>}
+        </li>
+      ))}
+      <li class={`journey-step journey-step--end journey-step--${finished ? "passed" : "ahead"}`} style={{ "--i": steps.length }}>
+        <span class="journey-step-icon" aria-hidden="true">{finished ? "✓" : "⚑"}</span>
+        <span class="journey-step-name">Done</span>
+        <span class="journey-step-time" />
+      </li>
+    </ol>}
+    {now.reason && !finished && <p class={`journey-now journey-now--${tone}`} data-journey-status><strong>Now</strong> {now.reason}</p>}
+    {!now.reason && <p class="sr-only" data-journey-status>{transitions.length} recorded stage changes.</p>}
     {findings.length > 0 && (
       <section class="findings" data-findings>
         <h3>Review findings</h3>
         <ul class="finding-list">{findings.map((finding) => <FindingRow key={finding.id} issueId={issueId} finding={finding} csrfToken={csrfToken} canReclassify={canReclassify} onDismissed={() => setReloads((count) => count + 1)} />)}</ul>
       </section>
     )}
+    <h3 class="journey-history-title">History</h3>
+    {history.length === 0 && skipped.length === 0 && <p class="journey-status">No stage changes recorded yet.</p>}
     <ol class="journey-list" data-journey-list>
-      {transitions.map((transition) => {
-        const kind = (transition.kind || "observed").replace(/[^a-z0-9_-]/gi, "");
-        return (
-          <li key={transition.id} class={`journey-entry journey-entry--${kind}`}>
-            <header><strong>{transitionTitle(kind, transition.fromStage, transition.toStage)}</strong><span class={`journey-kind journey-kind--${kind}`}>{humanize(kind)}</span></header>
-            <p class="journey-meta">{transition.actor || "Conveyor"} · <Time value={transition.createdAt} /></p>
-            {transition.reason && <p class="journey-reason">{transition.reason}</p>}
-            {transition.requiredFixes.length > 0 && <ul>{transition.requiredFixes.map((fix) => <li key={fix}>{fix}</li>)}</ul>}
-            {transition.status !== "completed" && <small class="journey-lifecycle">Transition {transition.status || "pending"}</small>}
-          </li>
-        );
-      })}
+      {history.map((transition, index) => <JourneyEvent key={transition.id} transition={transition} index={index} nameOf={nameOf} />)}
       {skipped.map((review) => {
         const url = safeExternalUrl(review.url);
         return (
-          <li key={`${review.url}:${review.skippedAt}`} class="journey-entry journey-entry--ignored-review">
-            <header><strong>Native review ignored by trust safeguards</strong><span class="journey-kind">{review.active ? "Ignored" : "Previously ignored"}</span></header>
-            <p class="journey-meta">{review.author ?? "Unknown author"} · <Time value={review.skippedAt} /></p>
-            {url && <a href={url} target="_blank" rel="noopener noreferrer">Open review ↗</a>}
+          <li key={`${review.url}:${review.skippedAt}`} class="journey-event journey-event--ignored-review">
+            <span class="journey-event-mark" aria-hidden="true">⊘</span>
+            <span class="journey-event-text"><strong>Native review ignored</strong> <span class="journey-event-kind">{review.active ? "by trust safeguards" : "earlier, by trust safeguards"}</span></span>
+            <span class="journey-event-meta">{review.author ?? "Unknown author"} · <Time value={review.skippedAt} />{url && <> · <a href={url} target="_blank" rel="noopener noreferrer">Open ↗</a></>}</span>
           </li>
         );
       })}
-      {now && (
-        <li class="journey-entry journey-entry--now">
-          <header>
-            <strong>{now.state === "done" || now.state === "completed" ? "Done" : `${now.stage ? `${humanize(now.stage)} · ` : ""}${humanize(now.state || "active")}`}</strong>
-            <span class="journey-kind">Now</span>
-          </header>
-          {now.since && <p class="journey-meta">Since <Time value={now.since} /></p>}
-          {now.reason && <p class="journey-reason">{now.reason}</p>}
-        </li>
-      )}
     </ol>
   </>;
+}
+
+/** One stage change in the History list: where it went, who moved it and why. */
+function JourneyEvent({ transition, index, nameOf }: { transition: IssueJourneyTransitionViewModel; index: number; nameOf: (stage: string | null) => string | null }) {
+  const kind = (transition.kind || "observed").replace(/[^a-z0-9_-]/gi, "");
+  const from = nameOf(transition.fromStage);
+  const to = nameOf(transition.toStage);
+  const moved = from !== null && to !== null && from !== to;
+  return (
+    <li class={`journey-event journey-event--${kind}`} style={{ "--i": index }}>
+      <span class="journey-event-mark" aria-hidden="true">{EVENT_MARKS[kind] ?? (moved ? "→" : "✓")}</span>
+      <span class="journey-event-text">
+        {moved ? <><span>{from}</span><span class="journey-event-arrow" aria-label="to"> → </span><strong>{to}</strong></> : <strong>{transitionTitle(kind, from, to)}</strong>}
+        {kind === "correction" && <span class="journey-event-kind"> sent back</span>}
+      </span>
+      <span class="journey-event-meta">{transition.actor || "Conveyor"} · <Time value={transition.createdAt} /></span>
+      {kind !== "advance" && transition.reason && <p class="journey-reason">{transition.reason}</p>}
+      {transition.requiredFixes.length > 0 && <ul class="journey-fixes">{transition.requiredFixes.map((fix) => <li key={fix}>{fix}</li>)}</ul>}
+      {transition.status !== "completed" && <small class="journey-lifecycle">Transition {transition.status || "pending"}</small>}
+    </li>
+  );
 }
 
 const payloadText = (value: unknown): string => {
@@ -251,19 +380,45 @@ const payloadText = (value: unknown): string => {
   try { return JSON.stringify(value, null, 2); } catch { return String(value); }
 };
 
-function RunEvents({ issueId, run }: { issueId: string; run: IssueRunViewModel }) {
+/** One line that says what an event carried: its text, the tool it used or its result, else its JSON. */
+function eventPreview(payload: unknown): string {
+  const oneLine = (value: string) => value.replace(/\s+/g, " ").trim().slice(0, 220);
+  if (typeof payload === "string") return oneLine(payload);
+  if (payload && typeof payload === "object") {
+    const message = (payload as { message?: { content?: unknown } }).message;
+    const content = Array.isArray(message?.content) ? message.content : null;
+    if (content) {
+      const parts = content.map((part: unknown) => {
+        if (!part || typeof part !== "object") return "";
+        const entry = part as { type?: unknown; text?: unknown; name?: unknown; content?: unknown };
+        if (entry.type === "text" && typeof entry.text === "string") return entry.text;
+        if (entry.type === "tool_use" && typeof entry.name === "string") return `→ ${entry.name}`;
+        if (entry.type === "tool_result") return `← ${typeof entry.content === "string" ? entry.content : "result"}`;
+        return "";
+      }).filter(Boolean);
+      if (parts.length > 0) return oneLine(parts.join(" · "));
+    }
+  }
+  return oneLine(payloadText(payload));
+}
+
+type EventPage = { events: readonly IssueRunEventViewModel[]; nextEventBefore: number | null };
+
+/** A run's older events, read a page at a time from the given cursor on request. */
+function useOlderEvents(eventsUrl: string, firstCursor: number | null) {
   const [older, setOlder] = useState<IssueRunEventViewModel[]>([]);
-  const [next, setNext] = useState<number | null>(run.nextEventBefore);
+  const [next, setNext] = useState<number | null>(null);
   const [loading, setLoading] = useState<"idle" | "loading" | "failed">("idle");
+  const cursor = older.length > 0 ? next : firstCursor;
   const loadOlder = async () => {
-    if (next === null) return;
+    if (cursor === null) return;
     setLoading("loading");
     try {
-      const url = new URL(`/api/issues/${encodeURIComponent(issueId)}/activity/runs/${encodeURIComponent(run.id)}/events`, location.origin);
-      url.searchParams.set("before", String(next));
+      const url = new URL(eventsUrl, location.origin);
+      url.searchParams.set("before", String(cursor));
       const response = await fetch(url, { headers: { accept: "application/json" }, cache: "no-store" });
       if (!response.ok) throw new Error("event request failed");
-      const page = await response.json() as { events: IssueRunEventViewModel[]; nextEventBefore: number | null };
+      const page = await response.json() as EventPage;
       setOlder((previous) => [...previous, ...page.events]);
       setNext(page.nextEventBefore);
       setLoading("idle");
@@ -271,27 +426,99 @@ function RunEvents({ issueId, run }: { issueId: string; run: IssueRunViewModel }
       setLoading("failed");
     }
   };
-  const events = [...run.events, ...older];
-  return <>
-    <ol class="activity-events">
-      {events.map((event) => (
-        <li key={event.sequence}>
-          <div><strong>{event.type || "event"}</strong><Time value={event.createdAt} /></div>
+  return { older, cursor, loading, loadOlder };
+}
+
+/** A run's events as log lines, each opening to its full payload. */
+function EventLog({ events }: { events: readonly IssueRunEventViewModel[] }) {
+  return <ol class="activity-events log-events">
+    {events.map((event) => (
+      <li key={event.sequence} class="log-event">
+        <details>
+          <summary>
+            <time class="log-time" dateTime={event.createdAt} data-local-clock title={formatDateTime(event.createdAt)}>{formatClock(event.createdAt)}</time>
+            <span class="log-type">{event.type || "event"}</span>
+            <span class="log-preview">{eventPreview(event.payload)}</span>
+          </summary>
           <pre>{payloadText(event.payload)}</pre>
-        </li>
-      ))}
-    </ol>
-    {next !== null && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={loading === "loading"} onClick={() => void loadOlder()}>{loading === "failed" ? "Retry loading older events" : "Load older events"}</button></div>}
-    {events.length === 0 && (run.result === null || run.result === undefined) && (
+        </details>
+      </li>
+    ))}
+  </ol>;
+}
+
+/** A run's events, read when the run is opened and again while it runs; older pages load on request. */
+function RunEvents({ issueId, run, open, revision }: { issueId: string; run: IssueRunViewModel; open: boolean; revision: unknown }) {
+  const preloaded = run.events.length > 0;
+  const eventsUrl = `/api/issues/${encodeURIComponent(issueId)}/activity/runs/${encodeURIComponent(run.id)}/events`;
+  const { status, data } = useJson<EventPage>(eventsUrl, open && !preloaded, revision);
+  const first: EventPage | null = preloaded ? { events: run.events, nextEventBefore: run.nextEventBefore } : data;
+  const { older, cursor, loading, loadOlder } = useOlderEvents(eventsUrl, first?.nextEventBefore ?? null);
+  if (!open) return null;
+  if (!first) return <p class="details-empty status--loading">{status === "failed" ? "The events could not be loaded." : "Loading events…"}</p>;
+  const seen = new Set(first.events.map((event) => event.sequence));
+  const events = [...first.events, ...older.filter((event) => !seen.has(event.sequence))];
+  const resultless = run.result === null || run.result === undefined;
+  return <>
+    {events.length > 0 && <EventLog events={events} />}
+    {cursor !== null && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={loading === "loading"} onClick={() => void loadOlder()}>{loading === "failed" ? "Retry loading older events" : "Load older events"}</button></div>}
+    {events.length === 0 && resultless && (
       <p class="details-empty">{run.status === "running" ? "Waiting for the first recorded event…" : "No event payloads were recorded."}</p>
     )}
   </>;
 }
 
-export function ActivityPanel({ issueId, active, revision }: { issueId: string; active: boolean; revision: unknown }) {
+/** How long a run took, or has taken so far, in whole seconds; null when its times cannot be read. */
+function runSeconds(run: IssueRunViewModel): number | null {
+  const started = Date.parse(run.startedAt);
+  const ended = run.finishedAt ? Date.parse(run.finishedAt) : Date.now();
+  return Number.isFinite(started) && Number.isFinite(ended) ? Math.max(0, Math.round((ended - started) / 1000)) : null;
+}
+
+/** What kind of run it was: a script step by name, or an agent run with its attempt. */
+function runKindLabel(run: IssueRunViewModel): string {
+  return run.kind === "script" ? `script · ${run.stepId ?? "step"}` : `${run.kind || "run"} · attempt ${run.attempt || 1}`;
+}
+
+/** Where a run ran: the worker by name, or the coordinator; a run lost with its worker says so. */
+function machineLabel(run: IssueRunViewModel): string {
+  if (run.machine?.kind !== "worker") return "Coordinator";
+  return run.outcome === "lost" ? `${run.machine.name} · lost with the worker` : run.machine.name;
+}
+
+/** One run in the list: a row that says what ran, where, how long and how it ended; opening it reads its events. */
+function RunRow({ issueId, run, stageName, initiallyOpen, revision }: { issueId: string; run: IssueRunViewModel; stageName: string; initiallyOpen: boolean; revision: unknown }) {
+  const [open, setOpen] = useState(initiallyOpen);
+  const script = run.kind === "script";
+  const status = run.outcome === "lost" ? "lost" : run.status || "unknown";
+  const tone = status.replace(/[^a-z0-9_-]/gi, "");
+  const seconds = runSeconds(run);
+  return (
+    <details class={`activity-run log-run log-run--${tone}`} data-run-id={run.id} open={open} onToggle={(event) => setOpen((event.currentTarget as HTMLDetailsElement).open)}>
+      <summary>
+        <span class={`log-run-dot run-status--${tone}`} aria-hidden="true" />
+        <span class="log-run-title">
+          <strong>{stageName}</strong>
+          <span>{runKindLabel(run)}</span>
+        </span>
+        {run.machine && <span class="log-run-machine" data-run-machine>{machineLabel(run)}</span>}
+        <span class="log-run-time"><time dateTime={run.startedAt} title={formatDateTime(run.startedAt)}>{formatClock(run.startedAt)}</time>{seconds !== null && <> · {run.finishedAt ? formatElapsed(seconds) : `${formatElapsed(seconds)} so far`}</>}</span>
+        <span class={`run-status run-status--${tone}`}>{status}</span>
+      </summary>
+      <div class="log-run-body">
+        {run.reusedFrom && <p class="activity-reused" data-run-reused>Reused the result of execution <code>{run.reusedFrom}</code></p>}
+        {run.result !== null && run.result !== undefined && <details class="log-result"><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
+        {!script && <RunEvents issueId={issueId} run={run} open={open} revision={revision} />}
+        {script && !run.reusedFrom && <p class="details-empty">A script step records no events; its result is above when it has one.</p>}
+      </div>
+    </details>
+  );
+}
+
+export function ActivityPanel({ issueId, active, revision, stages = [] }: { issueId: string; active: boolean; revision: unknown; stages?: readonly JourneyStage[] }) {
   // A running item's log grows without the item changing, so it is read again every few seconds while shown.
   const [tick, setTick] = useState(0);
-  const { status, data } = useJson<IssueActivityViewModel>(`/api/issues/${encodeURIComponent(issueId)}/activity`, active, [revision, tick]);
+  const { status, data } = useJson<IssueActivityViewModel>(`/api/issues/${encodeURIComponent(issueId)}/activity?runs=only`, active, [revision, tick]);
   const running = data?.runs.some((run) => run.status === "running") ?? false;
   useEffect(() => {
     if (!active || !running) return;
@@ -306,6 +533,7 @@ export function ActivityPanel({ issueId, active, revision }: { issueId: string; 
     try {
       const url = new URL(`/api/issues/${encodeURIComponent(issueId)}/activity`, location.origin);
       url.searchParams.set("before", nextBefore);
+      url.searchParams.set("runs", "only");
       const response = await fetch(url, { headers: { accept: "application/json" }, cache: "no-store" });
       if (!response.ok) throw new Error("activity request failed");
       const page = await response.json() as IssueActivityViewModel;
@@ -314,33 +542,23 @@ export function ActivityPanel({ issueId, active, revision }: { issueId: string; 
       setOlder((previous) => ({ ...previous, state: "failed" }));
     }
   };
+  const names = new Map(stages.map((stage) => [stage.id, stage.name]));
   const recent = data?.runs ?? [];
   const seen = new Set(recent.map((run) => run.id));
   const runs = [...recent, ...older.runs.filter((run) => !seen.has(run.id))];
   const summary = status === "failed" && !data
     ? "Activity is temporarily unavailable. Retry by reopening this tab."
     : !data
-    ? "Loading recent activity…"
+    ? "Loading runs…"
     : runs.length === 0
     ? "No runs have been recorded for this issue."
-    : `Showing ${runs.length} recent run${runs.length === 1 ? "" : "s"}.`;
+    : `${runs.length} run${runs.length === 1 ? "" : "s"}, newest first. Open one to read its log.`;
   return <>
     <p class={`activity-status${status === "loading" ? " status--loading" : ""}`} data-activity-status>{summary}</p>
-    <div data-activity-runs>
-      {runs.map((run) => {
-        const script = run.kind === "script";
-        const status = run.outcome === "lost" ? "lost" : run.status || "unknown";
-        return (
-          <article class="activity-run" data-run-id={run.id} key={run.id}>
-            <header><h3>{script ? `${run.stageId || "unknown"} · script · ${run.stepId ?? "step"}` : `${run.stageId || "unknown"} · ${run.kind || "run"} · attempt ${run.attempt || 1}`}</h3><span class={`run-status run-status--${status.replace(/[^a-z0-9_-]/gi, "")}`}>{status}</span></header>
-            {run.machine && <p class="activity-machine" data-run-machine>{run.machine.kind === "worker" ? run.machine.name : "Coordinator"}{run.outcome === "lost" && run.machine.kind === "worker" && " · lost with the worker"}</p>}
-            {run.reusedFrom && <p class="activity-reused" data-run-reused>Reused the result of execution <code>{run.reusedFrom}</code></p>}
-            <p class="activity-run-time"><Time value={run.startedAt} /> → {run.finishedAt ? <Time value={run.finishedAt} /> : "now"}</p>
-            {run.result !== null && run.result !== undefined && <details><summary>Final result</summary><pre>{payloadText(run.result)}</pre></details>}
-            {!script && <RunEvents issueId={issueId} run={run} />}
-          </article>
-        );
-      })}
+    <div class="log-runs" data-activity-runs>
+      {runs.map((run, index) => (
+        <RunRow key={run.id} issueId={issueId} run={run} stageName={names.get(run.stageId) ?? humanize(run.stageId || "unknown")} initiallyOpen={index === 0 && run.status === "running"} revision={run.status === "running" ? tick : run.finishedAt} />
+      ))}
       {nextBefore && <div class="activity-more"><button type="button" class="action-button action-button--secondary" disabled={older.state === "loading"} onClick={() => void loadOlder()}>{older.state === "failed" ? "Retry loading older runs" : "Load older runs"}</button></div>}
     </div>
   </>;

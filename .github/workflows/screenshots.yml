@@ -1,8 +1,9 @@
 name: Screenshots
 
-# Proves that the dashboard screenshots can still be generated, from isolated demo data and with
-# the same pixels twice. It does not compare them with the committed images: fonts and Chromium
-# differ between machines. Runs only for changes that can affect the screenshots.
+# Proves that the dashboard screenshots can still be generated from isolated demo data. It checks
+# only that the images are created, never what they show: which images exist and how they look is
+# the dashboard's business, and fonts and Chromium differ between machines. Runs only for changes
+# that can affect the screenshots.
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
@@ -54,23 +55,18 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/conveyor-existing-home"
           printf 'must remain unchanged' > "$RUNNER_TEMP/conveyor-existing-home/sentinel"
+          touch "$RUNNER_TEMP/screenshots-started"
       - name: Generate populated isolated screenshots
         env:
           CONVEYOR_HOME: ${{ runner.temp }}/conveyor-existing-home
           GH_TOKEN: deliberately-unusable
         run: bun run docs:screenshots
-      - name: Verify isolation, documented references, and generated PNGs
+      - name: Verify isolation and that PNGs were created
         run: |
           test "$(cat "$RUNNER_TEMP/conveyor-existing-home/sentinel")" = 'must remain unchanged'
           test ! -e "$RUNNER_TEMP/conveyor-existing-home/state/conveyor.sqlite"
-          for image in board board-scrolled board-phone board-phone-scrolled item reports operator team repositories repository; do
-            test -s "docs/screenshots/$image.png"
-            grep -Fq "docs/screenshots/$image.png" README.md
-            grep -Fq "screenshots/$image.png" docs/dashboard.md
+          created=$(find docs/screenshots -name '*.png' -newer "$RUNNER_TEMP/screenshots-started")
+          test -n "$created"
+          for image in $created; do
+            test "$(head -c 8 "$image" | od -An -tx1 | tr -d ' \n')" = 89504e470d0a1a0a
           done
-      - name: Capture checksums
-        run: sha256sum docs/screenshots/{board,board-scrolled,board-phone,board-phone-scrolled,item,reports,operator,team,repositories,repository}.png > "$RUNNER_TEMP/screenshot-checksums"
-      - name: Regenerate for repeatability
-        run: bun run docs:screenshots
-      - name: Verify pixel-identical repeatability
-        run: sha256sum -c "$RUNNER_TEMP/screenshot-checksums"

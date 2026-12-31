@@ -5,53 +5,31 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { ReportStore } from "../db/ports";
-import type { ReportIssueRow, ReportMachineStepRow, ReportRunRow } from "../db/reports";
+import type { ReportMachineStepRow, ReportRunRow } from "../db/reports";
 import { buildDelivery } from "./delivery-report";
-import { buildFindingReport, isoWeek } from "./finding-report";
-import { displayName } from "../tasks/agent-support";
+import {
+  callsOf, granularityOf, inProgress, ms, providers, returnsOf, runMs, stageOrder, stageTime, stepStarts, taskOfInstance, trend, type ItemFacts,
+} from "./report-insights";
 import type {
-  ReportFindingCountRow,
-  ReportFindings,
-  ReportItemRow,
   ReportMachineRow,
-  ReportMonthRow,
   ReportPeriod,
   ReportRepositoryRow,
-  ReportStageRow,
   ReportTotals,
-  ReportWeekRow,
   ReportViewModel,
 } from "../web/types";
 
 const DAY = 86_400_000;
 const PERIOD_MS: Record<Exclude<ReportPeriod, "all">, number> = { "7d": 7 * DAY, "30d": 30 * DAY, "90d": 90 * DAY, "12m": 365 * DAY };
-const NOT_IN_PROGRESS = new Set(["done", "unlisted", "closed"]);
 
-/** Everything about one item the report needs, over its whole life. */
-interface ItemFacts {
-  issue: ReportIssueRow;
-  enrolledAt: string | null;
-  finishedAt: string | null;
-  runs: ReportRunRow[];
-  agentMs: number;
-  tokens: number;
-  checksWaitMs: number;
-  waitingForYouMs: number;
-  returns: number;
-  stops: number;
-}
-
-const ms = (iso: string) => Date.parse(iso);
 const tokensOf = (run: ReportRunRow) => (run.input_tokens ?? 0) + (run.output_tokens ?? 0);
-const runMs = (run: ReportRunRow, now: number) => Math.max(0, (run.finished_at ? ms(run.finished_at) : now) - ms(run.started_at));
 const average = (values: readonly number[]) => (values.length === 0 ? null : values.reduce((sum, value) => sum + value, 0) / values.length);
-const month = (iso: string) => iso.slice(0, 7);
 
 export function reportSince(period: ReportPeriod, now: Date): string | null {
   return period === "all" ? null : new Date(now.getTime() - PERIOD_MS[period]).toISOString();
 }
 
-function loadFacts(store: ReportStore, now: number): ItemFacts[] {
+/** Every item with its runs, transitions, waits and (unless left out) questions. */
+function loadFacts(store: ReportStore, now: number, options: { questions: boolean } = { questions: true }): ItemFacts[] {
   const queries = store.reports();
   const issues = queries.issues();
   const byIssue = <T extends { issue_id: string }>(rows: T[]) => {
@@ -63,6 +41,7 @@ function loadFacts(store: ReportStore, now: number): ItemFacts[] {
   const transitions = byIssue(queries.transitions());
   // A parked task waited on something outside the agent: CI, a deploy, a dependency.
   const waits = byIssue(queries.waits());
+  const questions = byIssue(options.questions ? queries.questions() : []);
   const enrolled = new Map(queries.firstEnrollments().map((row) => [row.issue_id, row.started_at]));
 
   return issues.map((issue) => {
@@ -81,6 +60,9 @@ function loadFacts(store: ReportStore, now: number): ItemFacts[] {
       enrolledAt: enrolled.get(issue.id) ?? itemTransitions[0]?.created_at ?? null,
       finishedAt: finished?.created_at ?? null,
       runs: itemRuns,
+      transitions: itemTransitions,
+      waits: waits.get(issue.id) ?? [],
+      questions: questions.get(issue.id) ?? [],
       agentMs: itemRuns.reduce((sum, run) => sum + runMs(run, now), 0),
       tokens: itemRuns.reduce((sum, run) => sum + tokensOf(run), 0),
       checksWaitMs: (waits.get(issue.id) ?? []).reduce((sum, wait) => sum + Math.max(0, ms(wait.updated_at) - ms(wait.pending_since)), 0),
@@ -96,8 +78,6 @@ const queuedMs = (item: ItemFacts) => {
   const lead = leadMs(item);
   return lead === null ? null : Math.max(0, lead - item.agentMs - item.checksWaitMs - item.waitingForYouMs);
 };
-const inProgress = (item: ItemFacts) => item.issue.source_state === "open" && item.finishedAt === null && item.enrolledAt !== null
-  && !NOT_IN_PROGRESS.has(item.issue.projected_state ?? "");
 
 function totals(items: readonly ItemFacts[], since: string | null, now: number): ReportTotals {
   const inPeriod = (iso: string | null) => iso !== null && (since === null || iso >= since);
@@ -129,118 +109,6 @@ function totals(items: readonly ItemFacts[], since: string | null, now: number):
   };
 }
 
-function months(items: readonly ItemFacts[], since: string | null, now: number): ReportMonthRow[] {
-  const rows = new Map<string, { delivered: ItemFacts[]; runs: ReportRunRow[] }>();
-  const row = (key: string) => {
-    const existing = rows.get(key);
-    if (existing) return existing;
-    const created = { delivered: [] as ItemFacts[], runs: [] as ReportRunRow[] };
-    rows.set(key, created);
-    return created;
-  };
-  for (const item of items) {
-    if (item.finishedAt && (since === null || item.finishedAt >= since)) row(month(item.finishedAt)).delivered.push(item);
-    for (const run of item.runs) if (since === null || run.started_at >= since) row(month(run.started_at)).runs.push(run);
-  }
-  return [...rows.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({
-    month: key,
-    delivered: value.delivered.length,
-    runs: value.runs.length,
-    tokens: value.runs.reduce((sum, run) => sum + tokensOf(run), 0),
-    agentMs: value.runs.reduce((sum, run) => sum + runMs(run, now), 0),
-    avgTokensPerItem: average(value.delivered.map((item) => item.tokens)),
-    avgLeadMs: average(value.delivered.flatMap((item) => leadMs(item) ?? [])),
-  }));
-}
-
-function weeks(items: readonly ItemFacts[], since: string | null): ReportWeekRow[] {
-  const grouped = new Map<string, ItemFacts[]>();
-  for (const item of items) {
-    if (!item.finishedAt || (since !== null && item.finishedAt < since)) continue;
-    const key = isoWeek(item.finishedAt);
-    grouped.set(key, [...(grouped.get(key) ?? []), item]);
-  }
-  return [...grouped.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([week, delivered]) => ({
-    week,
-    delivered: delivered.length,
-    firstPassRate: delivered.filter((item) => item.returns === 0).length / delivered.length,
-    avgReturnsPerItem: delivered.reduce((sum, item) => sum + item.returns, 0) / delivered.length,
-  }));
-}
-
-function stages(items: readonly ItemFacts[], since: string | null, now: number, config: ConveyorConfig, repositoryIds: readonly string[]): ReportStageRow[] {
-  const order: string[] = [];
-  const names = new Map<string, string>();
-  for (const id of repositoryIds) {
-    const pipeline = config.pipelines[config.repositories[id]?.pipeline ?? ""];
-    for (const stage of pipeline?.stages ?? []) {
-      if (!names.has(stage.id)) { order.push(stage.id); names.set(stage.id, stage.name ?? displayName(stage.id)); }
-    }
-  }
-  const grouped = new Map<string, ReportRunRow[]>();
-  for (const item of items) for (const run of item.runs) {
-    if (since !== null && run.started_at < since) continue;
-    grouped.set(run.stage_id, [...(grouped.get(run.stage_id) ?? []), run]);
-  }
-  const ids = [...order.filter((id) => grouped.has(id)), ...[...grouped.keys()].filter((id) => !names.has(id)).sort()];
-  return ids.map((id) => {
-    const runs = grouped.get(id)!;
-    const agentMs = runs.reduce((sum, run) => sum + runMs(run, now), 0);
-    return {
-      id,
-      name: names.get(id) ?? displayName(id),
-      runs: runs.length,
-      failedRuns: runs.filter((run) => run.status !== "succeeded" && run.status !== "running").length,
-      tokens: runs.reduce((sum, run) => sum + tokensOf(run), 0),
-      agentMs,
-      avgRunMs: runs.length === 0 ? null : agentMs / runs.length,
-    };
-  });
-}
-
-function itemRows(items: readonly ItemFacts[], since: string | null): ReportItemRow[] {
-  const active = (item: ItemFacts) => inProgress(item)
-    || (item.finishedAt !== null && (since === null || item.finishedAt >= since))
-    || item.runs.some((run) => since === null || run.started_at >= since);
-  return items.filter(active)
-    .sort((a, b) => Number(b.finishedAt === null) - Number(a.finishedAt === null)
-      || (b.finishedAt ?? b.runs.at(-1)?.started_at ?? "").localeCompare(a.finishedAt ?? a.runs.at(-1)?.started_at ?? "")
-      || b.issue.source_number - a.issue.source_number)
-    .map((item) => ({
-      repository: item.issue.repository_id,
-      number: item.issue.source_number,
-      title: item.issue.title,
-      state: item.finishedAt ? "done" : item.issue.projected_state ?? item.issue.source_state,
-      finishedAt: item.finishedAt,
-      leadMs: leadMs(item),
-      agentMs: item.agentMs,
-      checksWaitMs: item.checksWaitMs,
-      waitingForYouMs: item.waitingForYouMs,
-      runs: item.runs.length,
-      tokens: item.tokens,
-      returns: item.returns,
-      stops: item.stops,
-    }));
-}
-
-const byCount = (counts: Record<string, number>, order: (a: string, b: string) => number): ReportFindingCountRow[] =>
-  Object.entries(counts).map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count || order(a.key, b.key));
-
-/** The shared finding report as view rows: types in taxonomy order, others by count, weeks newest first. */
-function findings(store: ReportStore, config: ConveyorConfig, repository: string | null, since: string | null): ReportFindings {
-  const report = buildFindingReport(store, { config, ...(repository ? { repositoryId: repository } : {}), ...(since ? { since } : {}) });
-  const byKey = (a: string, b: string) => a.localeCompare(b);
-  return {
-    total: report.total,
-    reviewRounds: report.reviewRounds,
-    byType: report.typeShares,
-    byRepository: byCount(report.byRepository, byKey),
-    byAuthor: byCount(report.byAuthor, byKey),
-    byWeek: Object.entries(report.byWeek).map(([key, count]) => ({ key, count })).sort((a, b) => b.key.localeCompare(a.key)),
-  };
-}
-
-/** One row per machine that ran steps in the period: the coordinator, and each worker by its id under the name it had. */
 function machines(store: ReportStore, repository: string | null, since: string | null, now: number, repositories: readonly string[]): ReportMachineRow[] {
   const grouped = new Map<string, { row: ReportMachineStepRow; steps: ReportMachineStepRow[] }>();
   for (const step of store.reports().machineSteps(repository, since)) {
@@ -268,11 +136,24 @@ function machines(store: ReportStore, repository: string | null, since: string |
   return rows.sort((a, b) => Number(b.kind === "coordinator") - Number(a.kind === "coordinator") || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
 }
 
+const imported = (item: ItemFacts) => item.issue.projected_state === "done" && item.finishedAt === null;
+
+/** The last 30 days' totals of each configured repository, for its card: only what those totals need is read. */
+export function repositoryTotals(input: { store: ReportStore; config: ConveyorConfig; now?: Date }): ReportRepositoryRow[] {
+  const nowDate = input.now ?? new Date();
+  const now = nowDate.getTime();
+  const since = reportSince("30d", nowDate);
+  const counted = loadFacts(input.store, now, { questions: false }).filter((item) => !imported(item));
+  return Object.keys(input.config.repositories).map((id) => ({ id, ...totals(counted.filter((item) => item.issue.repository_id === id), since, now) }));
+}
+
 export function buildReport(input: {
   store: ReportStore;
   config: ConveyorConfig;
   period: ReportPeriod;
   repository: string | null;
+  /** The repositories chosen on the page; none, or only unknown ones, means every repository. A `repository` chooses itself alone. */
+  repositories?: readonly string[];
   /** Chosen dates (`YYYY-MM-DD`, both inclusive) instead of a preset period; the other figures then start at the first date. */
   range?: { from: string; to: string } | null;
   now?: Date;
@@ -280,17 +161,19 @@ export function buildReport(input: {
   const nowDate = input.now ?? new Date();
   const now = nowDate.getTime();
   const range = input.range ?? null;
+  const repositories = Object.keys(input.config.repositories);
+  const chosen = input.repository ? [input.repository] : (input.repositories ?? []).filter((id) => repositories.includes(id));
+  const selected = chosen.length > 0 ? repositories.filter((id) => chosen.includes(id)) : repositories;
   const delivery = buildDelivery({
-    store: input.store, config: input.config, repository: input.repository, now: nowDate,
+    store: input.store, config: input.config, repository: input.repository, repositories: selected, now: nowDate,
     scope: range ? { kind: "dates", from: range.from, to: range.to } : { kind: "period", period: input.period },
   });
   const since = range ? delivery.from : reportSince(input.period, nowDate);
-  const repositories = Object.keys(input.config.repositories);
   const facts = loadFacts(input.store, now).filter((item) => repositories.includes(item.issue.repository_id));
-  const imported = (item: ItemFacts) => item.issue.projected_state === "done" && item.finishedAt === null;
   const counted = facts.filter((item) => !imported(item));
-  const scope = input.repository ? counted.filter((item) => item.issue.repository_id === input.repository) : counted;
-  const scopeRepositories = input.repository ? [input.repository] : repositories;
+  const scope = counted.filter((item) => selected.includes(item.issue.repository_id));
+  const start = since !== null ? ms(since) : Math.min(now, ...scope.flatMap((item) => (item.enrolledAt ? [ms(item.enrolledAt)] : [])));
+  const granularity = granularityOf(start, now);
   return {
     period: input.period,
     range,
@@ -299,14 +182,16 @@ export function buildReport(input: {
     repository: input.repository,
     repositories,
     totals: totals(scope, since, now),
-    byRepository: repositories.map((id) => ({ id, ...totals(counted.filter((item) => item.issue.repository_id === id), since, now) })),
-    byMonth: months(scope, since, now),
-    byWeek: weeks(scope, since),
-    byStage: stages(scope, since, now, input.config, scopeRepositories),
-    byMachine: machines(input.store, input.repository, since, now, repositories),
-    items: input.repository ? itemRows(scope, since) : [],
-    findings: findings(input.store, input.config, input.repository, since),
-    importedWithoutHistory: facts.filter((item) => imported(item) && (!input.repository || item.issue.repository_id === input.repository)).length,
+    byRepository: selected.map((id) => ({ id, ...totals(counted.filter((item) => item.issue.repository_id === id), since, now) })),
+    byMachine: machines(input.store, input.repository, since, now, selected),
+    importedWithoutHistory: facts.filter((item) => imported(item) && selected.includes(item.issue.repository_id)).length,
+    selected,
+    granularity,
+    trend: trend({ items: scope, starts: stepStarts(start, now, granularity), since: start, now, taskOf: taskOfInstance(input.config, selected) }),
+    providers: providers(scope, since, input.config),
+    stageTime: stageTime(scope, since, now, stageOrder(input.config, selected)),
+    returns: returnsOf(scope, since),
+    calls: callsOf(scope, since, selected),
     generatedAt: nowDate.toISOString(),
   };
 }

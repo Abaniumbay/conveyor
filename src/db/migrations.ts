@@ -1828,4 +1828,11 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 81,
+    sql: `
+      -- The Activity page reads chosen event types newest first.
+      CREATE INDEX IF NOT EXISTS events_type_occurred_at ON events(type, occurred_at);
+    `,
+  },
 ];

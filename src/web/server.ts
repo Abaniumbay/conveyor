@@ -21,7 +21,7 @@ import { themeInitScript } from "./styles";
 import { SUPERUSER_ENTITIES, type DashboardFeedListener, type DashboardFeedSubscription, type DashboardItem, type DashboardModel, type DashboardPatch } from "./model";
 import { dashboardAppBundle } from "./app-bundle";
 import { dashboardAppShell } from "./app-shell";
-import type { AgentProfileViewModel, DeliveryDrilldown, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SystemStatusViewModel, WorkerPageViewModel } from "./types";
+import type { AgentProfileViewModel, DeliveryDrilldown, DashboardPageSelection, RecentActivityViewModel, SteeringViewModel, DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyViewModel, IssueRunEventsViewModel, ReportPeriod, ReportViewModel, SetupViewModel, SystemStatusViewModel, WorkerPageViewModel } from "./types";
 
 export type WebAuthApi = ReturnType<typeof createWebAuth>;
 export type BacklogDirection = "up" | "down";
@@ -67,18 +67,23 @@ export interface WebHandlerDependencies {
     text: string;
     createdAt: string;
   }> | Promise<Array<{ sequence: number; type: string; text: string; createdAt: string }>>;
-  getIssueActivity: (issueId: string, before?: string) => IssueActivityViewModel | null | Promise<IssueActivityViewModel | null>;
+  /** An item's runs, newest first; with `runsOnly`, a longer page of runs without their events, which load when a run is opened. */
+  getIssueActivity: (issueId: string, before?: string, options?: { runsOnly?: boolean }) => IssueActivityViewModel | null | Promise<IssueActivityViewModel | null>;
   getWorkerPage: (name: string, before?: string) => WorkerPageViewModel | null | Promise<WorkerPageViewModel | null>;
   getIssueRunEvents: (issueId: string, runId: string, before?: number) => IssueRunEventsViewModel | null | Promise<IssueRunEventsViewModel | null>;
+  /** What the item is, for the item tab of its details; null for an unknown item. */
+  getIssueDescription?: (issueId: string) => IssueDescriptionViewModel | null | Promise<IssueDescriptionViewModel | null>;
   getIssueConversation: (issueId: string) => IssueConversationViewModel | null | Promise<IssueConversationViewModel | null>;
   getIssueJourney: (issueId: string) => IssueJourneyViewModel | null | Promise<IssueJourneyViewModel | null>;
   getIssueRoute: (reference: IssueRouteReference) => IssueRouteTarget | null | Promise<IssueRouteTarget | null>;
   /** Read-only profiles of the configured agents. */
   getAgentProfiles: () => readonly AgentProfileViewModel[] | Promise<readonly AgentProfileViewModel[]>;
+  /** The whole configuration for the Setup view. */
+  getSetup?: () => SetupViewModel;
   /** The Reports view for a period, across every repository or drilled into one; null for an unknown repository. */
-  getReport?: (input: { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null }) => ReportViewModel | null | Promise<ReportViewModel | null>;
+  getReport?: (input: { period: ReportPeriod; repository: string | null; repositories: readonly string[]; range: { from: string; to: string } | null }) => ReportViewModel | null | Promise<ReportViewModel | null>;
   /** The items or stops behind one delivery figure of the Reports view; null for a repository or figure that does not exist. */
-  getReportDrilldown?: (input: { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null; figure: string; value: string | null }) => DeliveryDrilldown | null | Promise<DeliveryDrilldown | null>;
+  getReportDrilldown?: (input: { period: ReportPeriod; repository: string | null; repositories: readonly string[]; range: { from: string; to: string } | null; figure: string; value: string | null }) => DeliveryDrilldown | null | Promise<DeliveryDrilldown | null>;
   getAgentProfile: (agentId: string) => AgentProfileViewModel | null | Promise<AgentProfileViewModel | null>;
   maxBodyBytes?: number;
   /** Aborted when the service shuts down: open event streams end, and new ones end at once. */
@@ -89,7 +94,7 @@ export interface WebHandlerDependencies {
 export type DashboardReads = Pick<WebHandlerDependencies,
   | "getIssueDetails" | "getDashboardSnapshot" | "subscribeDashboardFeed" | "getDashboardFeedStatus" | "getDashboardDone"
   | "getRecentActivity" | "getSteeringView" | "getSteeringRun" | "getSteeringEvents" | "getIssueActivity" | "getWorkerPage" | "getIssueRunEvents"
-  | "getIssueConversation" | "getIssueJourney"
+  | "getIssueDescription" | "getIssueConversation" | "getIssueJourney"
 >;
 
 const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
@@ -199,7 +204,7 @@ function safeReturnTo(value: string | null | undefined): string | null {
 function loginPage(message = "", returnTo: string | null = null): string {
   const error = message ? `<p role="alert" class="error">${escapeHtml(message)}</p>` : "";
   const returnField = returnTo ? `<input type="hidden" name="returnTo" value="${escapeHtml(returnTo)}">` : "";
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><title>Sign in · Conveyor</title><script src="/assets/theme.js"></script><style>@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:400;font-display:swap;src:url("/assets/fonts/ibm-plex-sans-400.woff2") format("woff2")}@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:600;font-display:swap;src:url("/assets/fonts/ibm-plex-sans-600.woff2") format("woff2")}:root{color-scheme:light;--concrete:#E8EBE8;--panel:#F8F9F7;--ink:#1C2328;--steel:#5D6970;--line:#8A959B;--signal:#2A5BD7;--stop:#A72F1D;--on-signal:#FFFFFF;--shadow:0 8px 32px rgba(28,35,40,.07)}:root[data-theme="light"]{color-scheme:light}:root[data-theme="dark"]{color-scheme:dark;--concrete:#151A1D;--panel:#20272B;--ink:#F2F5F3;--steel:#AEB9BD;--line:#66737A;--signal:#83A7FF;--stop:#FF7B69;--on-signal:#0E1A34;--shadow:0 8px 32px rgba(0,0,0,.48)}@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--concrete:#151A1D;--panel:#20272B;--ink:#F2F5F3;--steel:#AEB9BD;--line:#66737A;--signal:#83A7FF;--stop:#FF7B69;--on-signal:#0E1A34;--shadow:0 8px 32px rgba(0,0,0,.48)}}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--concrete);color:var(--ink);font:15px/1.5 "IBM Plex Sans",sans-serif}.login{box-sizing:border-box;width:min(24rem,calc(100% - 2rem));padding:clamp(1.25rem,6vw,2rem);background:var(--panel);border:1px solid var(--line);border-radius:2px;box-shadow:var(--shadow)}h1{margin:0 0 .35rem;font-size:24px}.muted{margin:0 0 1.25rem;color:var(--steel)}label{display:block;margin:.8rem 0 .4rem;font-weight:600}input{width:100%;box-sizing:border-box;padding:.7rem;border:1px solid var(--line);border-radius:2px;background:var(--panel);color:var(--ink);font:inherit;caret-color:var(--signal)}button{width:100%;margin-top:1rem;padding:.7rem;border:0;border-radius:2px;background:var(--signal);color:var(--on-signal);font:inherit;font-weight:600;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid var(--signal);outline-offset:2px}.error{color:var(--stop)}::selection{background:var(--signal);color:var(--on-signal)}</style></head><body><main class="login"><h1>Sign in</h1><p class="muted">Access the Conveyor dashboard.</p>${error}<form method="post" action="/login">${returnField}<label for="username">Username</label><input id="username" name="username" autocomplete="username" required><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">Continue</button></form></main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="light dark"><link rel="icon" href="/favicon.svg" type="image/svg+xml"><title>Sign in · Conveyor</title><script src="/assets/theme.js"></script><style>@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:400;font-display:swap;src:url("/assets/fonts/ibm-plex-sans-400.woff2") format("woff2")}@font-face{font-family:"IBM Plex Sans";font-style:normal;font-weight:600;font-display:swap;src:url("/assets/fonts/ibm-plex-sans-600.woff2") format("woff2")}:root{color-scheme:light;--concrete:#E8EBE8;--panel:#F8F9F7;--ink:#1C2328;--steel:#5D6970;--line:#8A959B;--signal:#2A5BD7;--stop:#A72F1D;--on-signal:#FFFFFF;--shadow:0 8px 32px rgba(28,35,40,.07)}:root[data-theme="light"]{color-scheme:light}:root[data-theme="dark"]{color-scheme:dark;--concrete:#151A1D;--panel:#20272B;--ink:#F2F5F3;--steel:#AEB9BD;--line:#66737A;--signal:#83A7FF;--stop:#FF7B69;--on-signal:#0E1A34;--shadow:0 8px 32px rgba(0,0,0,.48)}@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--concrete:#151A1D;--panel:#20272B;--ink:#F2F5F3;--steel:#AEB9BD;--line:#66737A;--signal:#83A7FF;--stop:#FF7B69;--on-signal:#0E1A34;--shadow:0 8px 32px rgba(0,0,0,.48)}}body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--concrete);color:var(--ink);font:15px/1.5 "IBM Plex Sans",sans-serif}.login{box-sizing:border-box;width:min(24rem,calc(100% - 2rem));padding:clamp(1.25rem,6vw,2rem);background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:var(--shadow)}h1{margin:0 0 .35rem;font-size:24px}.muted{margin:0 0 1.25rem;color:var(--steel)}label{display:block;margin:.8rem 0 .4rem;font-weight:600}input{width:100%;box-sizing:border-box;padding:.7rem;border:1px solid var(--line);border-radius:2px;background:var(--panel);color:var(--ink);font:inherit;caret-color:var(--signal)}button{width:100%;margin-top:1rem;padding:.7rem;border:0;border-radius:2px;background:var(--signal);color:var(--on-signal);font:inherit;font-weight:600;cursor:pointer}button:focus-visible,input:focus-visible{outline:3px solid var(--signal);outline-offset:2px}.error{color:var(--stop)}::selection{background:var(--signal);color:var(--on-signal)}</style></head><body><main class="login"><h1>Sign in</h1><p class="muted">Access the Conveyor dashboard.</p>${error}<form method="post" action="/login">${returnField}<label for="username">Username</label><input id="username" name="username" autocomplete="username" required><label for="password">Password</label><input id="password" name="password" type="password" autocomplete="current-password" required><button type="submit">Continue</button></form></main></body></html>`;
 }
 
 async function readBody(request: Request, maxBytes: number): Promise<Uint8Array | Response> {
@@ -329,7 +334,7 @@ function dashboardPage(
   // in the browser, and an unknown state has no special meaning.
   const repositoryIds = [...new Set(url.searchParams.getAll("repo").filter((id) => id.length > 0 && id.length <= 200))];
   const recentTypes = [...new Set(url.searchParams.getAll("type").filter((type): type is import("./types").RecentActivityType =>
-    ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup"].includes(type),
+    ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup", "question", "decision", "change", "run", "system"].includes(type),
   ))];
   const beforeAt = url.searchParams.getAll("beforeAt");
   const beforeId = url.searchParams.getAll("beforeId");
@@ -340,10 +345,10 @@ function dashboardPage(
   const rawQuery = url.searchParams.getAll("q");
   const q = rawQuery.length === 1 ? rawQuery[0]!.slice(0, 500) : "";
   const rawState = url.searchParams.getAll("state");
-  const state = rawState.length === 1 && ["needs-you", "running", "waiting"].includes(rawState[0]!) ? rawState[0]! : null;
-  const rawGraphStage = url.searchParams.getAll("stage");
-  const graphStage = rawGraphStage.length === 1 && rawGraphStage[0]!.length > 0 && rawGraphStage[0]!.length <= 200
-    ? rawGraphStage[0]!
+  const state = rawState.length === 1 && ["working", "waiting", "attention"].includes(rawState[0]!) ? rawState[0]! : null;
+  const rawStageFilter = url.searchParams.getAll("stage");
+  const stageFilter = rawStageFilter.length === 1 && rawStageFilter[0]!.length > 0 && rawStageFilter[0]!.length <= 200
+    ? rawStageFilter[0]!
     : null;
   const requestedDoneLimits = url.searchParams.getAll("doneLimit");
   const rawDoneLimit = requestedDoneLimits.length === 1 ? requestedDoneLimits[0] : null;
@@ -356,17 +361,17 @@ function dashboardPage(
   const columns = url.searchParams.getAll("column");
   const pages = url.searchParams.getAll("page");
   if (columns.length !== 1 || pages.length !== 1) {
-    return { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, graphStage, recentTypes, recentCursor };
+    return { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, stageFilter, recentTypes, recentCursor };
   }
   const column = columns[0]!;
   const page = pages[0]!;
   if (column.length === 0 || column.length > 200 || !/^[1-9]\d*$/.test(page)) {
-    return { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, graphStage, recentTypes, recentCursor };
+    return { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, stageFilter, recentTypes, recentCursor };
   }
   const parsedPage = Number(page);
   return Number.isSafeInteger(parsedPage)
-    ? { view, repositoryId, column, page: parsedPage, doneLimit, runId, issueId, repositoryIds, q, state, graphStage, recentTypes, recentCursor }
-    : { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, graphStage, recentTypes, recentCursor };
+    ? { view, repositoryId, column, page: parsedPage, doneLimit, runId, issueId, repositoryIds, q, state, stageFilter, recentTypes, recentCursor }
+    : { view, repositoryId, column: null, page: 1, doneLimit, runId, issueId, repositoryIds, q, state, stageFilter, recentTypes, recentCursor };
 }
 
 function paginationSuffix(url: URL): string {
@@ -394,7 +399,15 @@ function reportRange(params: URLSearchParams): { from: string; to: string } | st
   return { from, to };
 }
 
-const DASHBOARD_PATHS = new Set(["/", "/board", "/graph", "/recent", "/attention", "/repositories", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about"]);
+// Addresses of views that were removed. Label problems became part of Needs you, which the board's header
+// opens; Recent became Activity and keeps its filters; the Graph view's relationships are on the board.
+const REMOVED_VIEWS = new Map<string, (url: URL) => string>([
+  ["/attention", () => "/board"],
+  ["/recent", (url) => `/activity${url.search}`],
+  ["/graph", () => "/board"],
+]);
+
+const DASHBOARD_PATHS = new Set(["/", "/board", "/activity", "/setup", "/repositories", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about", "/status"]);
 
 /** Whether the path is one of the dashboard's addresses: a view, a profile, a report, a run, a repository or an item. */
 function isDashboardPath(path: string): boolean {
@@ -402,11 +415,11 @@ function isDashboardPath(path: string): boolean {
     || /^\/(team|reports|repositories)\/[^/]{1,200}$/.test(path)
     || /^\/workers\/[a-z0-9-]{1,63}$/.test(path)
     || /^\/operator\/runs\/[A-Za-z0-9-]{1,100}$/.test(path)
-    || /^\/issues\/[^/]{1,200}\/[1-9]\d*(?:\/(conversation|journey|logs))?$/.test(path);
+    || /^\/issues\/[^/]{1,200}\/[1-9]\d*(?:\/(delivery|conversation|journey|logs))?$/.test(path);
 }
 
 function issueRoutePath(target: IssueRouteTarget, tab?: string | null): string {
-  const suffix = tab === "conversation" || tab === "journey"
+  const suffix = tab === "delivery" || tab === "conversation" || tab === "journey"
     ? `/${tab}`
     : tab === "activity" || tab === "logs" ? "/logs" : "";
   return `/issues/${encodeURIComponent(target.repository)}/${target.number}${suffix}`;
@@ -659,13 +672,49 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     return response(JSON.stringify({ drilldown }), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
   }
 
-  /** The period, dates and repository of a report request, or the response that refuses them. */
-  function reportScope(url: URL): { period: ReportPeriod; repository: string | null; range: { from: string; to: string } | null } | Response {
+  /**
+   * A signed-in read of one part of an item (`/api/issues/<id>/<part>`): the item id is checked, then
+   * the part is read. A part the read refuses is its response; an unknown item is 404 and a failed read 503.
+   */
+  async function issuePart(request: Request, encodedId: string, part: string, read: (issueId: string) => unknown): Promise<Response> {
+    const methodError = requireMethod(request, "GET");
+    if (methodError) return methodError;
+    if (!session(request)) return json({ error: "unauthorized" }, 401);
+    let issueId: string;
+    try {
+      issueId = decodeURIComponent(encodedId);
+    } catch {
+      return text("Invalid issue id", 400);
+    }
+    if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+    try {
+      const found = await read(issueId);
+      if (found instanceof Response) return found;
+      return found ? json(found) : text("Issue not found", 404);
+    } catch {
+      return json({ error: `${part} unavailable` }, 503);
+    }
+  }
+
+  /** An item's runs from the cursor in the address; with `runs=only`, without their events. */
+  async function issueActivityOf(issueId: string, url: URL): Promise<IssueActivityViewModel | Response | null> {
+    const before = url.searchParams.get("before");
+    if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) return text("Invalid run cursor", 400);
+    const runsOnly = url.searchParams.get("runs") === "only";
+    return dependencies.getIssueActivity(issueId, before ?? undefined, runsOnly ? { runsOnly } : undefined);
+  }
+
+  /**
+   * The period, dates and repositories of a report request, or the response that refuses them. One
+   * `repository` is the repository drilled into; several narrow the figures to those repositories.
+   */
+  function reportScope(url: URL): { period: ReportPeriod; repository: string | null; repositories: string[]; range: { from: string; to: string } | null } | Response {
     const period = url.searchParams.get("period") ?? "30d";
     if (!(REPORT_PERIOD_VALUES as readonly string[]).includes(period)) return json({ error: "Unknown report period" }, 400);
     const range = reportRange(url.searchParams);
     if (typeof range === "string") return json({ error: range }, 400);
-    return { period: period as ReportPeriod, repository: url.searchParams.get("repository") || null, range };
+    const repositories = [...new Set(url.searchParams.getAll("repository").filter((id) => id.length > 0 && id.length <= 200))];
+    return { period: period as ReportPeriod, repository: repositories.length === 1 ? repositories[0]! : null, repositories, range };
   }
 
   /** GET /api/v1/views/reports: the Reports view, with the drill-down of one figure when it names one. */
@@ -1038,12 +1087,14 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
           }
           return permanentRedirect(`/operator${paginationSuffix(url)}`);
         }
-        const legacyPath = requestedView === "attention" ? "/attention" : "/board";
-        return permanentRedirect(`${legacyPath}${paginationSuffix(url)}`);
+        return permanentRedirect(`/board${paginationSuffix(url)}`);
       } catch {
         return text("Dashboard is temporarily unavailable", 503);
       }
     }
+
+    const removedView = REMOVED_VIEWS.get(path.replace(/(.)\/$/, "$1"));
+    if (removedView) return requireMethod(request, "GET") ?? permanentRedirect(removedView(url));
 
     // The addresses the application had while it was previewed beside the server-rendered dashboard.
     if (path === "/app" || path.startsWith("/app/")) {
@@ -1115,6 +1166,9 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       switch (viewData[1]) {
         case "team":
           return send({ team: await dependencies.getAgentProfiles() });
+        case "setup":
+          if (!dependencies.getSetup) return json({ error: "unavailable" }, 503);
+          return send({ setup: dependencies.getSetup(), team: await dependencies.getAgentProfiles() });
         case "operator": {
           if (!dependencies.getSteeringView) return json({ error: "unavailable" }, 503);
           const run = url.searchParams.get("run");
@@ -1219,24 +1273,10 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     }
 
     const issueJourney = /^\/api\/issues\/([^/]{1,1000})\/journey$/.exec(path);
-    if (issueJourney) {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      let issueId: string;
-      try {
-        issueId = decodeURIComponent(issueJourney[1]!);
-      } catch {
-        return text("Invalid issue id", 400);
-      }
-      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
-      try {
-        const journey = await dependencies.getIssueJourney(issueId);
-        return journey ? json(journey) : text("Issue not found", 404);
-      } catch {
-        return json({ error: "journey unavailable" }, 503);
-      }
-    }
+    if (issueJourney) return issuePart(request, issueJourney[1]!, "journey", (issueId) => dependencies.getIssueJourney(issueId));
+
+    const issueDescription = request.method === "GET" ? /^\/api\/issues\/([^/]{1,1000})\/description$/.exec(path) : null;
+    if (issueDescription) return issuePart(request, issueDescription[1]!, "description", async (issueId) => await dependencies.getIssueDescription?.(issueId) ?? null);
 
     const issueConversation = /^\/api\/issues\/([^/]{1,1000})\/conversation$/.exec(path);
     if (issueConversation) {
@@ -1395,26 +1435,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     }
 
     const issueActivity = /^\/api\/issues\/([^/]{1,1000})\/activity$/.exec(path);
-    if (issueActivity) {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      let issueId: string;
-      try {
-        issueId = decodeURIComponent(issueActivity[1]!);
-      } catch {
-        return text("Invalid issue id", 400);
-      }
-      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
-      const before = url.searchParams.get("before");
-      if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) return text("Invalid run cursor", 400);
-      try {
-        const activity = await dependencies.getIssueActivity(issueId, before ?? undefined);
-        return activity ? json(activity) : text("Issue not found", 404);
-      } catch {
-        return json({ error: "activity unavailable" }, 503);
-      }
-    }
+    if (issueActivity) return issuePart(request, issueActivity[1]!, "activity", (issueId) => issueActivityOf(issueId, url));
 
     const workerPage = /^\/api\/v1\/workers\/([a-z0-9-]{1,63})$/.exec(path);
     if (workerPage) {

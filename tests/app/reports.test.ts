@@ -93,7 +93,6 @@ describe("buildReport", () => {
     expect(report.totals.avgQueuedMs).toBe(4.5 * H);
     expect(report.importedWithoutHistory).toBe(1);
     expect(report.byRepository.map((row) => [row.id, row.delivered, row.inProgress])).toEqual([["alpha", 1, 1], ["beta", 1, 0]]);
-    expect(report.items).toEqual([]);
   });
 
   test("an Operator stop-summary run attributed to an item is not counted as one of its stage runs", async () => {
@@ -103,21 +102,8 @@ describe("buildReport", () => {
       .run("2026-10-10T05:00:00.000Z", "2026-10-10T05:00:01.000Z");
     const after = buildReport({ store, config, period: "all", repository: null, now: NOW });
     expect(after.totals).toEqual(before.totals);
-    expect(after.byStage).toEqual(before.byStage);
-    expect(after.byStage.map((stage) => stage.id)).not.toContain("steering");
-  });
-
-  test("months bucket deliveries by finish and usage by run start; stages follow the pipeline order and names", async () => {
-    const store = await world();
-    const report = buildReport({ store, config, period: "all", repository: null, now: NOW });
-    expect(report.byMonth).toEqual([
-      { month: "2026-09", delivered: 1, runs: 1, tokens: 3000, agentMs: 2 * H, avgTokensPerItem: 3000, avgLeadMs: 6 * H },
-      { month: "2026-10", delivered: 1, runs: 4, tokens: 2000, agentMs: 4.5 * H, avgTokensPerItem: 2000, avgLeadMs: 10 * H },
-    ]);
-    expect(report.byStage.map((stage) => [stage.id, stage.name, stage.runs, stage.failedRuns, stage.tokens])).toEqual([
-      ["implementation", "Implementation", 4, 1, 4800],
-      ["review", "Code review", 1, 0, 200],
-    ]);
+    expect(after.providers).toEqual(before.providers);
+    expect(after.stageTime).toEqual(before.stageTime);
   });
 
   test("a return from implementation to planning counts as a return for the item", async () => {
@@ -125,8 +111,8 @@ describe("buildReport", () => {
     store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES ('p1', 'a2', 'implementation', 'planning', 'completed', ?, ?, 'correction')")
       .run("2026-10-19T23:00:00.000Z", "2026-10-19T23:00:00.000Z");
     const report = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
-    expect(report.items.find((item) => item.number === 2)).toMatchObject({ returns: 1 });
-    expect(report.items.find((item) => item.number === 1)).toMatchObject({ returns: 1 });
+    expect(report.returns.most.find((item) => item.number === 2)).toMatchObject({ returns: 1 });
+    expect(report.returns.most.find((item) => item.number === 1)).toMatchObject({ returns: 1 });
   });
 
   test("a period keeps only what happened in it", async () => {
@@ -134,89 +120,12 @@ describe("buildReport", () => {
     const report = buildReport({ store, config, period: "30d", repository: null, now: NOW });
     expect(report.since).toBe(reportSince("30d", NOW));
     expect(report.totals).toMatchObject({ delivered: 1, runs: 4, inputTokens: 1900 });
-    expect(report.byMonth.map((row) => row.month)).toEqual(["2026-10"]);
     expect(reportSince("all", NOW)).toBeNull();
   });
 
-  test("drilling into a repository lists its active items, in progress first, with their figures", async () => {
-    const store = await world();
-    const report = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
-    expect(report.totals.delivered).toBe(1);
-    expect(report.byStage.map((stage) => stage.id)).toEqual(["implementation", "review"]);
-    expect(report.items).toEqual([
-      { repository: "alpha", number: 2, title: "Item 2", state: "active", finishedAt: null, leadMs: null, agentMs: 2 * H, checksWaitMs: 0, waitingForYouMs: 0, runs: 1, tokens: 0, returns: 0, stops: 0 },
-      { repository: "alpha", number: 1, title: "Item 1", state: "done", finishedAt: "2026-10-10T10:00:00.000Z", leadMs: 10 * H, agentMs: 2.5 * H, checksWaitMs: 0.5 * H, waitingForYouMs: 2 * H, runs: 3, tokens: 2000, returns: 1, stops: 1 },
-    ]);
-    expect(report.importedWithoutHistory).toBe(1);
-  });
-
-  test("a stop that never resumed counts until now while the item is in progress", async () => {
-    const store = await world();
-    store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES ('s1', 'a2', 'implementation', 'implementation', 'completed', ?, ?, 'stopped')")
-      .run("2026-10-19T23:00:00.000Z", "2026-10-19T23:00:00.000Z");
-    const report = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
-    expect(report.items[0]).toMatchObject({ number: 2, waitingForYouMs: H, stops: 1 });
-  });
-
-  describe("findings", () => {
-    async function withFindings() {
-      const store = await world();
-      const db = store.sqlite();
-      const review = (db.query("SELECT id FROM runs WHERE issue_id = 'a1' AND stage_id = 'review'").get() as { id: string }).id;
-      db.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES ('rb', 'b7', 'review', 1, 'reviewer', 'succeeded', 'h', '2026-09-02T00:00:00.000Z', '2026-09-02T01:00:00.000Z')").run();
-      const finding = (id: string, issue: string, runId: string, type: string, author: string, at: string) =>
-        db.query("INSERT INTO findings(id, issue_id, run_id, provider_key, author, source, head_sha, state, body, created_at, type) VALUES (?, ?, ?, NULL, ?, 'agent', 'sha', 'open', 'b', ?, ?)").run(id, issue, runId, author, at, type);
-      finding("f1", "a1", review, "bug", "reviewer", "2026-10-12T00:00:00.000Z");
-      finding("f2", "a1", review, "bug", "reviewer", "2026-10-12T00:00:00.000Z");
-      finding("f3", "a1", review, "docs", "alice", "2026-10-20T00:00:00.000Z");
-      finding("f4", "b7", "rb", "security", "reviewer", "2026-09-02T00:00:00.000Z");
-      return store;
-    }
-    const counts = (rows: readonly { key: string; count: number }[]) => rows.map((row) => [row.key, row.count]);
-
-    test("the global report carries counts by type, repository, author and UTC ISO week, with each type's share of rounds", async () => {
-      const report = buildReport({ store: await withFindings(), config, period: "all", repository: null, now: NOW });
-      const findings = report.findings;
-      expect(findings.total).toBe(4);
-      expect(findings.reviewRounds).toBe(2);
-      const type = (name: string) => findings.byType.find((row) => row.type === name);
-      expect(type("bug")).toEqual({ type: "bug", findings: 2, rounds: 1, share: 0.5 });
-      expect(type("docs")).toMatchObject({ findings: 1, share: 0.5 });
-      expect(type("security")).toMatchObject({ findings: 1, share: 0.5 });
-      expect(type("style")).toEqual({ type: "style", findings: 0, rounds: 0, share: 0 });
-      expect(counts(findings.byRepository)).toEqual([["alpha", 3], ["beta", 1]]);
-      expect(counts(findings.byAuthor)).toEqual([["reviewer", 3], ["alice", 1]]);
-      expect(counts(findings.byWeek)).toEqual([["2026-W43", 1], ["2026-W42", 2], ["2026-W36", 1]]);
-    });
-
-    test("a selected repository keeps only that repository's findings", async () => {
-      const findings = buildReport({ store: await withFindings(), config, period: "all", repository: "beta", now: NOW }).findings;
-      expect(findings.total).toBe(1);
-      expect(findings.reviewRounds).toBe(1);
-      expect(counts(findings.byRepository)).toEqual([["beta", 1]]);
-      expect(counts(findings.byAuthor)).toEqual([["reviewer", 1]]);
-      expect(findings.byType.find((row) => row.type === "bug")).toMatchObject({ findings: 0, share: 0 });
-    });
-
-    test("a selected period keeps only that period's findings", async () => {
-      const findings = buildReport({ store: await withFindings(), config, period: "30d", repository: null, now: NOW }).findings;
-      expect(findings.total).toBe(3);
-      expect(findings.reviewRounds).toBe(1);
-      expect(counts(findings.byRepository)).toEqual([["alpha", 3]]);
-      expect(findings.byType.find((row) => row.type === "security")).toMatchObject({ findings: 0 });
-      expect(findings.byType.find((row) => row.type === "bug")).toMatchObject({ findings: 2, rounds: 1, share: 1 });
-    });
-
-    test("no findings give an empty report", async () => {
-      const findings = buildReport({ store: await world(), config, period: "all", repository: null, now: NOW }).findings;
-      expect(findings).toMatchObject({ total: 0, reviewRounds: 1, byRepository: [], byAuthor: [], byWeek: [] });
-    });
-  });
 });
 
-describe("buildReport weekly breakdown", () => {
-  const week = (report: ReturnType<typeof buildReport>) => report.byWeek.map((row) => [row.week, row.delivered]);
-
+describe("buildReport's headline definitions", () => {
   async function bare() {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-report-"));
     directories.push(root);
@@ -236,84 +145,16 @@ describe("buildReport weekly breakdown", () => {
   }
   const later = new Date("2027-01-10T00:00:00.000Z");
 
-  test("groups by UTC ISO week of delivery, newest first, with the weekly figures", async () => {
-    const store = await world();
-    const report = buildReport({ store, config, period: "all", repository: null, now: NOW });
-    expect(report.byWeek).toEqual([
-      { week: "2026-W41", delivered: 1, firstPassRate: 0, avgReturnsPerItem: 1 },
-      { week: "2026-W36", delivered: 1, firstPassRate: 1, avgReturnsPerItem: 0 },
-    ]);
-    expect(report.period).toBe("all");
-    expect(report.since).toBeNull();
-    expect(report.totals.delivered).toBe(2);
-    expect(report.byMonth.map((row) => row.month)).toEqual(["2026-09", "2026-10"]);
-    // In-progress and imported items never appear: W43 (a2) is absent and the weekly total is the delivered total.
-    expect(report.byWeek.reduce((sum, row) => sum + row.delivered, 0)).toBe(report.totals.delivered);
-    const alpha = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
-    expect(alpha.byWeek.reduce((sum, row) => sum + row.delivered, 0)).toBe(1);
-    expect(alpha.importedWithoutHistory).toBe(1);
-  });
-
-  test("only weeks of the period appear, and a repository or period with no deliveries has none", async () => {
-    const store = await world();
-    expect(buildReport({ store, config, period: "30d", repository: null, now: NOW }).byWeek.map((row) => row.week)).toEqual(["2026-W41"]);
-    expect(buildReport({ store, config, period: "7d", repository: null, now: NOW }).byWeek).toEqual([]);
-    expect(buildReport({ store, config, period: "30d", repository: "beta", now: NOW }).byWeek).toEqual([]);
-    expect(buildReport({ store, config, period: "7d", repository: null, now: new Date("2027-06-01T00:00:00Z") }).byWeek).toEqual([]);
-    const { store: empty } = await bare();
-    expect(buildReport({ store: empty, config, period: "all", repository: null, now: NOW }).byWeek).toEqual([]);
-  });
-
-  test("week boundaries are UTC ISO, including the ISO year", async () => {
+  test("first-pass and average returns count completed corrections only", async () => {
     const { store, deliver } = await bare();
-    ["2026-10-11T23:59:59.000Z", "2026-10-12T00:00:00.000Z", "2026-12-31T12:00:00.000Z", "2027-01-03T23:00:00.000Z", "2027-01-04T00:00:00.000Z"]
-      .forEach((time, index) => deliver(`i${index}`, "alpha", time));
-    expect(week(buildReport({ store, config, period: "all", repository: null, now: later }))).toEqual([["2027-W01", 1], ["2026-W53", 2], ["2026-W42", 1], ["2026-W41", 1]]);
-  });
-
-  test("sorts by week key, not insertion or count", async () => {
-    const { store, deliver } = await bare();
-    deliver("a", "alpha", "2026-10-20T10:00:00.000Z");
-    deliver("b", "alpha", "2026-09-01T10:00:00.000Z");
-    deliver("c", "alpha", "2026-10-11T10:00:00.000Z");
-    deliver("d", "alpha", "2026-10-12T10:00:00.000Z");
-    expect(week(buildReport({ store, config, period: "all", repository: null, now: later }))).toEqual([["2026-W43", 1], ["2026-W42", 1], ["2026-W41", 1], ["2026-W36", 1]]);
-  });
-
-  test("first-pass and average returns use the headline definition, counting completed corrections only and by delivery week", async () => {
-    const { store, deliver } = await bare();
-    // Week 41: three items with 0, 1 and 3 returns (one to planning); a stop/resume pair and a failed correction do not count.
+    // Three items with 0, 1 and 3 returns (one to planning); a stop/resume pair and a failed correction do not count.
     deliver("zero", "alpha", "2026-10-10T10:00:00.000Z", [{ kind: "stopped" }, { kind: "resumed" }, { status: "failed" }]);
     deliver("one", "alpha", "2026-10-10T11:00:00.000Z", [{}]);
     deliver("three", "alpha", "2026-10-10T12:00:00.000Z", [{}, { to: "planning" }, {}]);
-    // Delivered in W37 with its only correction in W36.
-    deliver("early", "beta", "2026-09-08T10:00:00.000Z", [{ at: "2026-09-02T10:00:00.000Z" }]);
-    // Week 36: two items, none with a return; week 38: two items, each returned.
     deliver("p", "beta", "2026-09-01T10:00:00.000Z");
-    deliver("q", "beta", "2026-09-02T10:00:00.000Z");
-    deliver("r", "beta", "2026-09-15T10:00:00.000Z", [{}, {}]);
-    deliver("s", "beta", "2026-09-16T10:00:00.000Z", [{}]);
-    const report = buildReport({ store, config, period: "all", repository: null, now: later });
-    expect(report.byWeek).toEqual([
-      { week: "2026-W41", delivered: 3, firstPassRate: 1 / 3, avgReturnsPerItem: 4 / 3 },
-      { week: "2026-W38", delivered: 2, firstPassRate: 0, avgReturnsPerItem: 1.5 },
-      { week: "2026-W37", delivered: 1, firstPassRate: 0, avgReturnsPerItem: 1 },
-      { week: "2026-W36", delivered: 2, firstPassRate: 1, avgReturnsPerItem: 0 },
-    ]);
     const alpha = buildReport({ store, config, period: "all", repository: "alpha", now: later });
-    expect(alpha.byWeek).toEqual([{ week: "2026-W41", delivered: 3, firstPassRate: 1 / 3, avgReturnsPerItem: 4 / 3 }]);
-    expect(alpha.totals.firstPassRate).toBe(alpha.byWeek[0]!.firstPassRate);
-    expect(buildReport({ store, config, period: "all", repository: "beta", now: later }).byWeek.map((row) => row.week)).toEqual(["2026-W38", "2026-W37", "2026-W36"]);
-  });
-
-  test("a week mixes repositories unless drilled into one", async () => {
-    const { store, deliver } = await bare();
-    deliver("a", "alpha", "2026-10-10T10:00:00.000Z", [{}]);
-    deliver("b", "beta", "2026-10-10T11:00:00.000Z");
-    deliver("c", "beta", "2026-09-01T10:00:00.000Z");
-    expect(buildReport({ store, config, period: "all", repository: null, now: later }).byWeek[0]).toEqual({ week: "2026-W41", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 });
-    expect(buildReport({ store, config, period: "all", repository: "alpha", now: later }).byWeek).toEqual([{ week: "2026-W41", delivered: 1, firstPassRate: 0, avgReturnsPerItem: 1 }]);
-    expect(week(buildReport({ store, config, period: "all", repository: "beta", now: later }))).toEqual([["2026-W41", 1], ["2026-W36", 1]]);
+    expect(alpha.totals).toMatchObject({ delivered: 3, firstPassRate: 1 / 3, avgReturnsPerItem: 4 / 3 });
+    expect(buildReport({ store, config, period: "all", repository: null, now: later }).totals).toMatchObject({ delivered: 4, firstPassRate: 0.5, avgReturnsPerItem: 1 });
   });
 });
 
@@ -361,30 +202,135 @@ describe("buildReport beyond the live Done window", () => {
 
   test("AC-7.1 a historical period counts every delivered item, including those outside the newest 50", async () => {
     const store = await world();
-    const baseline = { all: buildReport({ store, config, period: "all", repository: null, now: NOW }).totals.delivered, "12m": buildReport({ store, config, period: "12m", repository: null, now: NOW }).totals.delivered };
-    const finishedAt: string[] = [];
-    for (let index = 0; index < 60; index += 1) finishedAt.push(deliver(store, 100 + index, 1 + index * 5));
-    const oldest = finishedAt[59]!;
+    const delivered = (period: "all" | "12m", repository: string | null) => buildReport({ store, config, period, repository, now: NOW }).totals.delivered;
+    const baseline = { all: [delivered("all", null), delivered("all", "alpha")], "12m": [delivered("12m", null), delivered("12m", "alpha")] };
+    for (let index = 0; index < 60; index += 1) deliver(store, 100 + index, 1 + index * 5);
     for (const period of ["all", "12m"] as const) {
       const all = buildReport({ store, config, period, repository: null, now: NOW });
       const drilled = buildReport({ store, config, period, repository: "alpha", now: NOW });
-      expect(all.totals.delivered).toBe(baseline[period] + 60);
-      expect(all.byMonth.some((row) => row.month === oldest.slice(0, 7))).toBe(true);
-      expect(drilled.items.some((item) => item.number === 159)).toBe(true);
-      expect(drilled.items.filter((item) => item.number >= 100 && item.state === "done")).toHaveLength(60);
+      expect(all.totals.delivered).toBe(baseline[period][0]! + 60);
+      expect(drilled.totals.delivered).toBe(baseline[period][1]! + 60);
+      expect(all.trend.reduce((total, point) => total + point.delivered, 0)).toBe(all.totals.delivered);
     }
   });
 
   test("AC-7.2 the period filters by delivery time, not by when the source last updated the item", async () => {
     const store = await world();
+    const delivered = (period: "all" | "30d") => buildReport({ store, config, period, repository: "alpha", now: NOW }).totals.delivered;
+    const baseline = { recent: delivered("30d"), all: delivered("all") };
     // Both were updated at the source long ago, out of any recent Done window.
     deliver(store, 200, 5, 400);
     deliver(store, 201, 200, 400);
-    const recent = buildReport({ store, config, period: "30d", repository: "alpha", now: NOW });
-    const all = buildReport({ store, config, period: "all", repository: "alpha", now: NOW });
-    const numbers = (report: typeof all) => report.items.filter((item) => item.number >= 200).map((item) => item.number).sort();
-    expect(numbers(recent)).toEqual([200]);
-    expect(numbers(all)).toEqual([200, 201]);
-    expect(all.totals.delivered - recent.totals.delivered).toBe(1);
+    expect(delivered("30d") - baseline.recent).toBe(1);
+    expect(delivered("all") - baseline.all).toBe(2);
+  });
+});
+
+describe("the report's trend and breakdowns", () => {
+  const stages = [
+    { id: "implementation", actions: [], exitGate: [{ id: "ciGate", task: "ci.passed" }] },
+    { id: "review", name: "Code review", actions: [], exitGate: [{ task: "change.findingsResolved" }] },
+    { id: "cleanup", actions: [], exitGate: [] },
+  ];
+  const configured = {
+    ...config,
+    pipelines: { delivery: { stages } },
+    agents: { builder: { runner: "main" }, reviewer: { runner: "backup" } },
+    runners: { main: { type: "claude-code" }, backup: { type: "codex" } },
+  } as unknown as ConveyorConfig;
+  const day = (report: ReturnType<typeof buildReport>, start: string) => report.trend.find((point) => point.start === start);
+  const enrol = (store: ConveyorStore, issueId: string, createdAt: string) => store.sqlite()
+    .query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES (?, ?, NULL, 'implementation', 'completed', ?, ?, 'advance')")
+    .run(`enrol-${issueId}`, issueId, createdAt, createdAt);
+
+  test("a 30-day period is counted by day, and moves, returns, stops, deliveries, tokens and agent time land on the day they happened", async () => {
+    const store = await world();
+    const report = buildReport({ store, config, period: "30d", repository: null, now: NOW });
+    expect(report.granularity).toBe("day");
+    expect(report.trend[0]?.start).toBe("2026-09-20");
+    expect(report.trend.at(-1)?.start).toBe("2026-10-20");
+    expect(day(report, "2026-10-10")).toEqual({
+      start: "2026-10-10", moved: 1, delivered: 1, returns: 1, stops: 1, questions: 0,
+      tokens: 2000, ciWaitMs: 0, otherWaitMs: 0.5 * H, agentMs: 2.5 * H, avgLeadMs: 10 * H,
+    });
+    expect(day(report, "2026-10-19")).toMatchObject({ moved: 0, delivered: 0, agentMs: 2 * H });
+    expect(buildReport({ store, config, period: "12m", repository: null, now: NOW }).granularity).toBe("week");
+  });
+
+  test("a wait on a CI task counts as waiting on CI, and a wait on any other task as another wait", async () => {
+    const store = await world();
+    expect(day(buildReport({ store, config: configured, period: "30d", repository: null, now: NOW }), "2026-10-10")).toMatchObject({ ciWaitMs: 0.5 * H, otherWaitMs: 0 });
+    expect(day(buildReport({ store, config, period: "30d", repository: null, now: NOW }), "2026-10-10")).toMatchObject({ ciWaitMs: 0, otherWaitMs: 0.5 * H });
+  });
+
+  test("questions count on the day an agent asked them, answered or not", async () => {
+    const store = await world();
+    const db = store.sqlite();
+    db.query("INSERT INTO questions(id, issue_id, prompt, reason, options_json, status, created_at, answered_at) VALUES ('q1', 'a2', 'p', 'r', '[]', 'answered', ?, ?)")
+      .run("2026-10-17T10:00:00.000Z", "2026-10-18T12:00:00.000Z");
+    db.query("INSERT INTO questions(id, issue_id, prompt, reason, options_json, status, created_at, answered_at) VALUES ('q2', 'a2', 'p', 'r', '[]', 'open', ?, NULL)")
+      .run("2026-10-19T10:00:00.000Z");
+    const report = buildReport({ store, config, period: "30d", repository: null, now: NOW });
+    expect(["2026-10-17", "2026-10-18", "2026-10-19", "2026-10-20"].map((start) => day(report, start)?.questions)).toEqual([1, 0, 1, 0]);
+  });
+
+  test("each repository's stops and questions are those of the period, not what stands still now", async () => {
+    const store = await world();
+    const db = store.sqlite();
+    store.setIssueProjection("a2", { stage: "implementation", state: "needs-intervention", warning: null });
+    expect(buildReport({ store, config, period: "30d", repository: null, now: NOW }).calls).toEqual([
+      { id: "alpha", stops: 1, questions: 0 },
+      { id: "beta", stops: 0, questions: 0 },
+    ]);
+    db.query("INSERT INTO questions(id, issue_id, prompt, reason, options_json, status, created_at, answered_at) VALUES ('q1', 'a2', 'p', 'r', '[]', 'open', ?, NULL)").run("2026-10-19T10:00:00.000Z");
+    db.query("INSERT INTO questions(id, issue_id, prompt, reason, options_json, status, created_at, answered_at) VALUES ('q0', 'a2', 'p', 'r', '[]', 'answered', ?, ?)").run("2026-08-01T10:00:00.000Z", "2026-08-01T11:00:00.000Z");
+    expect(buildReport({ store, config, period: "30d", repository: null, now: NOW }).calls[0]).toEqual({ id: "alpha", stops: 1, questions: 1 });
+    expect(buildReport({ store, config, period: "all", repository: null, now: NOW }).calls[0]).toEqual({ id: "alpha", stops: 1, questions: 2 });
+  });
+
+  test("tokens are grouped by the harness of the agent each run's execution names, with each repository's part", async () => {
+    const store = await world();
+    const db = store.sqlite();
+    const runs = db.query("SELECT id, stage_id FROM runs WHERE issue_id = 'a1' ORDER BY started_at").all() as Array<{ id: string; stage_id: string }>;
+    for (const run of runs) {
+      db.query("INSERT INTO run_events(run_id, sequence, type, payload_json, created_at) VALUES (?, 1, 'execution', ?, ?)")
+        .run(run.id, JSON.stringify({ agentId: run.stage_id === "review" ? "reviewer" : "builder" }), "2026-10-10T00:00:00.000Z");
+    }
+    const report = buildReport({ store, config: configured, period: "all", repository: null, now: NOW });
+    expect(report.providers).toEqual([
+      { provider: "unknown", runs: 2, inputTokens: 3000, outputTokens: 0, cachedTokens: 0, byRepository: [{ id: "beta", tokens: 3000 }, { id: "alpha", tokens: 0 }] },
+      { provider: "claude-code", runs: 2, inputTokens: 1700, outputTokens: 100, cachedTokens: 600, byRepository: [{ id: "alpha", tokens: 1800 }] },
+      { provider: "codex", runs: 1, inputTokens: 200, outputTokens: 0, cachedTokens: 100, byRepository: [{ id: "alpha", tokens: 200 }] },
+    ]);
+  });
+
+  test("time per stage averages each item's visits from arriving until it moved on, with the agents' run time and the returns its gate sent back", async () => {
+    const store = await world();
+    enrol(store, "a1", "2026-10-10T00:00:00.000Z");
+    const report = buildReport({ store, config, period: "all", repository: null, now: NOW });
+    expect(report.stageTime).toEqual([
+      // a1 spent 1.5 h, then 8 h after review sent it back; the agents ran 2 h for each of a1, b7 and a2.
+      { id: "implementation", name: "Implementation", items: 3, avgMs: 9.5 * H, avgAgentMs: 2 * H, returnsFrom: 0 },
+      { id: "review", name: "Code review", items: 1, avgMs: 0.5 * H, avgAgentMs: 0.5 * H, returnsFrom: 1 },
+    ]);
+  });
+
+  test("returns count, for the items active in the period, how often each was sent back, and list those sent back", async () => {
+    const store = await world();
+    const report = buildReport({ store, config, period: "all", repository: null, now: NOW });
+    expect(report.returns.distribution).toEqual([{ returns: "0", items: 2 }, { returns: "1", items: 1 }, { returns: "2", items: 0 }, { returns: "3+", items: 0 }]);
+    expect(report.returns.most).toEqual([{ repository: "alpha", number: 1, title: "Item 1", returns: 1, stops: 1, delivered: true }]);
+  });
+
+  test("chosen repositories narrow every figure, a single repository chooses itself, and none or unknown ones mean every repository", async () => {
+    const store = await world();
+    const alpha = buildReport({ store, config, period: "all", repository: null, repositories: ["alpha"], now: NOW });
+    expect(alpha.selected).toEqual(["alpha"]);
+    expect(alpha.repositories).toEqual(["alpha", "beta"]);
+    expect(alpha.totals.delivered).toBe(1);
+    expect(alpha.byRepository.map((row) => row.id)).toEqual(["alpha"]);
+    expect(buildReport({ store, config, period: "all", repository: "beta", now: NOW }).selected).toEqual(["beta"]);
+    expect(buildReport({ store, config, period: "all", repository: null, repositories: ["alpha", "beta"], now: NOW }).totals.delivered).toBe(2);
+    expect(buildReport({ store, config, period: "all", repository: null, now: NOW }).selected).toEqual(["alpha", "beta"]);
   });
 });

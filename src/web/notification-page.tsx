@@ -6,34 +6,31 @@ const categories = [
   { id: "done", label: "Issues reaching done" },
 ] as const;
 
-export function Notifications({ preferences, csrfToken }: { preferences: NotificationPreferencesViewModel; csrfToken: string }) {
+/** The Notifications tab of Settings: the browser notifications, kept on the server. */
+export function Notifications({ preferences, csrfToken }: { preferences: NotificationPreferencesViewModel | null; csrfToken: string }) {
   return (
-    <section class="settings-page" aria-labelledby="notifications-heading">
-      <header class="section-heading settings-heading">
-        <div>
-          <h2 id="notifications-heading">Notifications</h2>
-          <p>Choose which Conveyor events should send a browser notification.</p>
-        </div>
-      </header>
+    <div class="settings-tab-body">
       <section class="settings-section settings-section--form" aria-labelledby="browser-notifications-heading">
         <div>
           <h3 id="browser-notifications-heading">Browser notifications</h3>
-          <p>Permission is requested only when you enable a category. Browser push requires a supported browser and HTTPS.</p>
+          <p>Sent to this device even while Conveyor is closed. Permission is asked only when you turn one on; it needs a supported browser and HTTPS.</p>
           <p id="notification-status" class="settings-status" role="status" aria-live="polite">Checking browser support…</p>
         </div>
-        <form id="notification-settings" class="settings-form notification-form" data-csrf={csrfToken}>
-          <fieldset class="notification-options">
-            <legend>Notify me when</legend>
-            {categories.map((category) => (
-              <label key={category.id}>
-                <input type="checkbox" name={category.id} checked={preferences[category.id]} />
-                <span>{category.label}</span>
-              </label>
-            ))}
-          </fieldset>
-          <div class="settings-actions"><button type="submit" class="action-button action-button--primary">Save notification settings</button></div>
-        </form>
+        {preferences === null ? <p class="status--loading" role="status">Loading…</p> : (
+          <form id="notification-settings" class="settings-form notification-form" data-csrf={csrfToken}>
+            <fieldset class="notification-options">
+              <legend>Notify me when</legend>
+              {categories.map((category) => (
+                <label key={category.id}>
+                  <input type="checkbox" name={category.id} checked={preferences[category.id]} />
+                  <span>{category.label}</span>
+                </label>
+              ))}
+            </fieldset>
+            <div class="settings-actions"><button type="submit" class="action-button action-button--primary">Save browser notifications</button></div>
+          </form>
+        )}
       </section>
-    </section>
+    </div>
   );
 }

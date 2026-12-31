@@ -2,10 +2,12 @@ import type { StopExplanationView } from "../../src/core/stop-explanation";
 import { describe, expect, test } from "bun:test";
 import { EMPTY_DELIVERY } from "../support/delivery-fixture";
 import { renderDashboard } from "../support/render-dashboard";
-import { viewTitle } from "../../src/web/render";
+import { h } from "preact";
+import renderToString from "preact-render-to-string";
+import { OperatorChat, viewTitle } from "../../src/web/render";
 import { BUILD } from "../../src/version";
-import { dashboardCss, graphCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
-import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportViewModel } from "../../src/web/types";
+import { dashboardCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
+import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportTrendPoint, ReportViewModel, SetupViewModel } from "../../src/web/types";
 
 /** The markup of one Summary section, from its opening <details> to the matching close (rows nest their own). */
 function sectionOf(html: string, key: string): string {
@@ -24,7 +26,18 @@ function headingOf(html: string, key: string): string {
   const section = sectionOf(html, key);
   return section.slice(section.indexOf("<summary"), section.indexOf("</summary>")).replaceAll(/<[^>]*>/g, " ").replaceAll(/\s+/g, " ").trim();
 }
-const blockedBoxOf = (html: string) => sectionOf(html, "blocking-reason");
+/** The item's stop card, from its opening <section> to the matching close. */
+function blockedBoxOf(html: string): string {
+  const at = html.indexOf("data-blocking-reason");
+  if (at < 0) return "";
+  const start = html.lastIndexOf("<section", at);
+  let depth = 0;
+  for (const match of html.slice(start).matchAll(/<section[ >]|<\/section>/g)) {
+    depth += match[0] === "</section>" ? -1 : 1;
+    if (depth === 0) return html.slice(start, start + match.index + match[0].length);
+  }
+  return html.slice(start);
+}
 const isOpen = (html: string, key: string) => / open(?=[ =]|$)/.test(sectionOf(html, key).split(">")[0] ?? "");
 
 const parent: IssueCardViewModel = {
@@ -166,7 +179,6 @@ const dashboard: DashboardViewModel = {
   revision: "revision-1",
   view: "board",
   repositoryId: null,
-  graph: { nodes: [], relationships: [] },
   counts: { board: 43, attention: 1 },
   activeWork: {
     runnerCount: 1,
@@ -257,7 +269,7 @@ test("defines shared action variants with a touch target", () => {
   expect(dashboardCss).toContain(".action-button--destructive{");
   expect(dashboardCss).toContain(".action-button:focus-visible{");
   expect(dashboardCss).toContain("@media(pointer:coarse){.action-button{min-height:2.75rem}");
-  expect(dashboardCss).toContain(".dialog-close{");
+  expect(dashboardCss).toContain(".dialog-close,.stage-dialog-close{");
   for (const duplicatedRule of [".repository-sync button{", ".retry-form button{", ".settings-actions button{", ".recent-filter-submit,.recent-load-more{"]) {
     expect(dashboardCss).not.toContain(duplicatedRule);
   }
@@ -265,23 +277,21 @@ test("defines shared action variants with a touch target", () => {
 
 test("keeps at most one primary action in each dashboard view", () => {
   const account = { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" };
-  const views: readonly DashboardView[] = ["board", "graph", "recent", "attention", "agent", "team", "reports", "repositories", "repository", "about", "accounts", "profile", "notifications"];
+  const views: readonly DashboardView[] = ["board", "recent", "team", "reports", "repositories", "repository", "status"];
 
   for (const view of views) {
     const html = renderDashboard({
       ...dashboard,
       view,
       account,
-      accounts: [account],
-      notifications: { questions: true, stopped: false, done: true },
     });
     expect((html.match(/class="[^"]*action-button--primary/g) ?? []).length, `${view} has more than one primary action`).toBeLessThanOrEqual(1);
   }
 
-  expect(renderIssueDetails(parent)).toContain('<button type="submit" class="action-button action-button--secondary">Send</button>');
+  expect(renderIssueDetails(parent)).toContain('<button type="submit" class="action-button action-button--primary">Send</button>');
 });
 
-test("keeps dialog, line, row-fold, and theme controls out of action-button variants", () => {
+test("keeps dialog, line and row-fold controls out of action-button variants", () => {
   const family: IssueCardViewModel = {
     ...parent,
     id: "family",
@@ -301,15 +311,13 @@ test("keeps dialog, line, row-fold, and theme controls out of action-button vari
     stages: [{ ...dashboard.stages[0]!, issues: [family, familyPart] }, dashboard.stages[1]!],
   });
 
-  expect(html).toContain('<button class="dialog-close" aria-label="Close issue details">×</button>');
-  expect(html).toContain('<button type="button" class="line-toggle" data-line-toggle="true"');
+  expect(html).toContain('<button class="dialog-close" aria-label="Close issue details"><svg');
+  expect(html).toContain('<h2 id="line-heading" class="sr-only">The line</h2>');
+  expect(html).not.toContain("data-line-toggle");
   expect(html).toContain('<button type="button" class="row-fold" data-row-fold="family-family" aria-controls="family-family-cells" aria-expanded="true" aria-label="Fold the #172 family" data-fold-label="the #172 family">');
-  expect(html).toContain('<button type="button" data-theme-choice="system" aria-pressed="true">System</button>');
-  expect(html).toContain('<button type="button" data-theme-choice="light" aria-pressed="false">Light</button>');
-  expect(html).toContain('<button type="button" data-theme-choice="dark" aria-pressed="false">Dark</button>');
 });
 
-test("renders the stage badge and source link once in every item-details header", () => {
+test("renders the stage and source link once in every item's details", () => {
   const issue: IssueCardViewModel = {
     ...parent,
     stageBadge: { name: "Review", icon: "🔍" },
@@ -322,19 +330,15 @@ test("renders the stage badge and source link once in every item-details header"
   const direct = renderIssueDetails(issue);
 
   for (const html of [dialog, direct]) {
-    expect(html).toContain('data-details-stage-badge');
-    expect(html).toContain('<span class="sr-only">Stage: </span>Review');
-    expect(html).not.toContain('aria-label="Stage: Review"');
-    expect(html).toContain('class="details-stage-icon"');
-    expect(html).toContain('🔍');
+    expect(html.match(/data-item-stage/g)).toHaveLength(1);
+    expect(html).toContain('<span class="item-stage-label">Stage</span><strong class="item-stage-name"><span class="details-stage-icon" aria-hidden="true">🔍</span>Review</strong>');
     expect(html).toContain('href="https://github.com/sample/repo/issues/41?x=1&amp;y=2" target="_blank" rel="noopener noreferrer"');
     expect(html.match(/Open issue source ↗/g)).toHaveLength(1);
     expect(html).not.toContain('class="details-source"');
   }
 
   const noIcon = renderIssueDetails({ ...issue, stageBadge: { name: "Deploy", icon: null } });
-  expect(noIcon).toContain('<span class="sr-only">Stage: </span>Deploy');
-  expect(noIcon).not.toContain('aria-label="Stage: Deploy"');
+  expect(noIcon).toContain('<strong class="item-stage-name">Deploy</strong>');
   expect(noIcon).not.toContain('details-stage-icon');
 });
 
@@ -410,17 +414,19 @@ describe("issue type and fields", () => {
     return renderDashboard({ ...dashboard, selectedIssue: issue, stages: [{ ...dashboard.stages[0]!, issues: [issue] }] });
   };
 
-  test("the details show the type and the configured field values beside the source labels", () => {
+  test("the details show the type and the configured field values before the source labels", () => {
     const page = html("Bug", [{ name: "Effort", value: "Low" }, { name: "Priority", value: "<High>" }]);
     expect(page).toContain("Type: Bug");
     expect(page).toContain("Effort: Low");
     expect(page).toContain("Priority: &lt;High");
     expect(page).not.toContain("<High>");
-    expect(page.indexOf("Issue type and fields")).toBeLessThan(page.indexOf("Source labels"));
+    expect(page.indexOf("Type: Bug")).toBeLessThan(page.indexOf('<span class="source-label">feature</span>'));
   });
 
   test("nothing is rendered when the issue has no type or field values", () => {
-    expect(html(null, [])).not.toContain("Issue type and fields");
+    const page = html(null, []);
+    expect(page).not.toContain("data-issue-type");
+    expect(page).not.toContain("Effort:");
   });
 });
 
@@ -452,7 +458,7 @@ describe("renderDashboard environment checks", () => {
     expect(page).toContain("Environment healthy");
     expect(page).toContain("Environment not checked yet");
     expect(page).toContain("Environment problem: versioned&lt;b> is 1.2.3, required >=2.0.0");
-    const details = renderDashboard({ ...dashboard, view: "repository", repositoryId: "failing", repositories });
+    const details = renderDashboard({ ...dashboard, view: "setup", repositoryDialog: "failing", repositories });
     expect(details).toContain("versioned&lt;b> is 1.2.3, required >=2.0.0");
     expect(details).toContain("command:versioned&lt;b>");
     expect(details).not.toContain("<b>");
@@ -467,26 +473,13 @@ const findingsReport = (overrides: Partial<ReportViewModel> = {}): ReportViewMod
     avgTokensPerItem: null, avgRunsPerItem: null, avgLeadMs: null, avgAgentMs: null, avgChecksWaitMs: null, avgWaitingForYouMs: null, avgQueuedMs: null,
     avgReturnsPerItem: null, avgStopsPerItem: null, firstPassRate: null,
   },
-  byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
-  findings: {
-    total: 4, reviewRounds: 8,
-    byType: [
-      { type: "bug", findings: 3, rounds: 2, share: 0.25 },
-      { type: "docs", findings: 1, rounds: 1, share: 0.125 },
-      { type: "style", findings: 0, rounds: 0, share: 0 },
-    ],
-    byRepository: [{ key: "alpha", count: 3 }, { key: "beta", count: 1 }],
-    byAuthor: [{ key: "reviewer", count: 3 }, { key: "<b>mallory</b>", count: 1 }],
-    byWeek: [{ key: "2026-W43", count: 3 }, { key: "2026-W42", count: 1 }],
-  },
+  byRepository: [], byMachine: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
+  selected: ["alpha", "beta"], granularity: "day", trend: [], providers: [], stageTime: [], returns: { distribution: [], most: [] }, calls: [],
   ...overrides,
 });
-
-const weeks = [
-  { week: "2026-W43", delivered: 2, firstPassRate: 0.5, avgReturnsPerItem: 0.5 },
-  { week: "2026-W42", delivered: 1, firstPassRate: 1, avgReturnsPerItem: 0 },
-  { week: "2026-W41", delivered: 3, firstPassRate: 0, avgReturnsPerItem: 1.3333 },
-];
+const point = (start: string, extra: Partial<ReportTrendPoint> = {}): ReportTrendPoint => ({
+  start, moved: 0, delivered: 0, returns: 0, stops: 0, questions: 0, tokens: 0, ciWaitMs: 0, otherWaitMs: 0, agentMs: 0, avgLeadMs: null, ...extra,
+});
 
 const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewModel["delivery"] => ({
   ...EMPTY_DELIVERY,
@@ -507,8 +500,8 @@ describe("renderDashboard", () => {
   });
 
   test("says a view's own data could not be loaded instead of showing the Board", () => {
-    const html = renderDashboard({ ...dashboard, view: "notifications", viewStatus: "failed" });
-    expect(html).toContain("Notifications could not be loaded.");
+    const html = renderDashboard({ ...dashboard, view: "reports", viewStatus: "failed" });
+    expect(html).toContain("Reports could not be loaded.");
     expect(html).not.toContain('class="stage"');
   });
 
@@ -543,149 +536,6 @@ describe("renderDashboard", () => {
     expect(upgrade).toContain("View release 9.9.9");
   });
 
-  test("renders an accessible Graph view with directed, text-labelled relationships", () => {
-    const html = renderDashboard({
-      ...dashboard,
-      view: "graph",
-      graph: {
-        nodes: [
-          { id: "parent", repository: "sample", repositoryColor: 1, number: 41, title: "Parent <safe> title that remains available in full", state: "Active", stage: "Implementation", context: false, signal: "run" },
-          { id: "child", repository: "sample", repositoryColor: 1, number: 42, title: "Child", state: "Blocked", stage: "Review", context: false, signal: "stop" },
-          { id: "prerequisite", repository: "foundation-with-a-deliberately-long-name", repositoryColor: 2, number: 7, title: "Finished prerequisite", state: "Done", stage: null, context: true, signal: null },
-          { id: "outstanding", repository: "foundation", repositoryColor: 2, number: 8, title: "Outstanding prerequisite", state: "Active", stage: null, context: true, signal: "run" },
-          { id: "stopped", repository: "foundation", repositoryColor: 2, number: 9, title: "Stopped prerequisite", state: "Stopped", stage: null, context: true, signal: "stop" },
-          { id: "standalone", repository: "sample", repositoryColor: 1, number: 99, title: "Unconnected item title", state: "Active", stage: "Implementation", context: false, signal: "run" },
-        ],
-        relationships: [
-          { kind: "parent-child", from: "parent", to: "child", status: null },
-          { kind: "dependency", from: "prerequisite", to: "child", status: "satisfied" },
-          { kind: "dependency", from: "outstanding", to: "child", status: "outstanding" },
-          { kind: "dependency", from: "stopped", to: "child", status: "stopped" },
-        ],
-      },
-      graphFilters: {
-        repositories: ["sample"], stage: "implementation",
-        stages: [{ id: "implementation", name: "Implementation" }, { id: "review", name: "Review" }],
-      },
-      repositories: [
-        {
-          id: "sample", address: "owner/sample", addressUrl: null, color: 1, health: "healthy", error: null, errorSummary: null, lastReconciledAt: null, pause: null,
-          backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
-          setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling", webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled", systemLabels: [] },
-          trust: { visibility: "unknown", checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
-          report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
-        },
-        {
-          id: "foundation", address: "owner/foundation", addressUrl: null, color: 2, health: "healthy", error: null, errorSummary: null, lastReconciledAt: null, pause: null,
-          backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
-          setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling", webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled", systemLabels: [] },
-          trust: { visibility: "unknown", checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
-          report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
-        },
-      ],
-    });
-
-    expect(html).toContain('<a href="/graph" class="tab tab--active" aria-current="page">Graph</a>');
-    expect(html).toContain('<a href="/board" class="tab">Board<span class="tab-count">43</span></a>');
-    expect(html).toContain('<svg class="graph-svg"');
-    expect(html).toContain('role="group"');
-    expect(html).not.toContain('role="img" aria-labelledby="graph-svg-title');
-    expect(html).toContain('data-graph-edge="parent-child:parent:child"');
-    expect(html).toContain('data-graph-edge="dependency:prerequisite:child"');
-    expect(html).toContain('class="graph-canvas"');
-    expect(html).toContain('action="/graph"');
-    expect(html).toContain('<section class="board-filters" aria-label="Graph filters">');
-    expect(html).toContain('<fieldset><legend>Repositories</legend>');
-    expect(html).toContain('class="repository-filter"');
-    expect(html).toContain('name="repo" value="sample" checked');
-    expect(html).toContain('name="repo" value="foundation"');
-    expect(html).toContain('class="repository-dot repo-color-1"');
-    expect(html).not.toContain('name="repo" multiple');
-    expect(html).toContain('<fieldset><legend>Stage</legend>');
-    expect(html).toContain('<select class="board-filter-select" name="stage" aria-label="Graph stage">');
-    expect(html).toContain('<option value>All stages</option>');
-    expect(html).toContain('<option value="implementation" selected>Implementation</option>');
-    expect(html).toContain('class="board-filter-submit action-button action-button--secondary">Apply filters</button>');
-    expect(html).toContain('class="board-filter-clear action-button action-button--secondary" href="/graph">Clear</a>');
-    expect(graphCss).not.toContain(".graph-filters");
-    expect(dashboardCss).toContain(".board-filter-select");
-    expect(html).toContain('data-graph-node="parent"');
-    expect(html).toContain('Parent &lt;safe> title that remains available in full');
-    expect(html).not.toContain("Parent <safe>");
-    expect(html).toMatch(/class="graph-node-title"[^>]*>[^<]*…<\/text>/);
-    expect(html).toMatch(/class="graph-node-reference"[^>]*>[^<]*…<\/text>/);
-    expect(html).toContain('clipPath id="graph-node-clip-parent"');
-    expect(html).toContain('clip-path="url(#graph-node-clip-parent)"');
-    expect(html).toContain('href="/issues/sample/41"');
-    expect(html).toContain('aria-haspopup="dialog"');
-    expect(html).toContain("Parent #41 (Parent &lt;safe> title that remains available in full) → child #42 (Child)");
-    expect(html).toContain("Issue #42 (Child) waits for prerequisite #7 (Finished prerequisite)");
-    expect(html).toContain("Issue #99 (Unconnected item title): stage Implementation; state Active");
-    expect(html).toContain("Status: satisfied prerequisite");
-    expect(html).toContain("graph-relationship--satisfied");
-    expect(html).toContain("graph-relationship--outstanding");
-    expect(html).toContain("graph-relationship--stopped");
-    expect(html).toContain("Context item");
-    expect(html).toContain("Stopped");
-  });
-
-  test("keeps branching Graphs stable, uncrossed, and separate from unrelated components", () => {
-    const nodes: DashboardViewModel["graph"]["nodes"] = [
-      { id: "parent", repository: "sample", repositoryColor: 1, number: 1, title: "Parent", state: "Active", stage: "Implementation", context: false, signal: "run" },
-      { id: "branch-a", repository: "sample", repositoryColor: 1, number: 2, title: "First child", state: "Active", stage: "Implementation", context: false, signal: "run" },
-      { id: "branch-b", repository: "sample", repositoryColor: 1, number: 3, title: "Second child", state: "Active", stage: "Implementation", context: false, signal: "run" },
-      { id: "end-a", repository: "sample", repositoryColor: 1, number: 4, title: "Second dependency target", state: "Active", stage: "Review", context: false, signal: "run" },
-      { id: "end-b", repository: "sample", repositoryColor: 1, number: 5, title: "First dependency target", state: "Active", stage: "Review", context: false, signal: "run" },
-      { id: "unrelated", repository: "other", repositoryColor: 2, number: 6, title: "Unrelated item", state: "Active", stage: "Implementation", context: false, signal: "run" },
-    ];
-    const relationships: DashboardViewModel["graph"]["relationships"] = [
-      { kind: "parent-child", from: "parent", to: "branch-a", status: null },
-      { kind: "parent-child", from: "parent", to: "branch-b", status: null },
-      { kind: "dependency", from: "branch-a", to: "end-b", status: "outstanding" },
-      { kind: "dependency", from: "branch-b", to: "end-a", status: "outstanding" },
-    ];
-    const renderGraph = (graphNodes: DashboardViewModel["graph"]["nodes"], graphRelationships: DashboardViewModel["graph"]["relationships"]) => renderDashboard({
-      ...dashboard,
-      view: "graph",
-      graph: { nodes: graphNodes, relationships: graphRelationships },
-    });
-    const html = renderGraph(nodes, relationships);
-    const reorderedHtml = renderGraph([...nodes].reverse(), [...relationships].reverse());
-    const nodePosition = (id: string) => {
-      const match = html.match(new RegExp(`data-graph-node="${id}"[\\s\\S]*?<rect x="(\\d+)" y="(\\d+)" width="248" height="140"`));
-      if (!match?.[1] || !match[2]) throw new Error(`Missing Graph node position for ${id}`);
-      return { x: Number(match[1]), y: Number(match[2]) };
-    };
-    const parent = nodePosition("parent");
-    const branchA = nodePosition("branch-a");
-    const branchB = nodePosition("branch-b");
-    const endA = nodePosition("end-a");
-    const endB = nodePosition("end-b");
-    const unrelated = nodePosition("unrelated");
-    const edgeRows = (id: string) => {
-      const match = html.match(new RegExp(`data-graph-edge="${id}">[\\s\\S]*?<path d="M \\d+ (\\d+) C \\d+ \\d+, \\d+ \\d+, \\d+ (\\d+)"`));
-      if (!match?.[1] || !match[2]) throw new Error(`Missing Graph edge positions for ${id}`);
-      return { from: Number(match[1]), to: Number(match[2]) };
-    };
-    const firstDependency = edgeRows("dependency:branch-a:end-b");
-    const secondDependency = edgeRows("dependency:branch-b:end-a");
-
-    expect(html).toBe(reorderedHtml);
-    expect(parent.x).toBeLessThan(branchA.x);
-    expect(branchA.y).toBeLessThan(branchB.y);
-    expect(endB.y).toBeLessThan(endA.y);
-    expect(firstDependency.from).toBeLessThan(secondDependency.from);
-    expect(firstDependency.to).toBeLessThan(secondDependency.to);
-    expect(unrelated.y).toBeGreaterThan(Math.max(parent.y, branchA.y, branchB.y, endA.y, endB.y) + 140);
-  });
-
-  test("renders an empty Graph without board columns", () => {
-    const html = renderDashboard({ ...dashboard, view: "graph", graph: { nodes: [], relationships: [] } });
-
-    expect(html).toContain("There are no current workflow items to show.");
-    expect(html).not.toContain('class="board board--rows"');
-  });
-
   test("renders a bookmarkable, read-only recent activity feed with safe long content", () => {
     const title = "A realistic issue title that is intentionally long enough to wrap on a phone without widening the document";
     const reason = "A realistic transition reason that remains on one summary line until expanded and has enough detail to make wrapping behaviour observable.";
@@ -697,22 +547,55 @@ describe("renderDashboard", () => {
         nextCursor: { occurredAt: "2026-10-15T11:00:00.000Z", id: "transition:older" },
         events: [{
           id: "transition:event-1", occurredAt: "2026-10-15T12:00:00.000Z", type: "stopped", repository: "sample", repositoryColor: 1,
-          issueNumber: 72, issueTitle: title, issueUrl: "/issues/sample/72", fromStage: "review", toStage: "implementation", reason,
+          issueNumber: 72, issueTitle: title, issueUrl: "/issues/sample/72", fromStage: "review", toStage: "implementation", reason, summary: null, actor: null,
         }],
       },
     });
 
-    expect(html).toContain('<a href="/recent" class="tab tab--active" aria-current="page">Recent</a>');
-    expect(html).toContain('name="type" value="done" checked');
-    expect(html).toContain('datetime="2026-10-15T12:00:00.000Z" data-relative-time="true" title="2026-10-15T12:00:00.000Z" aria-label="2026-10-15T12:00:00.000Z" tabindex="0"');
+    expect(html).toContain('<a href="/activity" class="tab tab--active" aria-current="page">Activity</a>');
+    expect(html).toContain('name="type" value="done" data-activity-type="done" checked');
+    // An entry shows the clock time it happened at; the day heading above it gives the date.
+    expect(html).toContain('<td class="recent-when"><time datetime="2026-10-15T12:00:00.000Z" data-local-clock="true">');
     expect(html).toContain('href="/issues/sample/72"');
-    expect(html).toContain('<button class="recent-filter-submit action-button action-button--primary" type="submit">Apply filters</button>');
+    // The filters are the board's compact bar: a menu of kinds, a menu of repositories, and Clear while narrowed.
+    expect(html).toContain('<section class="board-filters activity-filters" data-activity-filters="true" aria-label="Activity filters">');
+    expect(html).toContain('<span class="filter-label">Kinds</span><b>2 chosen</b>');
+    expect(html).toContain('<span class="filter-label">Repository</span><b>sample</b>');
+    expect(html).toContain('<a class="filter-clear action-button action-button--secondary" href="/activity">Clear</a>');
+    expect(html).toContain('<table class="recent-table">');
     expect(html).toContain('<a class="recent-load-more action-button action-button--secondary"');
     expect(html).toContain("review</span><span aria-hidden=\"true\">→</span><span>implementation");
     expect(html).toContain(`<details class="recent-reason"><summary><span>Reason</span><span>${reason}</span></summary>`);
-    expect(html).toContain('href="/recent?type=done&amp;type=stopped&amp;repo=sample&amp;beforeAt=2026-10-15T11%3A00%3A00.000Z&amp;beforeId=transition%3Aolder"');
-    expect(html).not.toContain('method="post" action="/recent"');
+    expect(html).toContain('href="/activity?type=done&amp;type=stopped&amp;repo=sample&amp;beforeAt=2026-10-15T11%3A00%3A00.000Z&amp;beforeId=transition%3Aolder"');
+    expect(html).not.toContain('method="post" action="/activity"');
     expect(html).toContain("overflow-wrap:anywhere");
+  });
+
+  test("an event names what happened and who did it, and a system event names Conveyor instead of an item", () => {
+    const html = renderDashboard({
+      ...dashboard,
+      view: "recent",
+      recent: {
+        types: ["question", "system"], repositoryIds: [], rangeStartedAt: "2026-10-14T12:00:00.000Z", nextCursor: null,
+        events: [
+          { id: "event:1", occurredAt: "2026-10-15T12:00:00.000Z", type: "question", repository: "sample", repositoryColor: 1, issueNumber: 3, issueTitle: "<b>Asked</b>", issueUrl: "/issues/sample/3", fromStage: null, toStage: null, reason: null, summary: "Asked a question", actor: "Agent" },
+          { id: "event:2", occurredAt: "2026-10-15T11:00:00.000Z", type: "system", repository: null, repositoryColor: 1, issueNumber: null, issueTitle: null, issueUrl: null, fromStage: null, toStage: null, reason: null, summary: "Worker builder-2 was lost", actor: null },
+        ],
+      },
+    });
+    const [question, system] = html.split('<tr class="recent-event').slice(1);
+
+    expect(question).toContain('<span class="recent-summary">Asked a question</span>');
+    expect(question).toContain('<td class="recent-by"><span class="recent-actor">Agent</span></td>');
+    expect(question).toContain("#3 &lt;b>Asked&lt;/b>");
+    expect(system).toContain('<span class="recent-system">Conveyor</span>');
+    expect(system).toContain("Worker builder-2 was lost");
+    expect(system).not.toContain("repository-badge");
+    expect(system).not.toContain("recent-actor");
+    // The filter offers the moves and the events as two groups.
+    expect(html).toContain("<legend>Transitions</legend>");
+    expect(html).toContain("<legend>Events</legend>");
+    expect(html).toContain('name="type" value="run"');
   });
 
   test("renders clear final and empty-page states for Recent activity", () => {
@@ -721,7 +604,7 @@ describe("renderDashboard", () => {
       view: "recent",
       recent: {
         types: ["done"], repositoryIds: [], rangeStartedAt: null, nextCursor: null,
-        events: [{ id: "done:event", occurredAt: "2026-10-15T12:00:00.000Z", type: "done", repository: "sample", repositoryColor: 1, issueNumber: 1, issueTitle: "Done item", issueUrl: "/issues/sample/1", fromStage: null, toStage: null, reason: null }],
+        events: [{ id: "done:event", occurredAt: "2026-10-15T12:00:00.000Z", type: "done", repository: "sample", repositoryColor: 1, issueNumber: 1, issueTitle: "Done item", issueUrl: "/issues/sample/1", fromStage: null, toStage: null, reason: null, summary: null, actor: null }],
       },
     });
     const emptyOlderPage = renderDashboard({
@@ -760,8 +643,8 @@ describe("renderDashboard", () => {
   test("renders visible approved and unapproved criterion states", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
-    expect(html).toContain('aria-hidden="true">☐</span> Waiting');
-    expect(html).toContain('aria-hidden="true">☑☑</span> Approved');
+    expect(html).toContain('<span class="criterion-state-label">Waiting</span>');
+    expect(html).toContain('<span class="criterion-state-label">Approved</span>');
     expect(html).toContain("Keyboard usable");
   });
 
@@ -838,7 +721,7 @@ describe("renderDashboard", () => {
 
     const reader = renderDashboard({ ...base, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
     expect(reader.match(/needs-you-item--follow-up/g)).toHaveLength(1);
-    expect(reader).toContain('class="needs-you-follow-up" aria-hidden="true">✓</span>');
+    expect(reader).toContain('<span class="needs-you-kind needs-you-kind--follow-up">Follow-up</span>');
     expect(reader).toContain("Set &lt;script>alert(1)&lt;/script> production config.");
     expect(reader).toContain("Announce the release.");
     expect(reader).not.toContain("<script>alert(1)</script>");
@@ -853,7 +736,9 @@ describe("renderDashboard", () => {
   test("labels capacity-held work Queued on its card and details without an obsolete next check", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: queuedIssue, stages: [{ ...dashboard.stages[0]!, issues: [queuedIssue] }] });
 
-    expect(html.match(/>Queued<\/strong>/g)).toHaveLength(3);
+    // Both cards, and the item's stage in its details.
+    expect(html.match(/>Queued<\/strong>/g)).toHaveLength(2);
+    expect(html).toContain('<span class="details-status"><span class="andon andon--wait" aria-hidden="true"></span><span>Queued</span></span>');
     expect(html).toContain("repo slots 1/1 busy: #41");
     expect(html).not.toContain("next check");
   });
@@ -872,29 +757,29 @@ describe("renderDashboard", () => {
   });
 
   const FULL_REASON = "The same required CI failure repeated. Another automatic retry will not fix it.\n\nFirst failure: https://example.com/pull/1 at abc1234.\n\n(fail) dashboard live refresh position > keeps Recent usable";
-  const blockedBox = (html: string) => sectionOf(html, "blocking-reason");
-  const needsYouList = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+  const blockedBox = blockedBoxOf;
+  const needsYouList = (html: string) => html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
 
-  test("with an explanation the Blocking reason box shows the sentence and the options, and View full result stays", () => {
+  test("with an explanation the stop card shows the sentence and the options, and Full result stays", () => {
     const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: explanation("CI failed twice; fix the flaky refresh test."), stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
     const box = blockedBox(html);
     expect(box).toContain("CI failed twice; fix the flaky refresh test.");
     expect(box).toContain("Run it again");
     expect(box).toContain("Nothing finished is at risk.");
-    expect(box).toContain("View full result");
+    expect(box).toContain(">Full result</button>");
     expect(box).not.toContain("The same required CI failure");
     expect(box).not.toContain("First failure");
     expect(box).not.toContain("keeps Recent usable");
     expect(box).not.toContain("<dialog");
   });
 
-  test("without an explanation the box shows the headline, and View full result opens the full reason outside the box", () => {
+  test("without an explanation the stop card shows the headline, and Full result opens the full reason outside the card", () => {
     const headline = "The same required CI failure repeated. Another automatic retry will not fix it.";
     const issue = { ...backlogIssue, blocked: true, reason: FULL_REASON, stopExplanation: null, stopHeadline: headline };
     const html = renderDashboard({ ...dashboard, selectedIssue: issue });
     const box = blockedBox(html);
-    expect(box).toContain(`<p class="blocked-summary-text">${headline}</p>`);
+    expect(box).toContain(`-stop-title">${headline}</h3>`);
     expect(box).not.toContain("First failure");
     expect(box).toContain("data-full-result-open=");
     const dialog = html.slice(html.indexOf('<dialog class="full-result"'));
@@ -905,109 +790,88 @@ describe("renderDashboard", () => {
   test("Needs you shows the what-happened sentence, or the headline when none exists, instead of the raw reason", () => {
     const withSummary = { ...parent, reason: FULL_REASON, stopExplanation: explanation("Fix the flaky refresh test."), stopHeadline: "headline text" };
     const html = renderDashboard({ ...dashboard, needsYou: [withSummary] });
-    // The reason is only in the dialog the card's "View full result" button opens, never in the card text.
-    const withoutDialogs = (markup: string) => markup.replace(/<dialog[\s\S]*?<\/dialog>/g, "");
-    expect(needsYouList(html)).toContain("<p>Fix the flaky refresh test.</p>");
-    expect(withoutDialogs(needsYouList(html))).not.toContain("The same required CI failure");
-    expect(needsYouList(html)).toContain('data-full-result-open="needs-you-result-');
+    // The reason is only on the item's page, behind "View full result", never on the card.
+    expect(needsYouList(html)).toContain('<span class="needs-you-reason" title="Fix the flaky refresh test.">Fix the flaky refresh test.</span>');
+    expect(needsYouList(html)).not.toContain("The same required CI failure");
     const headlineOnly = { ...parent, reason: FULL_REASON, stopExplanation: null, stopHeadline: "The same required CI failure repeated. Another automatic retry will not fix it." };
     const second = needsYouList(renderDashboard({ ...dashboard, needsYou: [headlineOnly] }));
-    expect(second).toContain("<p>The same required CI failure repeated. Another automatic retry will not fix it.</p>");
-    expect(withoutDialogs(second)).not.toContain("keeps Recent usable");
+    expect(second).toContain(">The same required CI failure repeated. Another automatic retry will not fix it.</span>");
+    expect(second).not.toContain("keeps Recent usable");
   });
 
-  test("the About view shows the running build and the project's details", () => {
-    const html = renderDashboard({ ...dashboard, view: "about" });
-    expect(html).toContain(`Version ${BUILD.version}`);
-    expect(html).toContain(`Development build, Bun ${BUILD.runtime}`);
-    expect(html).toContain('class="account-menu-link account-menu-link--active" aria-current="page">About Conveyor</a>');
-    expect(html).toContain("<h2 id=\"about-heading\">About</h2>");
-    expect(html).toContain("pre-1.0");
-    expect(html).toContain('href="https://github.com/Abaniumbay/conveyor"');
-    expect(html).toContain('target="_blank"');
-    expect(html).toContain('rel="noopener noreferrer"');
-    expect(html).toContain("Conveyor contributors");
-    expect(html).toContain("MIT license");
-  });
-
-  test("lets header controls wrap instead of overlapping and keeps account-page links compact", () => {
+  test("lets header controls wrap instead of overlapping and keeps the header tools together at the end", () => {
     // Fixed grid columns let neighbouring texts run into each other between phone and wide desktop widths.
     expect(dashboardCss).toContain(".dashboard-header{display:flex;flex-wrap:wrap;align-items:center;");
-    expect(dashboardCss).toContain(".total-usage{flex:1 1 8rem;min-width:0;overflow:hidden;");
-    expect(quotaHeaderCss).toContain("@media(max-width:1380px){.harness-usage{order:10;flex-basis:100%}}");
-    expect(quotaHeaderCss).toContain(".account-page .dashboard-header>.header-link{justify-self:start}");
+    expect(quotaHeaderCss).toContain(".header-tools{display:flex;flex:none;align-items:center;gap:.35rem;min-width:0;margin-left:auto}");
   });
 
   test("keeps phone header controls readable and overflowing tabs reachable", () => {
     const totalUsage = "19M in (13M cached) · 1.1M out · 48 runs";
-    const html = renderDashboard({ ...dashboard, totalUsage });
+    const html = renderDashboard({ ...dashboard, totalUsage, now: "2026-10-03T15:00:00Z" });
+    const header = html.slice(html.indexOf('<header class="dashboard-header">'), html.indexOf("</header>", html.indexOf('<header class="dashboard-header">')));
 
-    expect(html).toContain(`<span class="total-usage header-desktop-control" title="${totalUsage}">${totalUsage}</span>`);
+    // The token totals moved to the Status page; the header keeps only what fits a phone.
+    expect(header).not.toContain(totalUsage);
     expect(html).toContain('<a href="/board">Conveyor</a>');
-    expect(html).toMatch(/data-connection-state(?:="true")?>Connecting/);
-    expect(html).toContain('data-session-sign-in');
-    expect(html).toContain('>Sign in again</a>');
-    expect(html).toContain('1 of 4</strong> runners');
-    expect(html).toContain('aria-label="Harness usage remaining"');
-    expect(html).toMatch(/data-theme-label(?:="true")?>System/);
-    expect(html).toContain('href="/settings/notifications"');
+    expect(html).toContain('data-server-status="true" data-connected="false" role="status" aria-label="Connecting to the server"');
+    expect(html).toContain('<span class="runner-status-count"><strong>1</strong>/4</span><span class="runner-status-label">runners</span>');
+    expect(html).toContain('aria-label="Agent usage left"');
     expect(html).toContain('class="account-menu"');
-    expect(html).toContain('href="/profile"');
-    expect(html).toContain('>Profile</a>');
+    expect(html).toMatch(/data-open-dialog="settings"><svg[^]*?<\/svg>Settings<\/button>/);
+    expect(quotaHeaderCss).toContain("@media(max-width:760px){.usage-ring-name,.runner-status-label{display:none}");
 
     expect(dashboardCss).toContain(".dashboard{min-width:0;max-width:100%;overflow-x:hidden;padding:.45rem .5rem 1rem}");
     expect(dashboardCss).toContain(".repository-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
     expect(dashboardCss).toContain(".dashboard-header{min-width:0;max-width:100%;gap:.2rem .9rem;padding:.45rem 0}");
-    expect(dashboardCss).toContain(".total-usage{order:11;flex-basis:100%;text-align:left}");
     expect(dashboardCss).toContain(".tabs{min-width:0;margin-bottom:.7rem;max-width:100%;overflow-x:auto;overscroll-behavior-x:contain}");
     expect(dashboardCss).toContain(".tab{flex:0 0 auto;padding:.55rem .65rem;white-space:nowrap}");
   });
 
-  test("renders harness quotas in the shared header with low-capacity and exact reset details", () => {
-    const lowCapacityReset = new Date(Date.now() + 3_600_000).toISOString();
-    for (const view of ["board", "attention", "team", "reports"] as const) {
-      const html = renderDashboard({ ...dashboard, view, harnessUsage: [
+  test("renders harness usage in the shared header as rings, leaving out windows that already reset", () => {
+    const now = "2026-10-03T15:00:00.000Z";
+    const lowCapacityReset = "2026-10-03T16:00:00.000Z";
+    for (const view of ["board", "team", "reports"] as const) {
+      const html = renderDashboard({ ...dashboard, view, now, harnessUsage: [
         { id: "codex", name: "Codex", windows: { weekly: { remaining: 4.0000000000000036, resetsAt: lowCapacityReset, reportedAt: "2026-10-03T14:04:00.000Z" } } },
         { id: "claude", name: "Claude Code", windows: { fiveHour: { remaining: 86, resetsAt: "2026-10-03T18:30:00.000Z", reportedAt: "2026-10-03T14:04:00.000Z" } } },
         { id: "stale", name: "Stale", windows: { weekly: { remaining: 70, resetsAt: "2020-01-01T00:00:00.000Z", reportedAt: "2019-12-25T00:00:00.000Z" } } },
         { id: "unavailable", name: "Unavailable", windows: {} },
       ] });
-      expect(html).toContain('class="harness-usage"');
-      expect(html).not.toContain("<h2>Workers</h2>");
-      expect(html).toContain("Codex");
-      expect(html).toContain("Claude Code");
-      expect(html).toContain("Low capacity");
-      expect(html).toContain('data-remaining="4"');
-      expect(html).toContain("4% left");
-      expect(html).not.toContain("4.0000000000000036");
-      expect(html).toContain("Stale");
-      expect(html).not.toContain("Stale · 70% left");
-      expect(html).not.toContain("70% left");
-      expect(html).toContain("quota-window--stale");
-      expect(html).toContain("quota-window--low");
-      expect(html).toContain('tabindex="0"');
-      expect(html).toContain('data-countdown');
-      expect(html).toContain(`data-reset-at="${lowCapacityReset}"`);
-      expect(html).toContain('data-reported-at="2026-10-03T14:04:00.000Z"');
-      expect(html).toContain("Usage unavailable");
-      expect(html).not.toContain("Unavailable 0% left");
+      const rings = html.slice(html.indexOf('class="usage-rings"'), html.indexOf("data-notification-bell"));
+      expect(rings).toContain('aria-label="Codex: 4% left"');
+      expect(rings).toContain('aria-label="Claude Code: 86% left"');
+      expect(rings).toContain("usage-ring--low");
+      expect(rings).toContain("usage-ring--ok");
+      expect(rings).toContain('data-remaining="4"');
+      expect(rings).not.toContain("4.0000000000000036");
+      // A window whose reset passed says nothing about now, and a harness with no current window has no ring.
+      expect(rings).not.toContain("Stale");
+      expect(rings).not.toContain("70%");
+      expect(rings).not.toContain("Unavailable");
+      expect(rings).toContain('tabindex="0"');
+      expect(rings).toContain("data-countdown");
+      expect(rings).toContain(`data-reset-at="${lowCapacityReset}"`);
+      expect(rings).toContain('data-reported-at="2026-10-03T14:04:00.000Z"');
     }
   });
 
-  test("shows retry controls on stopped retryable cards and their details only", () => {
-    const stopped = { ...backlogIssue, id: "stopped", state: "blocked", retryable: true, retryTargetStage: "implementation" };
+  test("shows no usage rings when no harness has a current window", () => {
+    expect(renderDashboard({ ...dashboard, now: "2026-12-31T00:00:00Z" })).not.toContain('class="usage-rings"');
+  });
+
+  test("shows retry controls in a stopped retryable item's details, never on its card", () => {
+    const stopped = { ...backlogIssue, id: "stopped", state: "blocked", blocked: true, reason: "CI failed", retryable: true, retryTargetStage: "implementation" };
     const html = renderDashboard({
       ...dashboard,
       selectedIssue: stopped,
       stages: [{ ...dashboard.stages[0]!, issues: [stopped] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/>Retry</g)).toHaveLength(2);
-    expect(html).toContain('data-retry-card');
+    expect(html.match(/>Retry</g)).toHaveLength(1);
+    expect(html).not.toContain('data-retry-card');
     expect(html).toContain('data-retry-form');
-    expect(html).toContain('class="issue-retry action-button action-button--secondary" data-retry-card');
     expect(html).toContain('class="action-button action-button--secondary" data-retry-submit="true">Retry</button>');
-    expect(html).toContain("Retry will return this item to implementation.");
+    expect(html).toContain("Retry from implementation, with a note for the next attempt");
     expect(html).toContain('maxlength="4000"');
     expect(html).toContain('role="status" aria-live="polite" data-retry-status');
   });
@@ -1020,15 +884,16 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [stoppedParent] }],
       backlog: [backlogIssue],
     });
-    expect(html.match(/Resume waiting for children/g)).toHaveLength(2);
-    expect(html).toContain('data-resume-rollup-card');
+    expect(html.match(/data-resume-rollup-submit/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="Resume waiting for children"');
+    expect(html).not.toContain('data-resume-rollup-card');
     expect(html).toContain('data-resume-rollup-form');
     expect(html).toContain('Children can keep running while this parent waits.');
     expect(html).not.toContain('data-retry-card');
     expect(html).not.toContain('data-retry-form');
   });
 
-  test("offers Pause on a running card and the item page, and a paused card carries its badge and class", () => {
+  test("offers Pause in a running item's details but not on its card, and a paused card carries its badge and class", () => {
     const running = { ...backlogIssue, id: "running-1", pausable: true };
     const paused = { ...backlogIssue, id: "paused-1", paused: true, resumable: true, labels: [] };
     const html = renderDashboard({
@@ -1036,8 +901,9 @@ describe("renderDashboard", () => {
       selectedIssue: running,
       stages: [{ ...dashboard.stages[0]!, issues: [running] }],
     });
-    expect(html.match(/>Pause</g)).toHaveLength(2);
-    expect(html).toContain('data-pause-card');
+    expect(html.match(/data-pause-submit/g)).toHaveLength(1);
+    expect(html).toContain('aria-label="Pause"');
+    expect(html).not.toContain('data-pause-card');
     expect(html).toContain('data-pause-form');
     expect(html).toContain('/api/issues/running-1/pause');
     expect(html).not.toContain('issue--paused repo-color');
@@ -1046,8 +912,8 @@ describe("renderDashboard", () => {
       selectedIssue: paused,
       stages: [{ ...dashboard.stages[0]!, issues: [paused] }],
     });
-    expect(pausedHtml).not.toContain('data-pause-card');
-    expect(pausedHtml).toContain('data-resume-card');
+    expect(pausedHtml).not.toContain('data-resume-card');
+    expect(pausedHtml).toContain('data-resume-form');
     expect(pausedHtml).toContain('issue--paused repo-color');
     expect(pausedHtml).toContain('issue-paused-badge">Paused<');
     const userHtml = renderDashboard({
@@ -1094,8 +960,8 @@ describe("renderDashboard", () => {
       stages: [{ ...dashboard.stages[0]!, issues: [{ ...paused, resumable: false, labels: ["conveyor"] }] }],
     });
 
-    expect(superuserHtml.match(/>Resume</g)).toHaveLength(2);
-    expect(superuserHtml).toContain('data-resume-card');
+    expect(superuserHtml.match(/data-resume-submit/g)).toHaveLength(1);
+    expect(superuserHtml).toContain('aria-label="Resume"');
     expect(superuserHtml).toContain('data-resume-form');
     expect(userHtml).not.toContain('data-resume-card');
     expect(userHtml).not.toContain('data-resume-form');
@@ -1117,10 +983,8 @@ describe("renderDashboard", () => {
       },
     };
     const html = renderDashboard({ ...dashboard, selectedIssue: working, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [backlogIssue] });
-    expect(html).toContain('aria-label="Todo progress for #77: 2 of 4 todos finished, 50% of the work"');
-    expect(html).toContain('<meter min="0" max="100" value="50"');
-    expect(html).toContain('<span class="todo-progress-count">2/4</span>');
-    expect(html).toContain('<span class="todo-progress-percent">50%</span>');
+    expect(html).toContain('style="--progress:50%"');
+    expect(html).toContain('<span class="issue-progress" role="img" aria-label="Progress: 2 of 4 todos finished · 50% · Now: Tenant &lt;b>settings&lt;/b> endpoint"');
     expect(html).toContain('class="todo todo--skipped"');
     expect(html).toContain("Skipped · ");
     expect(html).toContain("1 of 4 done, 1 skipped");
@@ -1129,8 +993,24 @@ describe("renderDashboard", () => {
     expect(html).toContain('class="todo todo--done"');
     expect(html).toContain('class="todo todo--in_progress"');
     expect(html).toContain('<span class="todo-note">admin auth first</span>');
-    expect(html.match(/class="todo-progress"/g)).toHaveLength(1);
+    expect(html.match(/class="issue-progress"/g)).toHaveLength(1);
     expect(html.match(/data-summary-section="todos"/g)).toHaveLength(1);
+  });
+
+  test("a stage column puts blocked items first, then those waiting for a person, worked on, other waits, and paused last", () => {
+    const of = (id: string, over: Partial<IssueCardViewModel>): IssueCardViewModel => ({ ...backlogIssue, id, stage: "implementation", working: false, ...over });
+    const column = [
+      of("paused", { paused: true, state: "paused" }),
+      of("queued", { waiting: { kind: "waiting", reason: "Waiting for a free agent slot", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } }),
+      of("working", { working: true }),
+      of("question", { state: "needs-input", needsAttention: true }),
+      of("blocked", { state: "blocked", needsAttention: true, tone: "danger" }),
+      of("working-2", { working: true }),
+    ];
+    const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: column }], backlog: [] });
+    const ids = new Set(column.map((issue) => issue.id));
+    const order = [...html.matchAll(/<article[^>]*data-issue-id="([^"]+)"/g)].map((match) => match[1]).filter((id) => ids.has(id ?? ""));
+    expect(order).toEqual(["blocked", "question", "working", "working-2", "queued", "paused"]);
   });
 
   describe("notes in the item details", () => {
@@ -1187,16 +1067,18 @@ describe("renderDashboard", () => {
     });
     const cardHtml = (issue: IssueCardViewModel) => {
       const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
-      const start = html.indexOf('<div class="todo-progress');
-      return start < 0 ? "" : html.slice(start, html.indexOf("</div>", start));
+      // The card's opening tag (its fill and tooltip) and its progress bar.
+      const start = html.indexOf('<span class="issue-progress"');
+      if (start < 0) return "";
+      const article = html.lastIndexOf("<article", start);
+      return html.slice(article, html.indexOf(">", article) + 1) + html.slice(start, html.indexOf("</span>", start));
     };
     const card = (over: Partial<IssueCardViewModel>): IssueCardViewModel => ({ ...backlogIssue, id: "c", number: 90, working: true, stage: "implementation", ...over });
 
-    test("AC-11.1: the meter fill is the weighted ratio, not finished over total", () => {
+    test("AC-11.1: the card's fill is the weighted ratio, not finished over total", () => {
       const fill = (percent: number) => {
         const block = cardHtml(card({ todos: todosOf({ percent }) }));
-        const match = /<meter min="(\d+)" max="(\d+)" value="(\d+)"/.exec(block)!;
-        return Number(match[3]) / Number(match[2]);
+        return Number(/--progress:(\d+)%/.exec(block)![1]) / 100;
       };
       expect(fill(30)).toBe(0.3);
       expect(fill(70)).toBe(0.7);
@@ -1204,26 +1086,23 @@ describe("renderDashboard", () => {
 
     test("AC-12.1: the unweighted count stays next to the weighted percentage", () => {
       const block = cardHtml(card({ todos: todosOf({ finished: 1, total: 3, percent: 71 }) }));
-      expect(block).toContain('<span class="todo-progress-count">1/3</span>');
-      expect(block).toContain("71%");
-      expect(block).toContain("1 of 3 todos finished");
+      expect(block).toContain("1 of 3 todos finished · 71%");
     });
 
-    test("AC-13.1: the current todo is shown, escaped, in the same block as the percentage", () => {
+    test("AC-13.1: the current todo is in the progress label, escaped, beside the percentage", () => {
       const block = cardHtml(card({ todos: todosOf({ current: "Tenant <b>settings</b> endpoint", percent: 42 }) }));
-      expect(block).toContain('<span class="todo-progress-current" title="Tenant &lt;b>settings&lt;/b> endpoint">Tenant &lt;b>settings&lt;/b> endpoint</span>');
-      expect(block).toContain("42%");
+      expect(block).toContain('aria-label="Progress: 1 of 2 todos finished · 42% · Now: Tenant &lt;b>settings&lt;/b> endpoint"');
       expect(block).not.toContain("<b>settings</b>");
     });
 
     test("AC-14.2: a working card with every todo done shows 100%", () => {
       const block = cardHtml(card({ todos: todosOf({ finished: 2, percent: 100, current: null, items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }] }) }));
-      expect(block).toContain("100%");
-      expect(block).toContain('max="100" value="100"');
-      expect(block).not.toContain("todo-progress-current");
+      expect(block).toContain("--progress:100%");
+      expect(block).toContain("2 of 2 todos finished · 100%");
+      expect(block).not.toContain("Now:");
     });
 
-    test("AC-14.3: a closed-out list on a card that is not working shows no meter", () => {
+    test("AC-14.3: a closed-out list on a card that is not working shows no progress", () => {
       for (const stage of ["review", "merge", "done"]) {
         const closed = todosOf({ finished: 1, skipped: 1, total: 1, percent: 100, current: null, items: [{ id: "t1", text: "Closed", status: "skipped", note: "n" }] });
         expect(cardHtml(card({ stage, working: false, todos: closed }))).toBe("");
@@ -1238,15 +1117,36 @@ describe("renderDashboard", () => {
 
     test("AC-21.1: evidence progress is labelled as criteria with linked tests, not as todos", () => {
       const block = cardHtml(card({ todos: null, evidence: { linked: 2, total: 5, percent: 40 } }));
-      expect(block).toContain("criteria with linked tests");
-      expect(block).toContain('<span class="todo-progress-count">2/5</span>');
-      expect(block).toContain("40%");
-      expect(block).toContain('aria-label="Progress for #90: 2 of 5 criteria with linked tests, 40%"');
+      expect(block).toContain("--progress:40%");
+      expect(block).toContain('aria-label="Progress: 2 of 5 criteria with linked tests · 40%"');
       expect(block).not.toContain("todos finished");
-      expect(block).not.toContain("todo-progress-current");
+      expect(block).not.toContain("Now:");
     });
 
-    test("AC-25.1: no evidence means no meter at all", () => {
+    test("a blocked card carries a Blocked badge, and a working or waiting card does not", () => {
+      const render = (issue: IssueCardViewModel) => renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [] });
+      expect(render(card({ working: false, needsAttention: true, state: "blocked", tone: "danger" }))).toContain('<span class="issue-blocked-badge">Blocked</span>');
+      expect(render(card({}))).not.toContain('class="issue-blocked-badge"');
+      expect(render(card({ working: false, waiting: { kind: "waiting", reason: "Waiting for a free agent slot", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } }))).not.toContain('class="issue-blocked-badge"');
+    });
+
+    test("the card's hover card holds its state, why it waits, its progress and its facts, as text", () => {
+      const working = card({ todos: todosOf({ current: "Tenant <b>settings</b> endpoint", percent: 42 }), machine: "worker-1", duration: "14m", cost: "$1.20" });
+      const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [working] }], backlog: [] });
+      const tip = html.slice(html.indexOf('<div class="card-tip'), html.indexOf("Click for details and actions"));
+      expect(tip).toContain('data-card-tip="true" hidden');
+      expect(tip).toContain("<strong>42%</strong><span>1 of 2 todos finished</span>");
+      expect(tip).toContain("<span>Now</span>Tenant &lt;b>settings&lt;/b> endpoint");
+      expect(tip).not.toContain("<b>settings</b>");
+      expect(tip).toContain("<dt>Runs on</dt><dd>worker-1</dd>");
+      expect(tip).toContain("<dt>Time</dt><dd>14m</dd>");
+      expect(tip).toContain("<dt>Usage</dt><dd>$1.20</dd>");
+      const waiting = card({ working: false, waiting: { kind: "waiting", reason: "Blocked by #12", since: "2026-10-01T00:00:00Z", nextCheckAt: null, deadline: null } });
+      const waitingHtml = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [waiting] }], backlog: [] });
+      expect(waitingHtml).toContain('<p class="card-tip-why">Blocked by #12</p>');
+    });
+
+    test("AC-25.1: no evidence means no progress at all", () => {
       expect(cardHtml(card({ todos: null, evidence: null }))).toBe("");
       expect(cardHtml(card({ todos: null }))).toBe("");
     });
@@ -1264,107 +1164,126 @@ describe("renderDashboard", () => {
     }
   });
 
-  test("renders the finding section: count and share of rounds per type, and counts by repository, author and UTC ISO week", () => {
-    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
-    expect(html).toContain("Review findings");
-    expect(html).toContain('<tr><th scope="row">bug</th><td>3</td><td>2</td><td>25%</td></tr>');
-    expect(html).toContain('<tr><th scope="row">docs</th><td>1</td><td>1</td><td>13%</td></tr>');
-    expect(html).toContain('<tr><th scope="row">style</th><td>0</td><td>0</td><td>0%</td></tr>');
-    expect(html).toContain("4 findings across 8 review rounds");
-    expect(html).toContain('<tr><th scope="row">alpha</th><td>3</td></tr>');
-    expect(html).toContain("By author");
-    expect(html).toContain('<tr><th scope="row">reviewer</th><td>3</td></tr>');
-    expect(html).toContain("&lt;b>mallory&lt;/b>");
-    expect(html).toContain("By UTC ISO week");
-    expect(html).toContain('<tr><th scope="row">2026-W43</th><td>3</td></tr>');
+  test("the filters mark the period and the chosen repositories, and the summary says what the figures cover", () => {
+    const all = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
+    expect(all).toContain('<input type="radio" name="period" value="30d" checked data-report-period="true"/>');
+    expect(all).toContain('<input type="checkbox" name="repository" value="alpha" data-report-repository="true"/>');
+    expect(all).toContain('<p class="board-filter-summary">Last 30 days · every repository</p>');
+    const one = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ period: "90d", repository: "alpha", selected: ["alpha"] }) });
+    expect(one).toContain('<input type="radio" name="period" value="90d" checked data-report-period="true"/>');
+    expect(one).toContain('<input type="checkbox" name="repository" value="alpha" checked data-report-repository="true"/>');
+    expect(one).toContain('<input type="checkbox" name="repository" value="beta" data-report-repository="true"/>');
+    expect(one).toContain('<p class="board-filter-summary">Last 90 days · alpha</p>');
   });
 
-  test("the finding section of a repository-selected report leaves out the repository table and says so when empty", () => {
-    const scoped = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ repository: "alpha" }) });
-    expect(scoped).toContain("By author");
-    expect(scoped).not.toContain('id="report-finding-repositories"');
-    const empty = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ repository: "alpha", findings: noFindings }) });
-    expect(empty).toContain("No review findings for alpha in this period.");
-    expect(empty).not.toContain("By UTC ISO week");
-  });
-
-  test("the 30 days chip is active by default and All time links to period=all; every link keeps the period", () => {
-    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
-    expect(html).toContain('<a href="/reports?period=30d" class="report-chip report-chip--active" aria-current="page">30 days</a>');
-    expect(html).toContain('<a href="/reports?period=all" class="report-chip">All time</a>');
-    const all = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ period: "all", since: null }) });
-    expect(all).toContain('<a href="/reports?period=all" class="report-chip report-chip--active" aria-current="page">All time</a>');
-    expect(all).toContain('href="/reports/alpha?period=all"');
-    expect(all).toContain('href="/reports/beta?period=all"');
-    const scoped = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ period: "all", since: null, repository: "alpha" }) });
-    expect(scoped).toContain('href="/reports/alpha?period=all"');
-    expect(scoped).toContain('<a href="/reports?period=all" class="report-chip">All repositories</a>');
-    for (const period of ["7d", "90d", "12m"] as const) {
-      expect(renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ period }) })).toContain(`href="/reports/beta?period=${period}"`);
-    }
-  });
-
-  test("renders the weekly table newest first with percent and decimal figures, also for a drilled-in repository", () => {
-    for (const repository of [null, "alpha"]) {
-      const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ repository, byWeek: weeks }) });
-      const section = html.slice(html.indexOf('id="report-weeks"'));
-      for (const header of ["Week", "Delivered", "First-pass rate", "Average returns per item"]) expect(section).toContain(`<th scope="col">${header}</th>`);
-      expect(section).toContain('<tr><th scope="row">2026-W43</th><td>2</td><td>50%</td><td>0.5</td></tr>');
-      expect(section).toContain('<tr><th scope="row">2026-W42</th><td>1</td><td>100%</td><td>0.0</td></tr>');
-      expect(section).toContain('<tr><th scope="row">2026-W41</th><td>3</td><td>0%</td><td>1.3</td></tr>');
-      expect(section.indexOf("2026-W43")).toBeLessThan(section.indexOf("2026-W42"));
-      expect(section.indexOf("2026-W42")).toBeLessThan(section.indexOf("2026-W41"));
-    }
-  });
-
-  test("an empty weekly list renders an empty-state message and no rows", () => {
-    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
-    const section = html.slice(html.indexOf('id="report-weeks"'), html.indexOf('id="report-months"'));
-    expect(section).toContain('<p class="report-empty">No item was delivered in this period.</p>');
-    expect(section).not.toContain("<tbody>");
-  });
-
-  test("renders the Reports view: tab, filters, figures, drill-through links, escaped items and only non-zero bars", () => {
-    const totals = {
-      delivered: 2, inProgress: 1, runs: 5, failedRuns: 1, inputTokens: 4_900_000, outputTokens: 100_000, cachedTokens: 2_450_000, agentMs: 9 * 3_600_000,
-      avgTokensPerItem: 2_500_000, avgRunsPerItem: 2, avgLeadMs: 8 * 3_600_000, avgAgentMs: 2 * 3_600_000, avgChecksWaitMs: 900_000, avgWaitingForYouMs: 3_600_000, avgQueuedMs: 0,
-      avgReturnsPerItem: 0.5, avgStopsPerItem: 0.5, firstPassRate: 0.5,
-    };
-    const html = renderDashboard({
-      ...dashboard,
-      view: "reports",
-      report: {
-        period: "30d", range: null, delivery: EMPTY_DELIVERY, since: "2026-09-03T00:00:00.000Z", repository: "sample", repositories: ["other", "sample"],
-        totals,
-        byRepository: [{ id: "sample", ...totals }],
-        byMonth: [{ month: "2026-10", delivered: 2, runs: 5, tokens: 5_000_000, agentMs: 9 * 3_600_000, avgTokensPerItem: 2_500_000, avgLeadMs: 8 * 3_600_000 }],
-        byWeek: [],
-        byMachine: [{ key: "coordinator", kind: "coordinator", name: "Coordinator", steps: 3, runMs: 3_600_000, failedShare: 1 / 3, lostShare: 0, avgWaitMs: null }, { key: "worker:w1", kind: "worker", name: "<pi>", steps: 2, runMs: 600_000, failedShare: 0, lostShare: 0.5, avgWaitMs: 120_000 }],
-        byStage: [
-          { id: "implementation", name: "Implementation", runs: 4, failedRuns: 1, tokens: 5_000_000, agentMs: 8 * 3_600_000, avgRunMs: 7_200_000 },
-          { id: "deploy", name: "Deploy", runs: 1, failedRuns: 0, tokens: 0, agentMs: 600_000, avgRunMs: 600_000 },
-        ],
-        items: [{ repository: "sample", number: 9, title: "<script>x</script>", state: "needs-input", finishedAt: null, leadMs: null, agentMs: 600_000, checksWaitMs: 0, waitingForYouMs: 0, runs: 1, tokens: 1_200, returns: 0, stops: 1 }],
-        findings: noFindings,
-        importedWithoutHistory: 4,
-        generatedAt: "2026-10-03T00:00:00.000Z",
-      },
+  test("the Repositories panel shows only when several repositories are chosen, with each one's stops and questions of the period and links that keep the period", () => {
+    const totals = findingsReport().totals;
+    const report = findingsReport({
+      period: "7d",
+      byRepository: [{ id: "alpha", ...totals, delivered: 3 }, { id: "beta", ...totals }],
+      calls: [{ id: "alpha", stops: 2, questions: 1 }, { id: "beta", stops: 0, questions: 0 }],
     });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    const section = html.slice(html.indexOf('data-fold-panel="report-repositories"'));
+    expect(section).toContain('<th scope="col">Stops</th><th scope="col">Questions</th>');
+    expect(section).not.toContain("now</th>");
+    expect(section).toContain('<th scope="row"><a href="/reports?period=7d&amp;repository=alpha">alpha</a></th><td>3</td><td>–</td><td>–</td><td>–</td><td>2</td><td>1</td>');
+    expect(section).toContain('<th scope="row"><a href="/reports?period=7d&amp;repository=beta">beta</a></th><td>0</td><td>–</td><td>–</td><td>–</td><td>0</td><td>0</td>');
+    const one = renderDashboard({ ...dashboard, view: "reports", report: { ...report, repository: "alpha", selected: ["alpha"] } });
+    expect(one).not.toContain('data-fold-panel="report-repositories"');
+  });
+
+  test("the tiles show the period's figures, none of what stands still now, each over the faded trend of its series", () => {
+    const report = findingsReport({
+      totals: { ...findingsReport().totals, delivered: 3, inProgress: 2, inputTokens: 1_500_000, outputTokens: 500_000, avgTokensPerItem: 666_667, avgLeadMs: 2 * 86_400_000, avgReturnsPerItem: 0.5, firstPassRate: 0.5 },
+      trend: [point("2026-12-29", { moved: 4, delivered: 1, returns: 1, questions: 2, ciWaitMs: 1_800_000, otherWaitMs: 600_000 }), point("2026-12-30", { moved: 6, delivered: 2, returns: 2, stops: 1, questions: 1, ciWaitMs: 1_800_000 })],
+      delivery: delivery(),
+    });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    const tiles = html.slice(html.indexOf('<dl class="report-kpis" aria-label="Headline figures">'), html.indexOf('data-fold-panel="report-flow"'));
+    const tile = (label: string) => tiles.slice(tiles.indexOf(`<dt>${label}</dt>`), tiles.indexOf("</dd>", tiles.indexOf(`<dt>${label}</dt>`)));
+    expect(tile("Delivered")).toContain('<span class="report-tile-value">3</span><span class="report-tile-detail">10 moves forward</span>');
+    expect(tile("Merged without a stop")).toContain('<span class="report-tile-value">75%</span><span class="report-tile-detail">target 90% · 50% the period before</span>');
+    expect(tile("Lead time per item")).toContain('<span class="report-tile-value">2.0 d</span>');
+    expect(tile("Sent back")).toContain('<span class="report-tile-value">3</span><span class="report-tile-detail">0.5 per delivered item · 50% first pass</span>');
+    expect(tile("Tokens")).toContain('<span class="report-tile-value">2.0M</span>');
+    expect(tile("Waiting on CI")).toContain('<span class="report-tile-value">1.0 h</span><span class="report-tile-detail">10 min on other waits</span>');
+    expect(tile("Stops")).toContain('<span class="report-tile-value">1</span><span class="report-tile-detail">most often Deploy</span>');
+    expect(tile("Questions")).toContain('<span class="report-tile-value">3</span>');
+    expect(tiles).not.toContain("now</dt>");
+    expect(tiles).not.toContain("in progress");
+    // Merged without a stop is one share for the period, with no trend behind it.
+    expect(tiles.match(/<svg class="report-spark"[^>]*aria-hidden="true"/g)).toHaveLength(7);
+  });
+
+  test("a trend chart has a column per step with its value, and the numbers table lists the steps newest first", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ trend: [point("2026-12-29", { moved: 4 }), point("2026-12-30", { moved: 6, delivered: 2 })] }) });
+    expect(html).toContain('aria-label="Moves forward: 10 in total; highest 6, Dec 30"');
+    expect(html).toContain("<title>Dec 29: 4</title>");
+    expect(html).toContain("<title>Dec 30: 6</title>");
+    // Two days keep narrow columns at the newest end of a fourteen-column chart, named from first to last.
+    const chart = html.slice(html.indexOf('aria-label="Moves forward: 10 in total'), html.indexOf("</figure>", html.indexOf('aria-label="Moves forward: 10 in total')));
+    expect(chart).toContain('<rect x="121.5"');
+    expect(chart).toContain('<rect x="131.5"');
+    expect(chart).toContain("<span></span><span>Dec 29 – Dec 30</span>");
+    const table = html.slice(html.indexOf("<summary>The numbers per day</summary>"));
+    expect(table).toContain('<tr><th scope="row">Dec 30</th><td>6</td><td>2</td>');
+    expect(table.indexOf("Dec 30")).toBeLessThan(table.indexOf("Dec 29"));
+    const weekly = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ granularity: "week", trend: [point("2026-12-28", { moved: 1 }), point("2027-01-04")] }) });
+    expect(weekly).toContain("<summary>The numbers per week</summary>");
+    expect(weekly).toContain('<th scope="row">Week of Dec 28</th>');
+  });
+
+  test("tokens are shown per harness with each one's share and repositories, and time per stage with the agents' part", () => {
+    const report = findingsReport({
+      providers: [
+        { provider: "claude-code", runs: 4, inputTokens: 3_000_000, outputTokens: 0, cachedTokens: 1_500_000, byRepository: [{ id: "alpha", tokens: 2_000_000 }, { id: "beta", tokens: 1_000_000 }] },
+        { provider: "codex", runs: 1, inputTokens: 1_000_000, outputTokens: 0, cachedTokens: 0, byRepository: [{ id: "alpha", tokens: 1_000_000 }] },
+      ],
+      stageTime: [{ id: "build", name: "Build <b>", items: 2, avgMs: 2 * 3_600_000, avgAgentMs: 3_600_000, returnsFrom: 1 }],
+    });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    const tokens = html.slice(html.indexOf('data-fold-panel="report-tokens"'), html.indexOf('data-fold-panel="report-stages"'));
+    expect(tokens).toContain('<h3>Claude Code</h3><span class="report-provider-total">3.0M</span>');
+    expect(tokens).toContain('aria-label="75% of all tokens"');
+    expect(tokens).toContain("4 runs · 3.0M in · 0 out · 50% of input cached");
+    expect(tokens).toContain('<span class="report-bar-label">beta</span>');
+    expect(tokens).toContain('<h3>Codex</h3><span class="report-provider-total">1.0M</span>');
+    const stages = html.slice(html.indexOf('data-fold-panel="report-stages"'), html.indexOf('data-fold-panel="report-returns"'));
+    expect(stages).toContain('<span class="report-stage-name">Build &lt;b></span><span class="report-stage-value">2.0 h</span>');
+    expect(stages).toContain('<span class="report-stage-agent" style="width:50%">');
+    expect(stages).toContain("2 items · agents 1.0 h · sent back 1");
+  });
+
+  test("the Sent back panel counts items by times sent back, lists the items sent back most as text, and says which gate sent them back", () => {
+    const report = findingsReport({
+      returns: {
+        distribution: [{ returns: "0", items: 5 }, { returns: "1", items: 2 }, { returns: "2", items: 0 }, { returns: "3+", items: 1 }],
+        most: [{ repository: "alpha", number: 9, title: "<script>x</script>", returns: 3, stops: 1, delivered: false }],
+      },
+      delivery: delivery(),
+    });
+    const html = renderDashboard({ ...dashboard, view: "reports", report });
+    const section = html.slice(html.indexOf('data-fold-panel="report-returns"'));
+    expect(section).toContain('data-tip="Never: 5"');
+    expect(section).toContain('data-tip="3 or more: 1"');
+    expect(section).not.toContain('data-tip="Twice: 0"');
+    expect(section).toContain('<a href="/issues/alpha/9">alpha#9</a> <span class="report-item-title">&lt;script>x&lt;/script></span></th><td>3</td><td>1</td><td>Open</td>');
+    expect(section).toContain('data-tip="review: ci.passed: 2"');
+  });
+
+  test("with nothing recorded the panels say so instead of drawing empty charts", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
+    expect(html).toContain("No agent ran in this period.");
+    expect(html).toContain("No item spent time in a stage in this period.");
+    expect(html).not.toContain("Sent back most");
+  });
+
+  test("a report holds only the period's panels: flow, waiting, tokens, time per stage, sent back, stops and machines", () => {
+    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ repository: "sample", repositories: ["other", "sample"], selected: ["sample"], importedWithoutHistory: 4 }) });
     expect(html).toContain('<a href="/reports" class="tab tab--active" aria-current="page">Reports</a>');
-    expect(html).toContain("Reports · sample");
-    expect(html).toContain('href="/reports/sample?period=7d"');
-    expect(html).toContain('href="/reports/sample?period=all"');
-    expect(html).toContain('href="/reports?period=30d"');
-    expect(html).toContain('<a href="/reports/sample?period=30d" class="report-chip report-chip--active" aria-current="page">30 days</a>');
-    expect(html).toContain("<span class=\"report-tile-value\">5.0M</span>");
-    expect(html).toContain("50% of input cached");
-    expect(html).toContain('href="/issues/sample/9"');
-    expect(html).toContain("&lt;script>x&lt;/script>");
-    expect(html).toContain("Needs input");
-    expect(html).toContain('data-tip="Implementation: 5.0M"');
-    expect(html).not.toContain('data-tip="Deploy: 0"');
+    expect([...html.matchAll(/data-fold-panel="(report-[a-z-]+)"/g)].map((match) => match[1])).toEqual(["report-flow", "report-waits", "report-tokens", "report-stages", "report-returns", "report-stops", "report-machines"]);
     expect(html).toContain("4 items imported as done without a recorded delivery are left out.");
-    expect(html).not.toContain("By repository");
   });
 
   test("initializes and controls system, light, and dark themes without a first-paint flash", () => {
@@ -1377,14 +1296,9 @@ describe("renderDashboard", () => {
     expect(themeScript).toBeLessThan(stylesheet);
     expect(themeInitScript).toContain('localStorage.getItem("conveyor-theme")');
     expect(themeInitScript).toContain('document.documentElement.dataset.theme');
-    // The line's open or closed choice is restored before the page draws, like the theme.
-    expect(themeInitScript).toContain('localStorage.getItem("conveyor-line")');
-    expect(themeInitScript).toContain("document.documentElement.dataset.line");
     expect(html).toContain('<meta name="color-scheme" content="light dark"');
-    expect(html).toContain('class="theme-control"');
-    expect(html).toContain('data-theme-choice="system"');
-    expect(html).toContain('data-theme-choice="light"');
-    expect(html).toContain('data-theme-choice="dark"');
+    // The Settings dialog's browser-notification form needs its client on every page.
+    expect(html).toContain('<script src="/assets/notifications.js" defer></script>');
     expect(html).toContain(':root[data-theme="dark"]{color-scheme:dark;--concrete:#151A1D');
     expect(html).toContain('@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;');
     expect(html).toContain('box-shadow:var(--popover-shadow)');
@@ -1398,7 +1312,8 @@ describe("renderDashboard", () => {
     expect(html).toContain('class="issue issue--warning issue--working issue--glow-attention repo-color-1"');
     expect(html).toContain('class="repository-badge" href="/repositories/sample" title="sample"><i class="repository-dot" aria-hidden="true"></i><span class="repository-name">sample</span></a><span class="issue-number">#41</span>');
     expect(html).toContain('class="details-kicker repo-color-1"><a class="repository-badge" href="/repositories/sample" title="sample">');
-    expect(html).toContain('class="needs-you-item repo-color-1"');
+    expect(html).toContain('class="needs-you-item needs-you-item--blocked repo-color-1"');
+    expect(html).toContain('class="issue needs-you-card needs-you-card--blocked repo-color-1"');
     expect(html).toContain('class="needs-you-item needs-you-item--question repo-color-1"');
     expect(html).toContain('--repo-1:#2563EB');
     expect(html).toContain('--repo-2:#7C3AED');
@@ -1441,24 +1356,26 @@ describe("renderDashboard", () => {
     expect(board).toContain('name="repo" value="active"');
     expect(filters).not.toContain('href="/repositories/');
     expect(filters).not.toContain("repository-filter-open");
-    expect(filters).toContain('class="board-filter-more action-button action-button--secondary"');
-    expect(filters).toContain('class="board-filter-submit action-button action-button--secondary">Apply filters</button>');
+    expect(filters).not.toContain("Apply filters");
+    expect(filters).toContain('<details class="filter-menu" data-filter-menu="true">');
     expect(board).toContain('name="q"');
-    expect(board).toContain('data-filter-state="needs-you"');
-    expect(board).toContain('href="/repositories" class="repository-filter-all">Show all</a>');
+    expect(filters).toMatch(/<option value="attention">Needs attention \(\d+\)<\/option>/);
+    expect(filters).toContain('<select name="stage" data-filter-stage-select="true">');
+    expect(board).toContain('href="/setup#repositories" class="repository-filter-all">All repositories</a>');
     expect(board).toContain('name="repo" value="broken"');
     expect(board).not.toContain('name="repo" value="z-idle"');
     expect(board).not.toContain('name="repo" value="alpha-idle"');
 
     const list = renderDashboard({ ...dashboard, view: "repositories", repositories });
-    expect(list).toContain('class="tab tab--active" aria-current="page">Repositories</a>');
+    // The repositories are a panel of Setup.
+    expect(list).toContain('class="tab tab--active" aria-current="page">Setup</a>');
     expect(list).toContain('href="/repositories/space%2Fname"');
     expect(list).toContain('owner/space/name');
     expect(list).toContain('Webhook is unavailable');
     expect(list).toContain('1 in progress · 1 needs you');
     expect(list.indexOf('href="/repositories/broken"')).toBeLessThan(list.indexOf('href="/repositories/owner"'));
     expect(list.indexOf('href="/repositories/owner"')).toBeLessThan(list.indexOf('href="/repositories/active"'));
-    expect(dashboardCss).toContain('.repository-grid{grid-template-columns:minmax(0,1fr)}');
+    expect(dashboardCss).toContain('@media(max-width:760px){.repository-card{min-width:0}');
     expect(dashboardCss).not.toContain("repository-filter-open");
     expect(list).not.toContain('Show all 7');
     expect(renderDashboard({ ...dashboard, view: "repositories", repositories: [] })).toContain("No repositories are configured.");
@@ -1493,12 +1410,12 @@ describe("renderDashboard", () => {
       trust: { visibility: "unknown" as const, checkedAt: null, warning: "<img src=x onerror=alert(1)>", permissionThreshold: "write, maintain, or admin", extraTrustedLogins: ["reviewer[bot]", "<unsafe-login>"], ignoredInputCategories: ["native review findings", "post-enrollment issue title and body edits", "enrollment labels"] },
       report30d: { delivered: 8, inputTokens: 120, outputTokens: 30, agentMs: 180_000 },
     };
-    const base = { ...dashboard, view: "repository" as const, repositoryId: repository.id, repositories: [repository], restrictedRepositories: [{ id: repository.id, folder: "/sentinel/local-folder", agentEgressHosts: ["sentinel.egress.example"] }] };
+    const base = { ...dashboard, view: "setup" as const, repositoryDialog: repository.id, repositories: [repository], restrictedRepositories: [{ id: repository.id, folder: "/sentinel/local-folder", agentEgressHosts: ["sentinel.egress.example"] }] };
     const reader = renderDashboard({ ...base, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
     expect(reader).toContain("The full reconciliation error");
     expect(reader).toContain('href="/issues/space%2Fname/7"');
-    expect(reader).toContain('href="/repositories"');
-    expect(reader).toContain("‹ Repositories");
+    expect(reader).toContain('<dialog class="issue-details issue-inspector repository-dialog" data-repository-dialog="space/name" aria-labelledby="repository-dialog-title">');
+    expect(reader).toContain('<button class="dialog-close" aria-label="Close repository details">');
     expect(reader).toContain('href="https://github.com/owner/space-name"');
     expect(reader).toContain('data-relative-time="true" title="2026-10-01T00:00:00.000Z" aria-label="2026-10-01T00:00:00.000Z" tabindex="0">recently</time>');
     expect(reader).toContain("Last checked");
@@ -1569,7 +1486,7 @@ describe("renderDashboard", () => {
     });
     expect(legacy).toContain('type="radio" name="answer" value="compact"');
     expect(legacy).toContain('type="radio" name="answer" value="expanded"');
-    expect(legacy).toContain('<button class="answer-button action-button action-button--secondary" type="submit">Answer</button>');
+    expect(legacy).toContain('<button class="answer-button action-button action-button--primary" type="submit">Answer</button>');
 
     const valueBacked = renderDashboard({
       ...dashboard,
@@ -1641,14 +1558,16 @@ describe("renderDashboard", () => {
       questions: [],
       stages: [{ ...dashboard.stages[0]!, issues: [runningParent, waitingIssue] }, dashboard.stages[1]!],
     });
+    const stuck = { ...parent, id: "stuck", number: 50, working: false, blocked: true, needsAttention: true, tone: "danger" as const };
     const attentionHtml = renderDashboard({
       ...dashboard,
-      view: "attention",
-      attention: { ...dashboard.attention, issues: dashboard.attention.issues.map((issue) => ({ ...issue, needsAttention: true })) },
+      needsYou: [],
+      questions: [],
+      stages: [{ ...dashboard.stages[0]!, issues: [stuck] }, dashboard.stages[1]!],
     });
 
     expect(boardHtml).toContain('issue--working issue--glow-running');
-    expect(attentionHtml).toContain('issue--danger issue--glow-attention');
+    expect(attentionHtml).toContain('<article class="issue issue--danger issue--glow-attention repo-color-1" data-issue-id="stuck"');
     expect(boardHtml).toContain('@keyframes card-glow');
     expect(boardHtml).toContain('animation:card-glow 2.4s ease-in-out infinite');
     expect(boardHtml).toContain('box-shadow:0 0 0 1px var(--glow-border),0 0 12px var(--card-glow)');
@@ -1658,33 +1577,23 @@ describe("renderDashboard", () => {
 
   test("renders REST-style navigation, issue, pagination, team, and operator URLs", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
-    const operatorHtml = renderDashboard({
-      ...dashboard,
-      view: "agent",
-      steering: {
-        enabled: true,
-        agent: "operator",
-        selected: null,
-        recent: [{ id: "run-1", status: "succeeded", startedAt: "2026-09-29T12:00:00Z" }],
-      },
-    });
 
     expect(html).toContain('href="/board"');
-    expect(html).toContain('href="/attention"');
-    expect(html).toContain('href="/team"');
-    expect(html).toContain('href="/operator"');
+    expect(html).not.toContain('href="/attention"');
+    // Team and Repositories are panels of Setup, not tabs.
+    expect(html).toContain('href="/setup"');
+    expect(html).not.toContain('class="tab" href="/team"');
+    // The Operator is a chat over every view, not a tab.
+    expect(html).not.toContain('href="/operator"');
     expect(html).toContain('href="/issues/sample/41"');
     expect(html).toContain('href="/issues/foundation/40"');
     expect(html).toContain('href="/board?column=stage%3Abuild&amp;page=1"');
-    expect(operatorHtml).toContain('href="/operator/runs/run-1"');
     expect(html).not.toContain('href="/?view=');
     expect(html).not.toContain('href="/?issue=');
   });
 
   test("keeps Board summaries on the Board and gives every view conditional navigation", () => {
     const secondary = renderDashboard({ ...dashboard, view: "team" });
-    const empty = renderDashboard({ ...dashboard, view: "team", questions: [], needsYou: [], counts: { ...dashboard.counts, attention: 0 } });
-    const attention = renderDashboard({ ...dashboard, view: "attention", counts: { ...dashboard.counts, attention: 0 } });
     const questionAndStopped = renderDashboard({
       ...dashboard,
       view: "team",
@@ -1696,38 +1605,32 @@ describe("renderDashboard", () => {
     expect(secondary.indexOf('class="system-warnings"')).toBeLessThan(secondary.indexOf('class="team"'));
     expect(secondary).not.toContain('id="line-heading"');
     expect(secondary).not.toContain('id="needs-you-heading"');
-    expect(secondary).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>2</strong> need you</span></a>');
-    expect(secondary).toContain('>Label problems<span class="tab-count">1</span>');
+    expect(secondary).not.toContain("needs-you-link");
+    // Label problems are listed in Needs you; there is no tab for them.
+    expect(secondary).not.toContain('href="/attention"');
+    expect(secondary).toContain('href="/status" class="tab"');
     expect(secondary).not.toContain('href="/profile" class="tab');
     expect(secondary).not.toContain('href="/accounts" class="tab');
     expect(secondary).not.toContain('href="/about" class="tab');
     expect(secondary).not.toContain('href="/accounts" class="account-menu-item"');
-    expect(secondary).toContain('>About Conveyor</a>');
-    expect(questionAndStopped).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>2</strong> need you</span></a>');
-    expect(empty).toContain('href="/board#needs-you-heading" class="needs-you-link"><i class="andon andon--stop" aria-hidden="true"></i><span><strong>0</strong> need you</span></a>');
-    expect(empty).not.toContain('href="/attention"');
-    expect(attention).toContain('href="/attention" class="tab tab--active" aria-current="page">Label problems<span class="tab-count">0</span>');
+    expect(secondary).toMatch(/data-open-dialog="about"><svg[^]*?<\/svg>About Conveyor<\/button>/);
+    expect(questionAndStopped).not.toContain("need you</span>");
     expect(renderDashboard(dashboard).indexOf('class="tabs"')).toBeLessThan(renderDashboard(dashboard).indexOf('id="line-heading"'));
   });
 
-  test("keeps the dashboard navigation visible and gives an empty Needs you link a target", () => {
+  test("keeps the dashboard navigation visible and says when nothing needs you", () => {
     const emptyBoard = renderDashboard({ ...dashboard, questions: [], needsYou: [] });
 
     expect(emptyBoard).toContain('class="dashboard-sticky"');
-    expect(emptyBoard).toContain('aria-expanded="false" aria-controls="needs-you-body"><span>Needs you <span data-needs-you-count="true">(0)</span>');
+    expect(emptyBoard).toContain('<details class="needs-you-menu needs-you-menu--none" data-needs-you="true" data-count="0"><summary aria-label="Needs you: Nothing needs you" title="Nothing needs you">');
+    expect(emptyBoard).not.toContain("data-needs-you-count");
     expect(emptyBoard).toContain('No items need your attention right now.');
-    expect(emptyBoard).toContain('aria-label="Connection state: Connecting"');
+    expect(emptyBoard).toContain('aria-label="Connecting to the server"');
     expect(dashboardCss).toContain('.dashboard-sticky{position:sticky;top:0;z-index:20;background:var(--concrete)');
-    expect(dashboardCss).toContain('#content,#needs-you-heading,[id^="station-"]{scroll-margin-top:calc(var(--dashboard-sticky-height) + .5rem)}');
+    expect(dashboardCss).toContain('#content,[id^="station-"]{scroll-margin-top:calc(var(--dashboard-sticky-height) + .5rem)}');
   });
 
-  test("keeps active-run links in the mobile System popover", () => {
-    const html = renderDashboard({ ...dashboard, selectedIssue: parent });
-
-    expect(html).toContain('<section class="mobile-active-work"><h3>Active work</h3><ul><li><a href="/issues/sample/41"><span class="active-work-repository repo-color-1"><i class="repository-dot" aria-hidden="true"></i><span class="active-work-repository-id">sample</span></span><strong>#41 Build &lt;safe> &amp; sound</strong>');
-  });
-
-  test("shows each active run's repository as a colour dot and written id in the popover and the mobile section", () => {
+  test("shows each active run's repository as its card's colour and written id in the runners popover", () => {
     const run = dashboard.activeWork.runs[0]!;
     const html = renderDashboard({
       ...dashboard,
@@ -1740,15 +1643,18 @@ describe("renderDashboard", () => {
         ],
       },
     });
-    const chip = (id: string, color: number) =>
-      `<span class="active-work-repository repo-color-${color}"><i class="repository-dot" aria-hidden="true"></i><span class="active-work-repository-id">${id}</span></span>`;
+    const card = (id: string, color: number) => new RegExp(`<li class="needs-you-item needs-you-item--running repo-color-${color}"><article class="issue needs-you-card needs-you-card--running repo-color-${color}" title="${id}"[^]*?<span class="needs-you-reason">${id}</span>`);
     const popover = html.slice(html.indexOf('class="runner-status"'), html.indexOf("</details>", html.indexOf('class="runner-status"')));
-    const mobile = html.slice(html.indexOf('class="mobile-active-work"'));
-    for (const section of [popover, mobile]) {
-      expect(section).toContain(chip("alpha", 3));
-      expect(section).toContain(chip("a-very-long-repository-identifier", 5));
-    }
-    expect(html).not.toContain('class="active-work-repository repo-color-1"');
+    expect(popover).toMatch(card("alpha", 3));
+    expect(popover).toMatch(card("a-very-long-repository-identifier", 5));
+    expect(html).not.toContain('needs-you-item--running repo-color-1"');
+  });
+
+  test("names a running item's stage in the runners popover by its configured name", () => {
+    const run = dashboard.activeWork.runs[0]!;
+    const html = renderDashboard({ ...dashboard, activeWork: { runnerCount: 1, runnerCapacity: 4, runs: [{ ...run, stageId: "build" }] } });
+    const popover = html.slice(html.indexOf('class="runner-status"'), html.indexOf("</details>", html.indexOf('class="runner-status"')));
+    expect(popover).toContain('<span class="needs-you-kind needs-you-kind--running">Build</span>');
   });
 
   test("shows each open parent as a foldable row of its children, and a finished family as its parent alone", () => {
@@ -1897,7 +1803,7 @@ describe("renderDashboard", () => {
     expect(html).toContain("next check");
     expect(html).toContain("gives up");
     expect(html).toContain('data-local-clock="true"');
-    expect(html).toContain('aria-label="1 waiting"');
+    expect(html).toMatch(/class="line-tip-summary">[^<]*1 waiting/);
     expect(html).toContain("Blocked by");
     expect(html).toContain("Required foundation");
     expect(html).toContain('<span class="relation-group relation-group--blocked">Waiting on</span><a class="dep-chip" href="/issues/foundation/39" title="Open foundation">#39</a>');
@@ -1907,19 +1813,18 @@ describe("renderDashboard", () => {
     expect(html).toContain("Keyboard usable");
     expect(html).toContain("Running verification");
     expect(html).toContain("Waiting for checks");
-    expect(html).toMatch(/data-summary-section="blocking-reason"[\s\S]*<p class="blocked-summary-text">Waiting for checks<\/p>/);
+    expect(blockedBoxOf(html)).toContain('-stop-title">Waiting for checks</h3>');
   });
 
   test("styles the board columns and shows what needs the person", () => {
     const html = renderDashboard({ ...dashboard, selectedIssue: parent });
 
     expect(html).toContain('border-left:16px solid var(--repo-color,var(--line))');
-    expect(html).toContain('.blocked-summary{margin:.75rem 0 0;');
+    expect(html).toContain('.stop-card-header{display:flex;align-items:flex-start;gap:.7rem}');
     expect(html).toContain('color:var(--stop)');
-    expect(html).toContain("Label problems");
-    expect(html).toContain('Needs you <span data-needs-you-count="true">(2)</span>');
+    expect(html).toContain('<span class="needs-you-count" data-needs-you-count="true">2</span>');
     expect(html).toContain("#41 Build &lt;safe> &amp; sound");
-    expect(html).toContain('<a class="needs-you-action action-button action-button--secondary" href="/issues/sample/41">Open</a>');
+    expect(html).toContain('<button type="button" class="card-open" aria-haspopup="dialog"><span class="sr-only">sample </span><span class="issue-number">#41</span> Build &lt;safe> &amp; sound</button>');
     expect(html).toContain("/questions/question%2F1/answer");
     expect(html).toContain('name="csrf" value="csrf-token"');
     expect(html).toContain("System attention");
@@ -1929,8 +1834,8 @@ describe("renderDashboard", () => {
     // The title is the control that opens the details, so assistive technology announces a button.
     expect(html).toContain('<button type="button" class="card-open" aria-haspopup="dialog">');
     expect(html).not.toContain('aria-label="Open details for issue #41"');
-    expect(html).toContain("<summary><strong>1 of 4</strong> runners</summary>");
-    expect(html).toContain("<h2>Active work</h2>");
+    expect(html).toContain('<span class="runner-status-count"><strong>1</strong>/4</span><span class="runner-status-label">runners</span></summary>');
+    expect(html).toContain("<strong>Running now</strong>");
     expect(html).toContain("Build &lt;safe> &amp; sound");
     expect(html).toContain('href="/issues/sample/41"');
     expect(html).toContain('<span class="repository-name">sample</span></a><span class="issue-number">#41</span>');
@@ -1957,12 +1862,13 @@ describe("renderDashboard", () => {
     expect(html).not.toContain("working-pulse");
     expect(html).toContain('rel="icon" href="/favicon.svg"');
     expect(html).toContain("data-server-status");
-    expect(html).toContain("data-local-time");
+    // A running card says how long ago its run started.
+    expect(html).toContain('<span class="needs-you-since"><time datetime="2026-09-29T12:00:00Z" data-relative-time="true"');
     expect(html).toContain("page-loader");
     expect(html).toContain('<nav class="line" aria-labelledby="line-heading">');
-    expect(html).toContain('data-station-link="stage:build"');
-    expect(html).toContain('href="#station-stage-build"');
-    expect(html).toContain('class="line-station line-station--running"');
+    expect(html).toContain('data-line-stage="stage:build" aria-pressed="false"');
+    expect(html).toContain('<li class="line-station line-station--attention line-station--stage" data-line-station="stage:build">');
+    expect(html).toContain('<li class="line-station line-station--empty line-station--stage" data-line-station="stage:review">');
     expect(html).toContain("andon--run");
     expect(html).toContain('<time datetime="2026-09-29T11:30:00Z" data-relative-time="true" title="2026-09-29T11:30:00Z" aria-label="2026-09-29T11:30:00Z" tabindex="0">recently</time>');
     expect(html).toContain('class="stage" id="station-stage-review"');
@@ -1971,11 +1877,12 @@ describe("renderDashboard", () => {
     const parentCard = html.slice(parentCardStart, html.indexOf("<dialog", parentCardStart));
     expect(parentCard).toContain("Implementer");
     expect(parentCard).not.toContain("Required foundation");
-    expect(html).toContain(".agent-panel{min-height:calc(100vh - 12rem);display:flex");
+    expect(html).toContain(".operator-fab{position:fixed;right:1.25rem;bottom:1.25rem;");
     expect(html).toContain("grid-template-columns:minmax(0,1fr) auto");
-    expect(html).toContain("width:min(560px,100vw);max-width:none;height:100dvh");
+    // The item dialog is centred on a wide screen and fills a phone.
+    expect(html).toContain("width:min(1120px,calc(100vw - 4rem));max-width:none;height:min(880px,calc(100dvh - 4rem))");
     expect(html).toContain(".conversation-compose{display:grid;flex:0 0 auto");
-    expect(html).toContain(".line ol{position:relative;display:grid}");
+    expect(html).toContain(".line ol{overflow-x:auto;padding-top:.9rem;scroll-padding-inline:.5rem;scrollbar-width:none;overscroll-behavior-x:contain}");
     expect(html).toContain(".issue-details.issue-inspector{width:100vw;height:100dvh");
     expect(html).toContain("--concrete:#E8EBE8");
     expect(html).toContain("--panel:#F8F9F7");
@@ -2039,7 +1946,7 @@ describe("renderDashboard", () => {
     });
 
     expect(html).toContain(`class="issue-status-context" title="${reason}"`);
-    expect(blockedBoxOf(html)).toContain(`<div class="summary-body"><p class="blocked-summary-text">${reason}</p>`);
+    expect(blockedBoxOf(html)).toContain(`-stop-title">${reason}</h3>`);
     expect(html).toContain(".stage{width:min(20rem,86vw);min-width:min(20rem,86vw);max-width:min(20rem,86vw);flex:0 0 min(20rem,86vw)}");
     expect(html).toContain(".issue-status-context{min-width:0;flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}");
   });
@@ -2058,69 +1965,16 @@ describe("renderDashboard", () => {
       ...dashboard,
       account: { id: "reader", username: "reader & friend", role: "user", avatar: "🦊" },
     });
-    expect(html).toContain("reader &amp; friend");
-    expect(html).toContain("href=\"/profile\"");
+    expect(html).toContain("<strong>reader &amp; friend</strong><span>User</span>");
+    expect(html).toMatch(/data-open-dialog="settings"><svg[^]*?<\/svg>Settings<\/button>/);
     expect(html).toContain('action="/logout"');
-    expect(html).toContain('class="logout action-button action-button--secondary" type="submit">Sign out</button>');
-    expect(html).toContain('<a class="header-link" href="/settings/notifications">Notifications</a>');
+    expect(html).toMatch(/<button class="account-menu-link logout" type="submit"><svg[^]*?<\/svg>Sign out<\/button>/);
     expect(html).toContain('class="account-menu"');
     expect(html).toContain('aria-label="Account menu for reader &amp; friend"');
-    expect(html).not.toContain('href="/accounts" class="account-menu-link"');
-    expect(html).not.toContain('href="/profile#change-password" class="account-menu-link">Change password</a>');
-    expect(html).toContain('href="/about"');
-    expect(html).toContain('data-theme-choice="system"');
-    expect(html).toContain('data-theme-choice="light"');
-    expect(html).toContain('data-theme-choice="dark"');
+    expect(html).toMatch(/data-open-dialog="about"><svg[^]*?<\/svg>About Conveyor<\/button>/);
     expect(html).not.toContain('href="/accounts"');
     expect(html).not.toContain("Move #43 up");
     expect(html).not.toContain('action="/steering"');
-  });
-
-  test("renders Accounts and Profile as shared dashboard views with inline forms", () => {
-    const account = { id: "admin", username: "admin", role: "superuser" as const, avatar: "🦊" };
-    const accountsHtml = renderDashboard({
-      ...dashboard,
-      view: "accounts",
-      account,
-      accounts: [account, { id: "reader", username: "reader <safe>", role: "user", avatar: "🐸" }],
-    });
-    expect(accountsHtml).toContain('href="/accounts" class="account-menu-link account-menu-link--active" aria-current="page">Accounts</a>');
-    expect(accountsHtml).toContain('data-account-list="true"');
-    expect(accountsHtml).toContain('data-account-create-form="true"');
-    expect(accountsHtml).toContain('<button type="submit" class="action-button action-button--primary">Create account</button>');
-    expect(accountsHtml).toContain('<button type="submit" class="action-button action-button--secondary">Reset password</button>');
-    expect(accountsHtml).toContain('class="action-button action-button--destructive">Delete account</button>');
-    expect(accountsHtml).toContain('class="action-button action-button--secondary" data-account-delete-cancel="true">Cancel</button>');
-    expect(accountsHtml).toContain('action="/api/accounts/admin/password"');
-    expect(accountsHtml).toContain('action="/api/accounts/reader/delete"');
-    expect(accountsHtml).toContain('Type reader &lt;safe> to confirm deletion');
-    expect(accountsHtml).not.toContain('action="/api/accounts/admin/delete"');
-    expect(accountsHtml).toContain('reader &lt;safe>');
-    expect(accountsHtml).not.toContain('reader <safe>');
-    expect(accountsHtml).not.toContain('class="account-page"');
-
-    const profileHtml = renderDashboard({ ...dashboard, view: "profile", account });
-    expect(profileHtml).toContain('href="/profile" class="account-menu-link account-menu-link--active" aria-current="page"');
-    expect(profileHtml).toContain('name="avatar" value="🦊" checked');
-    expect(profileHtml).toContain('data-profile-avatar-form="true"');
-    expect(profileHtml).toContain('<button type="submit" class="action-button action-button--primary">Save</button>');
-    expect(profileHtml).toContain('<button type="submit" class="action-button action-button--secondary">Change password</button>');
-    expect(profileHtml).not.toContain('Save avatar');
-  });
-
-  test("renders Notifications as a shared dashboard view", () => {
-    const html = renderDashboard({
-      ...dashboard,
-      view: "notifications",
-      account: { id: "reader", username: "reader", role: "user", avatar: "🐸" },
-      notifications: { questions: true, stopped: false, done: true },
-    });
-    expect(html).toContain('class="header-link header-desktop-control header-link--active" href="/settings/notifications" aria-current="page"');
-    expect(html).toContain('id="notification-settings" class="settings-form notification-form"');
-    expect(html).toContain('name="questions" checked');
-    expect(html).toContain('name="done" checked');
-    expect(html).toContain('<script src="/assets/notifications.js" defer></script>');
-    expect(html).not.toContain('class="account-page"');
   });
 
   test("the team view lists every agent, each opening its read-only profile in a modal", () => {
@@ -2132,7 +1986,7 @@ describe("renderDashboard", () => {
       instructions: "You are <Kaveh>.",
     };
     const html = renderDashboard({ ...dashboard, view: "team", team: [kaveh, { ...kaveh, id: "darya", name: "Darya", title: "Product Owner", model: null, effort: null, usage: [], instructions: null }] });
-    expect(html).toContain('href="/team"');
+    expect(html).toContain('<a href="/setup" class="tab tab--active" aria-current="page">Setup</a>');
     expect(html).not.toContain("agents-menu");
     expect(html).toContain('data-dialog-open="agent-kaveh"');
     expect(html).toContain('data-dialog-open="agent-darya"');
@@ -2140,7 +1994,8 @@ describe("renderDashboard", () => {
     // Every profile is on the page at once, so its section ids carry the agent.
     expect(html).toContain('<h2 id="agent-kaveh-config">Configuration</h2>');
     expect(html).toContain('<h2 id="agent-darya-config">Configuration</h2>');
-    expect(html).toContain('<h2 class="sr-only" id="team-heading">Team</h2>');
+    // The Setup panel names the team; the list adds no second heading with the same id.
+    expect(html.match(/id="team-heading"/g)).toHaveLength(1);
     expect(html).toContain('<h3><button type="button" class="card-open" aria-haspopup="dialog">Kaveh</button></h3>');
     expect(html).toContain("Product Owner");
     expect(html).toContain("gpt-6-luna");
@@ -2158,41 +2013,89 @@ describe("renderDashboard", () => {
     expect(profile).not.toContain('method="post"');
   });
 
+  test("Setup shows the line, the repositories, the team, the runners and the rules, read-only", () => {
+    const setup: SetupViewModel = {
+      pipelines: [{
+        id: "delivery",
+        repositories: ["sample"],
+        stages: [{
+          id: "build", name: "Build", icon: "🛠️", description: "Writes the <change>.", concurrency: 2, retries: 3, manualApproval: true, skippedBy: [],
+          actions: [{ task: "agent.run", agents: ["kaveh", "darya"], manual: false, when: null, onFail: null }],
+          gate: [{ task: "change.merged", agents: [], manual: true, when: "ci.required", onFail: "returns to Build" }],
+        }],
+      }],
+      repositories: [{ id: "sample", pipeline: "delivery", baseBranch: "main", source: "github", ci: "github · required", concurrency: 4, inFlight: null, services: ["postgres"], systemLabels: [], egressHosts: 1 }],
+      runners: [{ id: "claude", type: "claude-code", agents: ["kaveh"] }],
+      runnerSlots: 10,
+      workers: null,
+      rules: [{ title: "Delivery", facts: [{ label: "Returns before an item stops", value: "3" }] }],
+    };
+    const sample = {
+      id: "sample", address: "owner/sample", addressUrl: null, color: 2, health: "healthy" as const, error: null, errorSummary: null, lastReconciledAt: null, pause: null,
+      backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
+      setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling" as const, webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled" as const, systemLabels: [] },
+      trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
+      report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
+    };
+    const html = renderDashboard({ ...dashboard, view: "setup", setup, team: [], repositories: [sample] });
+    const page = html.slice(html.indexOf('<section class="setup"'));
+    expect(page).toContain('<section class="fold-panel fold-panel--static setup-panel" id="setup-line-delivery" aria-labelledby="setup-line-delivery-heading">');
+    expect(page).toContain("Writes the &lt;change>.");
+    expect(page).toContain('href="/team/kaveh"');
+    expect(page).toContain('title="When kaveh cannot"');
+    expect(page).toContain("On failure returns to Build");
+    expect(page).toContain('<span class="setup-chip setup-chip--wait">Approval to enter</span>');
+    expect(page).toContain('<section class="fold-panel fold-panel--static setup-panel" id="repositories" aria-labelledby="repositories-heading">');
+    expect(page).toContain('<li class="setup-repository repo-color-2">');
+    expect(page).toContain('href="/repositories/sample"');
+    expect(page).toContain("<dt>Services</dt><dd>postgres</dd>");
+    expect(page).toContain('<section class="fold-panel fold-panel--static setup-panel" id="team" aria-labelledby="team-heading">');
+    expect(page).toContain("10 runs at once across every repository.");
+    expect(page).toContain("<dt>Returns before an item stops</dt><dd>3</dd>");
+    // Nothing on the page changes anything, and every panel stays open.
+    expect(page).not.toContain("<form");
+    expect(page).not.toContain("data-fold-toggle");
+  });
+
+  test("Setup draws the repositories and the team while the configuration loads", () => {
+    const html = renderDashboard({ ...dashboard, view: "setup", team: [] });
+    expect(html).toContain("Loading the setup…");
+    expect(html).toContain('<section class="fold-panel fold-panel--static setup-panel" id="repositories" aria-labelledby="repositories-heading">');
+    expect(html).toContain("No agents are configured.");
+    expect(html).not.toContain('id="rules"');
+  });
+
   test("an empty team says so", () => {
     expect(renderDashboard({ ...dashboard, view: "team", team: [] })).toContain("No agents are configured.");
   });
 
-  test("renders invalid stage labels on the separate attention tab", () => {
-    const html = renderDashboard({ ...dashboard, view: "attention" });
-    expect(html).toContain("Label problems");
-    expect(html).toContain("missing, unknown, or conflicting stage label");
-    expect(html).toContain("No valid configured stage label is present.");
-    expect(html).not.toContain("Delivery board");
-  });
-
-  test("renders the configured steering agent and its persisted live report", () => {
-    const html = renderDashboard({
-      ...dashboard,
-      view: "agent",
-      steering: {
-        enabled: true,
-        agent: "operator",
-        selected: {
-          id: "run-1",
-          status: "running",
-          startedAt: "2026-09-29T12:00:00Z",
-          finishedAt: null,
-          events: [
-            { sequence: 1, type: "user", text: "Inspect the board", createdAt: "2026-09-29T12:00:00Z" },
-            { sequence: 2, type: "report", text: "Fixed **the** `labels`:\n- [Details](https://example.test)\n- <script>alert(1)</script>", createdAt: "2026-09-29T12:01:00Z" },
-          ],
-        },
-        recent: [{ id: "run-1", status: "running", startedAt: "2026-09-29T12:00:00Z" }],
+  test("the Operator chat is a floating button that opens its conversation, with the report rendered safely", () => {
+    const steering: DashboardViewModel["steering"] = {
+      enabled: true,
+      agent: "operator",
+      selected: {
+        id: "run-1",
+        status: "running",
+        startedAt: "2026-09-29T12:00:00Z",
+        finishedAt: null,
+        events: [
+          { sequence: 1, type: "user", text: "Inspect the board", createdAt: "2026-09-29T12:00:00Z" },
+          { sequence: 2, type: "report", text: "Fixed **the** `labels`:\n- [Details](https://example.test)\n- <script>alert(1)</script>", createdAt: "2026-09-29T12:01:00Z" },
+        ],
       },
-    });
+      recent: [{ id: "run-1", status: "running", startedAt: "2026-09-29T12:00:00Z" }, { id: "run-0", status: "succeeded", startedAt: "2026-09-28T12:00:00Z" }],
+    };
+    const chat = (props: Partial<Parameters<typeof OperatorChat>[0]>) => renderToString(h(OperatorChat, { summary: { ...steering, selected: null }, open: false, steering: null, status: null, canSend: true, csrfToken: "csrf", ...props }));
 
-    expect(html).toContain(">Operator</a>");
-    expect(html).toContain("<h2>Operator</h2>");
+    const closed = chat({});
+    expect(closed).toContain('class="operator-fab" data-operator-toggle="true" aria-expanded="false" aria-controls="operator-chat" aria-label="Chat with the Operator"');
+    expect(closed).toContain('class="operator-fab-running"');
+    expect(closed).not.toContain('id="operator-chat"');
+
+    const html = chat({ open: true, steering });
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('<h2 id="operator-chat-title">Operator</h2><small>Connected to operator</small>');
+    expect(html).toContain('data-operator-run="run-0"');
     expect(html).toContain("Inspect the board");
     expect(html).toContain("Fixed <strong>the</strong> <code>labels</code>:");
     expect(html).toContain('<a href="https://example.test/" target="_blank" rel="noopener noreferrer">Details</a>');
@@ -2201,8 +2104,12 @@ describe("renderDashboard", () => {
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).toContain('action="/steering"');
     expect(html).toContain('data-steering-run="run-1"');
-    expect(html).toContain('class="action-button action-button--primary" disabled>Send to operator</button>');
-    expect(html).toContain("Send to operator");
+    expect(html).toContain("The Operator is working…");
+    expect(html).toContain('class="action-button action-button--primary" disabled>Send</button>');
+
+    // Someone who may not send reads the conversation without the form; with no Operator and no conversation there is no button.
+    expect(chat({ open: true, steering, canSend: false })).not.toContain('action="/steering"');
+    expect(chat({ summary: { enabled: false, agent: null, selected: null, recent: [] } })).toBe("");
   });
 
   test("renders a deep-linked issue dialog even when its card is not on the current page", () => {
@@ -2221,12 +2128,10 @@ describe("renderDashboard", () => {
 
   test("names each view in the document title and offers a skip link past the shared header", () => {
     expect(viewTitle(dashboard)).toBe("Board");
-    expect(viewTitle({ ...dashboard, view: "graph" })).toBe("Graph");
-    expect(viewTitle({ ...dashboard, view: "agent" })).toBe("Operator");
     expect(viewTitle({ ...dashboard, view: "repository", repositoryId: "demo" })).toBe("demo");
-    expect(viewTitle({ ...dashboard, view: "about" })).toBe("About");
+    expect(viewTitle({ ...dashboard, view: "status" })).toBe("Status");
 
-    const html = renderDashboard({ ...dashboard, view: "about" });
+    const html = renderDashboard({ ...dashboard, view: "status" });
     expect(html.indexOf('<a class="skip-link" href="#content">')).toBeLessThan(html.indexOf('<main class="dashboard">'));
     expect(html.indexOf('id="content"')).toBeGreaterThan(html.indexOf('aria-label="Dashboard views"'));
     expect(html).toContain('role="status" data-route-announcer');
@@ -2240,7 +2145,7 @@ describe("renderDashboard", () => {
   });
 });
 
-test("renders one accessible marker for each criterion evidence state", () => {
+test("renders one labelled state pill for each criterion evidence state", () => {
   const html = renderIssueDetails({
     ...parent,
     acceptanceCriteria: [
@@ -2261,13 +2166,11 @@ test("renders one accessible marker for each criterion evidence state", () => {
   });
 
   expect(html).toContain('<details class="criterion-evidence" data-criterion-id="AC-1">');
-  expect(html).toContain('class="criterion-state criterion-state--approved" aria-label="Approved"');
-  expect(html).toContain('aria-hidden="true">☑☑</span> Approved');
-  expect(html).toContain('class="criterion-state criterion-state--waiting" aria-label="Waiting"');
-  expect(html).toContain('aria-hidden="true">☐</span> Waiting');
-  expect(html).toContain('class="criterion-state criterion-state--manual" aria-label="Manual"');
-  expect(html).toContain('aria-hidden="true">◌</span> Manual');
-  expect(html).toContain("Marker key: the first check is an implementer-linked test; the second is reviewer approval.");
+  // The icon is decoration; the pill's words say the state, and its title explains it.
+  const pill = (className: string, hint: string, label: string) => new RegExp(`<span class="criterion-state ${className}" title="${hint}"><svg class="criterion-state-icon"[^>]*aria-hidden="true">[^]*?</svg><span class="criterion-state-label">${label}</span></span>`);
+  expect(html).toMatch(pill("criterion-state--approved", "The reviewer approved it", "Approved"));
+  expect(html).toMatch(pill("criterion-state--waiting", "No linked test and no approval yet", "Waiting"));
+  expect(html).toMatch(pill("criterion-state--manual", "Checked by a person, not by a test", "Manual"));
   expect(html.match(/class="criterion-state /g)?.length).toBe(4);
   expect(html).toContain("2 linked tests");
   expect(html).toContain('href="https://example.com/owner/repo/blob/verified-head/tests/web/render.test.ts#L47"');
@@ -2292,12 +2195,12 @@ test("shows tests linked when evidence exists without current-head approval", ()
     }],
   });
 
-  expect(html).toContain('class="criterion-state criterion-state--tests-linked" aria-label="Tests linked"');
-  expect(html).toContain('aria-hidden="true">☑</span> Tests linked');
+  expect(html).toContain('<span class="criterion-state criterion-state--tests-linked" title="Tests are linked; waiting for the reviewer">');
+  expect(html).toContain('<span class="criterion-state-label">Tests linked</span>');
   expect(html).toContain("records evidence");
   expect(html).toContain("tests/web/render.test.ts:1");
   expect(html).not.toContain('href="null"');
-  expect(html).not.toContain('aria-hidden="true">☑☑</span> Approved');
+  expect(html).not.toContain("criterion-state--approved");
 });
 
 test("AC-4.1 shows a recorded already-satisfied-on-base reason inside that criterion's evidence only", () => {
@@ -2328,29 +2231,29 @@ test("AC-4.2 shows the reason as escaped text, never markup", () => {
   expect(html).not.toContain("<img src=x");
 });
 
-describe("draining a worker from the System panel", () => {
+describe("a drained worker on the Status page", () => {
   const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, leases: 0, jobs: [] };
   const workers = [{ ...worker, name: "pi", drained: false }, { ...worker, id: "w2", name: "arm", drained: true }];
 
-  test("a superuser drains a worker and resumes a drained one", () => {
-    const html = renderDashboard({ ...dashboard, workers });
-    expect(html).toContain('action="/workers/pi/drain"');
-    expect(html).toContain('action="/workers/arm/resume"');
-    expect(html.split("takes no new jobs")).toHaveLength(2);
+  test("a superuser sees which worker takes no new jobs, without drain buttons", () => {
+    const html = renderDashboard({ ...dashboard, view: "status", workers });
+    expect(html.split("Takes no new jobs")).toHaveLength(2);
+    expect(html).not.toContain('action="/workers/pi/drain"');
+    expect(html).not.toContain("data-worker-drain");
   });
 
   test("another account sees the state without the buttons", () => {
-    const html = renderDashboard({ ...dashboard, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" }, workers });
-    expect(html).toContain("takes no new jobs");
+    const html = renderDashboard({ ...dashboard, view: "status", account: { id: "reader", username: "reader", role: "user", avatar: "🦊" }, workers });
+    expect(html).toContain("Takes no new jobs");
     expect(html).not.toContain("data-worker-drain");
   });
 });
 
 test("styles criterion states with theme variables and removes the generic list marker", () => {
   expect(dashboardCss).toContain(".criterion-list>li::before{content:none}");
-  expect(dashboardCss).toContain(".criterion-state--waiting,.criterion-state--manual{color:var(--steel)}");
-  expect(dashboardCss).toContain(".criterion-state--tests-linked{color:var(--wait-text)}");
-  expect(dashboardCss).toContain(".criterion-state--approved{color:var(--run-text)}");
+  expect(dashboardCss).toContain(".criterion-state--waiting,.criterion-state--manual{--tone:var(--steel)}");
+  expect(dashboardCss).toContain(".criterion-state--tests-linked{--tone:var(--wait-text)}");
+  expect(dashboardCss).toContain(".criterion-state--approved{--tone:var(--run-text)}");
 });
 
 describe("test plan in item details", () => {
@@ -2567,17 +2470,18 @@ describe("parent details", () => {
     expect(html).not.toContain("child-stage");
   });
 
-  test("the System panel lists the workers, their presence and their jobs, with names as text", () => {
+  test("the Status page lists the workers, their presence and their jobs, with names as text", () => {
     const worker = { id: "w1", presence: "connected" as const, since: "2026-12-20T10:00:00Z", architecture: "arm64", slots: 2, drained: false, leases: 1,
       jobs: [{ id: "j1", repository: "app", issueNumber: 7, stageId: "verify", stepId: "<i>check</i>", since: "2026-12-20T10:05:00Z" }] };
-    const html = renderDashboard({ ...dashboard, workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, drained: false, leases: 0, jobs: [] }] });
-    expect(html).toContain("<h2>Workers</h2>");
-    expect(html).toContain("<strong>pi</strong>");
-    expect(html).toContain("1 of 2 jobs · arm64");
-    expect(html).toContain("app #7 · verify · &lt;i>check&lt;/i> since");
-    expect(html).toContain("Not connected since");
+    const html = renderDashboard({ ...dashboard, view: "status", workers: [{ ...worker, name: "pi" }, { ...worker, id: "w2", name: "<b>x</b>", presence: "lost", architecture: null, slots: null, drained: false, leases: 0, jobs: [] }] });
+    expect(html).toContain('<a href="/workers/pi">pi</a>');
+    expect(html).toContain("<dt>Jobs</dt><dd>1 of 2</dd>");
+    expect(html).toContain("<dt>Architecture</dt><dd>arm64</dd>");
+    expect(html).toContain(">Not connected</span>");
+    expect(html).toContain("&lt;b>x&lt;/b>");
     expect(html).not.toContain("<b>x</b>");
-    expect(renderDashboard({ ...dashboard, workers: [] })).toContain("No worker has joined.");
+    // The coordinator is a machine too, so the list is never empty.
+    expect(renderDashboard({ ...dashboard, view: "status", workers: [] })).toContain('id="status-coordinator"');
   });
 });
 
@@ -2591,7 +2495,7 @@ describe("promotion on the dashboard", () => {
     const html = page(promotable);
     expect(html).toContain("data-promote-form");
     expect(html).toContain('data-promote-url="/api/issues/work%2F1/promote"');
-    expect(html).toContain(">Promote<");
+    expect(html).toContain('aria-label="Promote: take it before the others"');
     expect(html).not.toContain("data-unpromote-form");
     expect(page(promotable, "user")).not.toContain("data-promote-form");
     expect(page({ ...promotable, promotable: false })).not.toContain("data-promote-form");
@@ -2601,7 +2505,7 @@ describe("promotion on the dashboard", () => {
     const html = page(promoted);
     expect(html).toContain("data-unpromote-form");
     expect(html).toContain('data-unpromote-url="/api/issues/work%2F1/unpromote"');
-    expect(html).toContain(">Undo promotion<");
+    expect(html).toContain('aria-label="Undo promotion"');
     expect(html).not.toContain("data-promote-form");
     const user = page(promoted, "user");
     expect(user).not.toContain("data-unpromote-form");
@@ -2636,78 +2540,33 @@ describe("promotion on the dashboard", () => {
   });
 });
 
-describe("the delivery section of the Reports view", () => {
-  test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the delivery section shows the stop-free share with its counts, the target, the change in points and who cleared the stops", () => {
+describe("the Stops panel and the stop-free tile of the Reports view", () => {
+  test("AC-9.1 AC-17.1 AC-20.1 AC-58.1 the stop-free share shows with the target and the period before, and the Stops panel says why items stopped, how long and who cleared them", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
-    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf('id="report-weeks"') > 0 ? html.indexOf("Review findings") : undefined);
-    expect(section).toContain("75%");
-    expect(section).toContain(">3</a> of <a");
-    expect(section).toContain(">4</a> merged items");
-    expect(section).toContain("90%");
-    expect(section).toContain("+25 pp");
-    expect(section).not.toContain("Unavailable");
-    expect(section).toContain('<th scope="row">Operator</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Operator">2</a></td>');
-    expect(section).toContain('<th scope="row">Not recorded</th><td><a href="/reports?period=30d&amp;figure=actor-stops&amp;value=Not%20recorded">0</a></td>');
-    expect(section).toContain('<th scope="row">Not recorded</th><td><a');
-    expect(section).toContain("<td>review</td>".replace("<td>review</td>", "<th scope=\"row\">review</th><td>ci.passed</td><td>2</td>"));
+    expect(html).toContain('<dt>Merged without a stop</dt><dd><span class="report-tile-value">75%</span><span class="report-tile-detail">target 90% · 50% the period before</span>');
+    const section = html.slice(html.indexOf('data-fold-panel="report-stops"'));
+    expect(section).toContain('data-tip="Deploy: 2 stops, 1 item"');
+    expect(section).toContain('data-tip="Deploy: 1.0 h"');
+    expect(section).toContain('data-tip="Operator: 2"');
+    // A cause or actor with nothing behind it keeps its row, with no bar.
+    expect(section).toContain('<span class="report-bar-label">Not recorded</span>');
+    expect(section).not.toContain('data-tip="Not recorded: 0"');
   });
 
   test("AC-16.1 with no eligible merge the share reads Unavailable, never 0%, and the target stays", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport() });
-    const section = html.slice(html.indexOf('id="report-delivery"'), html.indexOf("Review findings"));
-    expect(section).toContain('<span class="report-tile-value">Unavailable</span>');
-    expect(section).not.toContain('report-tile-value">0%');
-    expect(section).toContain("90%");
-    expect(section).toContain("No stops began in this period");
+    const tile = html.slice(html.indexOf("<dt>Merged without a stop</dt>"), html.indexOf("</dd>", html.indexOf("<dt>Merged without a stop</dt>")));
+    expect(tile).toContain('<span class="report-tile-value">Unavailable</span>');
+    expect(tile).not.toContain('report-tile-value">0%');
+    expect(tile).toContain("target 90%");
   });
 
-  test("AC-3.2 AC-31.1 chosen dates fill the two date inputs, leave every preset unmarked, and the without-a-person figure says it rests on available records", () => {
-    const report = findingsReport({ range: { from: "2026-12-12", to: "2026-12-26" }, delivery: delivery({ withoutPersonPartial: true }) });
+  test("AC-3.2 chosen dates fill the two date inputs and leave every preset unmarked", () => {
+    const report = findingsReport({ range: { from: "2026-12-12", to: "2026-12-26" }, delivery: delivery() });
     const html = renderDashboard({ ...dashboard, view: "reports", report });
-    expect(html).toContain('<input type="date" name="from" value="2026-12-12" required/>');
-    expect(html).toContain('<input type="date" name="to" value="2026-12-26" required/>');
-    expect(html).not.toContain('class="report-chip report-chip--active" aria-current="page">30 days');
-    expect(html).toContain("Based on available records");
-    expect(html).toContain('href="/reports?from=2026-12-12&amp;to=2026-12-26&amp;figure=cohort"');
-    const complete = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery() }) });
-    expect(complete).not.toContain("Based on available records");
-  });
-
-  test("AC-53.1 AC-67.1 a drill-down lists its entries, marks an open stop Open and links each item", () => {
-    const drilldown = {
-      figure: "cause-stops", title: "Deploy stops",
-      entries: [
-        { repository: "alpha", number: 7, title: "<b>Seven</b>", at: "2026-12-20T10:00:00.000Z", stopId: "s1", cause: "Deploy", open: true, clearedAt: null, clearedBy: null },
-        { repository: "alpha", number: 8, title: "Eight", at: "2026-12-19T10:00:00.000Z", stopId: "s2", cause: "Deploy", open: false, clearedAt: "2026-12-19T12:00:00.000Z", clearedBy: "Person" as const },
-      ],
-    };
-    const html = renderDashboard({ ...dashboard, view: "reports", report: findingsReport({ delivery: delivery(), drilldown }) });
-    expect(html).toContain("Deploy stops (2)");
-    expect(html).toContain('<a href="/issues/alpha/7">#7</a>');
-    expect(html).toContain("&lt;b>Seven");
-    expect(html).not.toContain("<b>Seven");
-    expect(html).toContain("Deploy; Open");
-    expect(html).toContain("Deploy; cleared by Person");
-    expect(html.match(/; Open/g)).toHaveLength(1);
-  });
-});
-
-describe("the stop cause correction in the Reports drill-down", () => {
-  test("AC-44 a superuser gets a cause correction form on each stop in the drill-down; a plain user does not", () => {
-    const drilldown = {
-      figure: "cause-stops", title: "Other stops",
-      entries: [{ repository: "alpha", number: 7, title: "Seven", at: "2026-12-20T10:00:00.000Z", issueId: "github:o/alpha#7", stopId: "s1", cause: "Other", open: true, clearedAt: null, clearedBy: null }],
-    };
-    const report = findingsReport({ delivery: delivery(), drilldown });
-    const superuser = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "admin", username: "admin", role: "superuser", avatar: "🦊" } });
-    expect(superuser).toContain('data-stop-cause-url="/api/issues/github%3Ao%2Falpha%237/stops/s1/cause"');
-    expect(superuser).toContain('<input type="hidden" name="csrf" value="csrf-token"/>');
-    expect(superuser).toContain('<option value="Needs a decision">Needs a decision</option>');
-    expect(superuser).toContain('<option value="Other" selected>Other</option>');
-    expect(superuser).not.toContain("Not recorded</option>");
-    const reader = renderDashboard({ ...dashboard, view: "reports", report, account: { id: "reader", username: "reader", role: "user", avatar: "🦊" } });
-    expect(reader).toContain("Other; Open");
-    expect(reader).not.toContain("data-stop-cause-form");
+    expect(html).toContain('<input type="date" name="from" value="2026-12-12" data-report-date="true"/>');
+    expect(html).toContain('<input type="date" name="to" value="2026-12-26" data-report-date="true"/>');
+    expect(html).not.toMatch(/name="period" value="[^"]+" checked/);
   });
 });
 
@@ -2727,12 +2586,14 @@ describe("Summary sections", () => {
   const ruleCases = [{ id: "T1", criterionId: "AC-1", kind: "behaviour", proves: "p" }, { id: "T2", criterionId: "AC-2", kind: "behaviour", proves: "p" }];
   const rolled = (extra: Partial<IssueCardViewModel> = {}) => quiet({ children: [{ id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false }], ...extra });
 
-  test("AC-3.2: without a headline the Blocking reason heading carries the short reason", () => {
-    expect(headingOf(renderIssueDetails({ ...parent, stopExplanation: null, reason: "Waiting for checks" }), "blocking-reason")).toContain("Waiting for checks");
+  const stopTitleOf = (html: string) => { const box = blockedBoxOf(html); const at = box.indexOf('-stop-title">'); return at < 0 ? "" : box.slice(at + '-stop-title">'.length, box.indexOf("</h3>", at)); };
+
+  test("AC-3.2: without a headline the stop card's title carries the short reason", () => {
+    expect(stopTitleOf(renderIssueDetails({ ...parent, stopExplanation: null, reason: "Waiting for checks" }))).toBe("Waiting for checks");
   });
 
-  test("AC-3.1 render: the Blocking reason heading carries the stop headline", () => {
-    expect(headingOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }), "blocking-reason")).toContain("Review found two blocking findings");
+  test("AC-3.1 render: the stop card's title carries the stop headline", () => {
+    expect(stopTitleOf(renderIssueDetails({ ...parent, reason: "long raw text", stopHeadline: "Review found two blocking findings" }))).toBe("Review found two blocking findings");
   });
 
   test("AC-4.2: Manual gate approvals counts zero waiting approvals", () => {
@@ -2774,69 +2635,47 @@ describe("Summary sections", () => {
     expect(headingOf(html, "indicator-quality")).toContain("Waiting");
   });
 
-  test("AC-12: the issue fields heading counts the displayed chips", () => {
-    expect(headingOf(renderIssueDetails(quiet({ issueType: "Feature", issueFields: [{ name: "Effort", value: "Medium" }, { name: "Area", value: "Web" }] })), "issue-fields")).toContain("3 fields");
-    expect(headingOf(renderIssueDetails(quiet({ issueType: null, issueFields: [{ name: "Effort", value: "Medium" }] })), "issue-fields")).toContain("1 field");
-    const typeOnly = headingOf(renderIssueDetails(quiet({ issueType: "Bug", issueFields: [] })), "issue-fields");
-    expect(typeOnly).toContain("1 field");
-    expect(typeOnly).not.toContain("1 fields");
+  /** The names of the Item facts tiles, in order. */
+  const factsOf = (html: string) => {
+    const start = html.indexOf('<dl class="item-fact-tiles">');
+    return start < 0 ? [] : [...html.slice(start, html.indexOf("</dl>", start)).matchAll(/<dt>([^<]*)<\/dt>/g)].map((match) => match[1]);
+  };
+
+  test("AC-14.2: Item facts names only the facts that are available", () => {
+    expect(factsOf(renderIssueDetails(quiet({ reason: "Note from source" })))).toEqual(["Source note"]);
+    expect(factsOf(renderIssueDetails({ ...parent, blocked: true, reason: "stopped", activity: null, duration: null, cost: "$1" }))).toEqual(["Usage"]);
+    expect(factsOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })))).toEqual(["Current step", "Usage", "Duration"]);
   });
 
-  test("AC-13: the Source labels heading counts the labels", () => {
-    expect(headingOf(renderIssueDetails(quiet({ labels: ["feature", "priority: high", "web"] })), "source-labels")).toContain("3 labels");
-    const one = headingOf(renderIssueDetails(quiet({ labels: ["feature"] })), "source-labels");
-    expect(one).toContain("1 label");
-    expect(one).not.toContain("1 labels");
+  test("AC-15: the stop card shows when the item is blocked or explained, and is absent otherwise", () => {
+    expect(blockedBoxOf(renderIssueDetails({ ...parent, blocked: true, reason: "Waiting for checks" }))).not.toBe("");
+    expect(blockedBoxOf(renderIssueDetails({ ...parent, blocked: false, reason: null, stopExplanation: explanation("Fix it.") }))).toContain("Fix it.");
+    expect(renderIssueDetails(quiet())).not.toContain("data-blocking-reason");
   });
 
-  test("AC-14.2: the Item facts heading names only the facts that are available", () => {
-    const note = headingOf(renderIssueDetails(quiet({ reason: "Note from source" })), "item-facts");
-    expect(note).toContain("Source note");
-    for (const absent of ["Usage", "Duration", "Current step"]) expect(note).not.toContain(absent);
-    const blocked = headingOf(renderIssueDetails({ ...parent, blocked: true, reason: "stopped", activity: null, duration: null, cost: "$1" }), "item-facts");
-    expect(blocked).toContain("Usage");
-    expect(blocked).not.toContain("Source note");
-    expect(headingOf(renderIssueDetails(quiet({ activity: "A", cost: "$1", duration: "1s" })), "item-facts")).toMatch(/Current step.*Usage.*Duration/);
-  });
-
-  test("AC-15: Blocking reason starts open when blocked or explained, and is absent otherwise", () => {
-    expect(isOpen(renderIssueDetails({ ...parent, blocked: true, reason: "Waiting for checks" }), "blocking-reason")).toBe(true);
-    const explained = renderIssueDetails({ ...parent, blocked: false, reason: null, stopExplanation: explanation("Fix it.") });
-    expect(sectionOf(explained, "blocking-reason")).not.toBe("");
-    expect(isOpen(explained, "blocking-reason")).toBe(true);
-    const none = renderIssueDetails(quiet());
-    expect(none).not.toContain('data-summary-section="blocking-reason"');
-    expect(none).not.toContain("Blocking reason");
-  });
-
-  test("AC-16 and AC-17: Manual gate approvals starts open only with a waiting approval", () => {
-    const waiting = renderIssueDetails(quiet({ csrfToken: "t", manualGates: [gate("review", true)] }), true);
-    expect(isOpen(waiting, "manual-gates")).toBe(true);
-    expect(sectionOf(waiting, "manual-gates")).toContain('action="/manual-gates/approve"');
-    const settled = renderIssueDetails(quiet({ manualGates: [{ ...gate("a", false), approvedBy: "admin", approvedAt: "2026-10-14T12:00:00Z" }, gate("b", false, false)] }));
-    expect(sectionOf(settled, "manual-gates")).not.toBe("");
-    expect(isOpen(settled, "manual-gates")).toBe(false);
-  });
-
-  test("AC-18 to AC-25: list and metadata sections start collapsed", () => {
+  test("AC-18 to AC-25: the Delivery lists start open, a settled manual gate's too; each indicator's details start folded", () => {
     const html = renderIssueDetails(quiet({
       todos: todos("done", "pending"), testPlan: { cases: ruleCases, constraints: { mustNotTouch: [], reuse: ["x"], redLines: [] } },
-      indicators: [indicator("ci", "CI", "Passing"), indicator("quality", "Quality", "Passing")], labels: ["feature"],
+      indicators: [indicator("ci", "CI", "Passing"), indicator("quality", "Quality", "Passing")],
+      manualGates: [{ ...gate("a", false), approvedBy: "admin", approvedAt: "2026-10-14T12:00:00Z" }, gate("b", false, false)],
     }));
-    for (const key of ["acceptance-criteria", "todos", "constraints", "relationships", "indicator-ci", "indicator-quality", "issue-fields", "source-labels"]) {
+    for (const key of ["acceptance-criteria", "todos", "constraints", "manual-gates"]) {
+      expect(sectionOf(html, key)).not.toBe("");
+      expect(isOpen(html, key)).toBe(true);
+    }
+    for (const key of ["indicator-ci", "indicator-quality"]) {
       expect(sectionOf(html, key)).not.toBe("");
       expect(isOpen(html, key)).toBe(false);
     }
     const fallback = renderIssueDetails(rolled({ testPlan: { cases: ruleCases.slice(0, 2), constraints: { mustNotTouch: [], reuse: [], redLines: [] } } }));
     expect(sectionOf(fallback, "test-plan")).not.toBe("");
-    expect(isOpen(fallback, "test-plan")).toBe(false);
+    expect(isOpen(fallback, "test-plan")).toBe(true);
   });
 
-  test("AC-26: Item facts starts open and shows its facts", () => {
+  test("AC-26: Item facts shows its facts", () => {
     const html = renderIssueDetails(quiet({ activity: "Running verification", duration: "3m 12s" }));
-    expect(isOpen(html, "item-facts")).toBe(true);
-    expect(sectionOf(html, "item-facts")).toContain("Current step");
-    expect(sectionOf(html, "item-facts")).toContain("Running verification");
+    expect(factsOf(html)).toEqual(["Current step", "Duration"]);
+    expect(html).toContain("<dt>Current step</dt><dd>Running verification</dd>");
   });
 
   test("AC-36.1: Constraints is a section of its own, outside any Test plan", () => {
@@ -2851,37 +2690,7 @@ describe("Summary sections", () => {
   });
 });
 
-describe("the Needs attention filter markup", () => {
-  const crit = (id: string, over: Partial<{ approved: boolean; manual: boolean; tests: number }>) => ({
-    id, text: `Text ${id}`, approved: over.approved ?? false, manual: over.manual ?? false, baseSatisfiedReason: null,
-    tests: Array.from({ length: over.tests ?? 0 }, (_, i) => ({ name: `t${i}`, file: "tests/a.test.ts", line: 1, description: null, sourceUrl: null })),
-  });
-  const mixed = [
-    crit("AC-A", { approved: true }), crit("AC-B", { tests: 1 }), crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 }),
-    crit("AC-E", { manual: true }), crit("AC-F", { manual: true, approved: true }), crit("AC-G", { approved: true }),
-  ];
-
-  test("AC-1.1 and AC-10.1: starts with the filter off, every criterion listed, and counts the 5 needing attention", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: mixed });
-    for (const id of ["A", "B", "C", "D", "E", "F", "G"]) expect(html).toContain(`Text AC-${id}`);
-    expect(html).toContain('aria-pressed="false"');
-    expect(html).toMatch(/Needs attention \((<!-- -->)?5(<!-- -->)?\)/);
-    expect(html).not.toContain("No criteria need attention");
-  });
-
-  test("AC-10.2: counts distinct criteria", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-C", {}), crit("AC-D", { approved: true, tests: 2 })] });
-    expect(html).toMatch(/Needs attention \((<!-- -->)?1(<!-- -->)?\)/);
-  });
-
-  test("AC-12.1: says none need attention while still listing the criteria", () => {
-    const html = renderIssueDetails({ ...parent, acceptanceCriteria: [crit("AC-D", { approved: true, tests: 1 }), crit("AC-F", { manual: true, approved: true })] });
-    expect(html).toContain("No criteria need attention");
-    expect(html).toMatch(/Needs attention \((<!-- -->)?0(<!-- -->)?\)/);
-    expect(html).toContain("Text AC-D");
-    expect(html).toContain("Text AC-F");
-  });
-
+describe("the acceptance criteria list", () => {
   test("AC-12.4: no criteria keeps the existing empty message", () => {
     const html = renderIssueDetails({ ...parent, acceptanceCriteria: [] });
     expect(html).toContain("No acceptance criteria recorded.");
@@ -2889,19 +2698,7 @@ describe("the Needs attention filter markup", () => {
   });
 });
 
-describe("jump links in the item panel's Summary", () => {
-  const linkRowOf = (html: string) => html.match(/<nav class="summary-links"[^>]*>[\s\S]*?<\/nav>/)?.[0] ?? "";
-  const textOf = (markup: string) => markup.replaceAll(/<[^>]*>/g, "").replaceAll("&amp;", "&").replaceAll("&lt;", "<").replaceAll("&gt;", ">").trim();
-  const anchorsOf = (html: string) => [...linkRowOf(html).matchAll(/<a href="#([^"]*)"[^>]*>([\s\S]*?)<\/a>/g)].map((match) => ({ href: match[1]!, label: textOf(match[2]!) }));
-  /** The name in the heading of the top-level disclosure that carries this id on its own opening tag, else null. */
-  const titleOfId = (html: string, id: string, key: string) => {
-    const section = sectionOf(html, key);
-    if (!(section.split(">")[0] ?? "").includes(` id="${id}"`)) return null;
-    const title = section.match(/<span class="summary-title">([\s\S]*?)<\/span>/);
-    return title ? textOf(title[1]!) : null;
-  };
-  const idCount = (html: string, id: string) => html.split(`id="${id}"`).length - 1;
-  const one = { id: "one", repository: "sample", number: 1, title: "One", url: null, satisfied: false };
+describe("ids in the item panel", () => {
   const minimal = (extra: Partial<IssueCardViewModel> = {}): IssueCardViewModel => ({
     ...parent, labels: [], issueType: null, issueFields: [], todos: null, indicators: [], blocked: false, reason: null, activity: null, cost: null, duration: null,
     parent: null, children: [], dependencies: [], manualGates: [], ...extra,
@@ -2915,38 +2712,6 @@ describe("jump links in the item panel's Summary", () => {
     manualGates: [{ stageId: "review", kind: "board", gateId: null, required: true, waiting: true, approvedBy: null, approvedAt: null }],
     testPlan: { cases: [{ id: "T1", criterionId: "AC-404", kind: "behaviour", proves: "strays" }], constraints: { mustNotTouch: ["x"], reuse: [], redLines: [] } },
   });
-  const allLabels = ["Blocking reason", "Item facts", "Relationships", "CI", "Manual gate approvals", "Todos", "Acceptance criteria", "Constraints", "Test plan", "Issue type and fields", "Source labels"];
-
-  test("AC-1.1: one labelled row opens the Summary panel, before the status line", () => {
-    const html = renderIssueDetails(everything);
-    expect(html.split("data-summary-links").length - 1).toBe(1);
-    const summary = html.slice(html.indexOf('data-detail-panel="summary"'), html.indexOf('data-detail-panel="conversation"'));
-    expect(summary).toContain('<nav class="summary-links" aria-label="Jump to a section"');
-    expect(summary.indexOf("data-summary-links")).toBeLessThan(summary.indexOf("details-status"));
-    expect(html.slice(html.indexOf('data-detail-panel="conversation"'))).not.toContain("data-summary-links");
-  });
-
-  test("AC-2.1, AC-4.1, AC-10.2: every section has one link to its single id, labelled with its heading", () => {
-    const html = renderIssueDetails(everything);
-    const anchors = anchorsOf(html);
-    expect(anchors.map((anchor) => anchor.label)).toEqual(allLabels);
-    expect(new Set(anchors.map((anchor) => anchor.href)).size).toBe(anchors.length);
-    for (const anchor of anchors) expect(idCount(html, anchor.href)).toBe(1);
-    expect(html.split('class="summary-section').length - 1).toBe(allLabels.length);
-    // Each link resolves to the section it is named for: its target key and its heading are both written out here.
-    const expected: Record<string, string> = {
-      "blocking-reason": "Blocking reason", "item-facts": "Item facts", relationships: "Relationships", "indicator-ci": "CI", "manual-gates": "Manual gate approvals",
-      todos: "Todos", "acceptance-criteria": "Acceptance criteria", constraints: "Constraints", "test-plan": "Test plan", "issue-fields": "Issue type and fields", "source-labels": "Source labels",
-    };
-    const targets = anchors.map((anchor) => ({ key: anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length), title: titleOfId(html, anchor.href, anchor.href.slice(anchor.href.indexOf("-section-") + "-section-".length)), label: anchor.label }));
-    for (const target of targets) {
-      expect(target.title).toBe(target.label);
-      expect(expected[target.key]).toBe(target.label);
-    }
-    expect(targets.map((target) => target.key).sort()).toEqual(Object.keys(expected).sort());
-    expect(linkRowOf(html)).toMatch(/^<nav class="summary-links" aria-label="[^"]+"/);
-    expect(headingOf(html, "todos")).toContain("Todos");
-  });
 
   test("AC-2.2: two panels in one page never share an id", () => {
     const html = `${renderIssueDetails(everything)}${renderIssueDetails({ ...everything, id: "other", number: 42 })}`;
@@ -2958,35 +2723,6 @@ describe("jump links in the item panel's Summary", () => {
       expect(own.filter((id, index) => own.indexOf(id) !== index)).toEqual([]);
     }
     expect(ids.filter((id, index) => ids.indexOf(id) !== index)).toEqual([]);
-    for (const dialog of dialogs) for (const anchor of anchorsOf(dialog)) {
-      expect(dialog).toContain(`id="${anchor.href}"`);
-      expect(ids.filter((id) => id === anchor.href).length).toBe(1);
-    }
-  });
-
-  test("AC-3.1: an item with few sections lists only those", () => {
-    expect(anchorsOf(renderIssueDetails(minimal())).map((anchor) => anchor.label)).toEqual(["Acceptance criteria"]);
-  });
-
-  test("AC-3.2: a roll-up has no Acceptance criteria link", () => {
-    const html = renderIssueDetails(minimal({ labels: ["web"], children: [one] }));
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships", "Source labels"]);
-    expect(html).not.toContain('data-summary-section="acceptance-criteria"');
-  });
-
-  test("AC-3.3: the smallest representable Summary (a one-child roll-up, which always has Relationships) shows a one-link row, never an empty one", () => {
-    const html = renderIssueDetails(minimal({ children: [one] }));
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toEqual(["Relationships"]);
-  });
-
-  test("AC-4.2: a user-provided section name is escaped in its link", () => {
-    const title = "<b>x</b> & Averyveryverylongwordaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-    const html = renderIssueDetails(minimal({ indicators: [indicator(title)] }));
-    expect(linkRowOf(html)).not.toContain("<b>");
-    expect(linkRowOf(html)).toContain("&lt;b>x&lt;/b> &amp; Averyvery");
-    expect(anchorsOf(html).map((anchor) => anchor.label)).toContain(title);
-    const anchor = anchorsOf(html).find((candidate) => candidate.label === title)!;
-    expect(titleOfId(html, anchor.href, "indicator-ci")).toBe(title);
   });
 });
 
@@ -3012,81 +2748,86 @@ describe("Approval needed", () => {
   const blocked = item("blocked", 7, { state: "blocked", tone: "danger", blocked: true, reason: "Checks failed." });
   const followUp = item("follow", 8, { manualGates: [{ stageId: "follow-up", gateId: "followUps", kind: "follow-up", required: true, waiting: true, approvedBy: null, approvedAt: null, notes: ["Announce it."] }] });
   const question = { id: "q1", issueId: "asked", repository: "sample", repositoryColor: 1, issueNumber: 9, issueTitle: "Asked", prompt: "Which one?", reason: "Needs a choice", options: [], allowFreeText: true };
-  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+  const needsYouOf = (html: string) => html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
   const rowsOf = (html: string) => needsYouOf(html).split("<li ").slice(1).map((row) => `<li ${row}`);
+  const bannerOf = (html: string) => html.slice(html.indexOf("data-approval-banner"), html.indexOf("</section>", html.indexOf("data-approval-banner")));
   const board = (needsYou: IssueCardViewModel[], account: typeof superuser | typeof reader = superuser, questions: unknown[] = []) =>
     renderDashboard({ ...dashboard, needsYou, questions: questions as never, account, selectedIssue: null, stages: dashboard.stages });
-  const rowClasses = (html: string) => rowsOf(html).map((row) => /needs-you-item--(approval|follow-up|question)/.exec(row)?.[1] ?? "stopped");
+  const rowClasses = (html: string) => rowsOf(html).map((row) => /needs-you-item--(blocked|approval|follow-up|question)/.exec(row)?.[1]);
 
-  test("an approval row is headed Approval needed, has the approval marker and no stop marker", () => {
+  test("an approval card is marked Approval needed and edged as waiting for a person; a stop is marked Blocked and edged as stopped", () => {
     const rows = rowsOf(board([approving("a", 1), blocked]));
     const row = rows.find((candidate) => candidate.includes("needs-you-item--approval"))!;
-    expect(row).toContain("Approval needed");
-    expect(row).toContain('class="needs-you-approval" aria-hidden="true"');
-    expect(row).not.toContain("andon--stop");
-    expect(rows.find((candidate) => candidate.includes("#7"))).toContain("andon andon--stop");
+    expect(row).toContain('<span class="needs-you-kind needs-you-kind--approval">Approval needed</span>');
+    expect(row).toContain("needs-you-card--input");
+    expect(row).not.toContain("needs-you-card--blocked");
+    const stop = rows.find((candidate) => candidate.includes("#7"))!;
+    expect(stop).toContain('<span class="needs-you-kind needs-you-kind--blocked">Blocked</span>');
+    expect(stop).toContain("needs-you-card--blocked");
   });
 
-  test("approval rows come first, whatever the order of needsYou", () => {
-    const html = board([blocked, followUp, approving("a", 1), approving("b", 2, "entry")], superuser, [question]);
-    expect(rowClasses(html)).toEqual(["approval", "approval", "stopped", "follow-up", "question"]);
-    expect(rowClasses(board([blocked, approving("a", 1)]))[0]).toBe("approval");
+  test("stops come first, then questions, approvals and follow-ups, whatever the order of needsYou", () => {
+    const html = board([followUp, approving("a", 1), blocked, approving("b", 2, "entry")], superuser, [question]);
+    expect(rowClasses(html)).toEqual(["blocked", "question", "approval", "approval", "follow-up"]);
   });
 
   test("an approval item counts once, and each kind adds once", () => {
     const one = board([approving("a", 1)]);
     expect(one).toContain('data-count="1"');
-    expect(one).toContain("(1)");
+    expect(one).toContain('<span class="needs-you-count" data-needs-you-count="true">1</span>');
     expect(rowsOf(one)).toHaveLength(1);
-    expect(one).toContain("<strong>1</strong> needs you");
     const all = board([approving("a", 1), approving("b", 2, "entry"), blocked, followUp], superuser, [question]);
     expect(all).toContain('data-count="5"');
-    expect(all).toContain("(5)");
-    expect(all).toContain("<strong>5</strong> need you");
+    expect(all).toContain('<span class="needs-you-count" data-needs-you-count="true">5</span>');
     expect(rowsOf(all)).toHaveLength(5);
   });
 
-  test("a superuser's row has a primary Approve button whose form carries the gate, and the head only for protected paths", () => {
-    const field = (row: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(row)?.[1];
+  test("a superuser's banner has a primary Approve button whose form carries the gate, and the head only for protected paths; the card has none", () => {
+    const field = (html: string, name: string) => new RegExp(`name="${name}" value="([^"]*)"`).exec(html)?.[1];
     for (const [kind, gateId, head] of [["protected-paths", "protectedPaths", "a1a1a1"], ["configured", "protectedPaths", undefined], ["entry", "entry-approval", undefined], ["board", undefined, undefined]] as const) {
-      const row = rowsOf(board([approving("a", 1, kind)]))[0]!;
-      expect(row).toContain('action="/manual-gates/approve"');
-      expect(row).toMatch(/<button type="submit" class="approval-approve action-button action-button--primary">Approve<\/button>/);
-      expect(row).not.toContain("action-button--secondary\">Approve");
-      expect(field(row, "csrf")).toBe("csrf-token");
-      expect(field(row, "issueId")).toBe("a");
-      expect(field(row, "stageId")).toBe("review");
-      expect(field(row, "gateId")).toBe(gateId);
-      expect(field(row, "headSha")).toBe(head);
+      const banner = bannerOf(renderIssueDetails(approving("a", 1, kind), true));
+      expect(banner).toContain('action="/manual-gates/approve"');
+      expect(banner).toMatch(/<button type="submit" class="approval-approve action-button action-button--primary">Approve<\/button>/);
+      expect(field(banner, "csrf")).toBe("csrf-token");
+      expect(field(banner, "issueId")).toBe("a");
+      expect(field(banner, "stageId")).toBe("review");
+      expect(field(banner, "gateId")).toBe(gateId);
+      expect(field(banner, "headSha")).toBe(head);
+      expect(rowsOf(board([approving("a", 1, kind)]))[0]).not.toContain("<form");
     }
   });
 
-  test("the row names the reason, the matched files as text and links the change request", () => {
-    const row = rowsOf(board([item("a", 1, { approval: approval("protected-paths", { paths: ["quality/<script>x</script>.yml"] }) })]))[0]!;
+  test("the card names the reason; the banner lists the matched files as text and links the change request", () => {
+    const issue = item("a", 1, { approval: approval("protected-paths", { paths: ["quality/<script>x</script>.yml"] }) });
+    const row = rowsOf(board([issue]))[0]!;
     expect(row).toContain("modifies protected files");
-    expect(row).toContain("quality/&lt;script>x&lt;/script>.yml");
-    expect(row).not.toContain("<script>x</script>");
-    expect(row).toContain('<a href="https://example.com/pull/5"');
-    expect(rowsOf(board([approving("b", 2, "entry")]))[0]).not.toContain("<a href=\"https://");
+    expect(row).not.toContain("quality/");
+    const banner = bannerOf(renderIssueDetails(issue, true));
+    expect(banner).toContain("quality/&lt;script>x&lt;/script>.yml");
+    expect(banner).not.toContain("<script>x</script>");
+    expect(banner).toContain('<a href="https://example.com/pull/5"');
+    expect(bannerOf(renderIssueDetails(approving("b", 2, "entry"), true))).not.toContain("<a href=\"https://");
   });
 
-  test("a user who is not a superuser sees the reason and that a superuser must approve, with no Approve button", () => {
+  test("a user who is not a superuser sees the reason on the card, and on the banner that a superuser must approve, with no Approve button", () => {
     for (const kind of ["protected-paths", "configured", "entry", "board"] as const) {
       const row = rowsOf(board([approving("a", 1, kind)], reader))[0]!;
       expect(row).toContain("Approval needed");
       expect(row).toContain(approval(kind).reason);
-      expect(row).toMatch(/a superuser must approve/i);
-      expect(row).not.toContain('action="/manual-gates/approve"');
-      expect(row).not.toContain(">Approve</button>");
+      const banner = bannerOf(renderIssueDetails(approving("a", 1, kind), false));
+      expect(banner).toMatch(/a superuser must approve/i);
+      expect(banner).not.toContain('action="/manual-gates/approve"');
+      expect(banner).not.toContain(">Approve</button>");
     }
   });
 
-  test("a waiting Follow-ups acknowledgement stays a follow-up row, with no banner", () => {
+  test("a waiting Follow-ups acknowledgement stays a follow-up card, with no banner, and its Done is on the item page", () => {
     const html = renderDashboard({ ...dashboard, needsYou: [followUp], questions: [], selectedIssue: followUp, account: superuser });
     expect(rowClasses(html)).toEqual(["follow-up"]);
-    expect(needsYouOf(html)).toContain(">Done</button>");
+    expect(rowsOf(html)[0]).toContain("Announce it.");
     expect(html).not.toContain("Approval needed");
     expect(html).not.toContain("data-approval-banner");
+    expect(renderIssueDetails(followUp, true)).toContain('class="manual-gate-approve action-button action-button--secondary">Done</button>');
   });
 
   test("the item page shows the banner before the Item facts, with the same reason, files and link, and Approve for a superuser", () => {
@@ -3100,7 +2841,7 @@ describe("Approval needed", () => {
     expect(banner).toContain('<a href="https://example.com/pull/5"');
     expect(banner).toMatch(/class="approval-approve action-button action-button--primary">Approve<\/button>/);
     expect(banner).toContain('name="headSha" value="a1a1a1"');
-    const facts = html.indexOf('data-summary-section="item-facts"');
+    const facts = html.indexOf('data-item-facts="true"');
     expect(facts).toBeGreaterThan(-1);
     expect(html.indexOf("data-approval-banner")).toBeLessThan(facts);
     const summary = html.indexOf('data-detail-panel="summary"');
@@ -3123,7 +2864,7 @@ describe("Approval needed", () => {
     }
   });
 
-  test("the board card shows an Approval needed badge, no stop marker, and still filters as Needs you", () => {
+  test("the board card shows an Approval needed badge, no stop marker, and filters as Needs attention", () => {
     const card = (issue: IssueCardViewModel) => {
       const html = renderDashboard({ ...dashboard, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], needsYou: [], questions: [] });
       const start = html.indexOf(`data-issue-id="${issue.id}"`);
@@ -3133,7 +2874,7 @@ describe("Approval needed", () => {
     const withApproval = card(approving("a", 1));
     expect(withApproval).toContain('class="approval-badge">Approval needed</span>');
     expect(withApproval).not.toContain("andon--stop");
-    expect(withApproval).toContain('data-board-state="needs-you"');
+    expect(withApproval).toContain('data-board-state="attention"');
     expect(card(item("q", 2, { needsAttention: false, waiting: { kind: "queued", reason: "repo slots 1/1 busy" } as never }))).not.toContain("Approval needed");
     expect(card(item("g", 3, { needsAttention: false }))).not.toContain("Approval needed");
     const stopped = card(blocked);
@@ -3144,7 +2885,7 @@ describe("Approval needed", () => {
 
   test("the approval styles use only CSS variables for colour", () => {
     const rules = dashboardCss.split("}").filter((rule) => rule.includes("approval")).map((rule) => `${rule}}`);
-    for (const selector of ["needs-you-approval", "needs-you-item--approval", "approval-banner", "approval-badge"]) {
+    for (const selector of ["approval-banner", "approval-badge"]) {
       expect(rules.some((rule) => rule.includes(`.${selector}`))).toBe(true);
     }
     for (const rule of rules) {

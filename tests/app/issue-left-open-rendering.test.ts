@@ -51,9 +51,9 @@ test("the Needs you list and the dashboard card show the reason", async () => {
   const model = dashboardViews(service).dashboard("csrf");
   expect(model.needsYou.map((card) => [card.number, card.reason])).toEqual([[1, REASON]]);
   const html = renderDashboard(model);
-  const start = html.indexOf('<section class="needs-you"');
+  const start = html.indexOf('class="needs-you-menu');
   expect(start).toBeGreaterThan(-1);
-  const needsYou = html.slice(start, html.indexOf("</section>", start));
+  const needsYou = html.slice(start, html.indexOf("</details>", start));
   expect(needsYou).toContain("Shipped but open");
   // The list says what happened in plain words; the full reason stays on the card.
   expect(needsYou).toContain(fallbackSentence("needs-intervention"));

@@ -97,15 +97,17 @@ async function fleet() {
 
 const byName = (rows: readonly ReportMachineRow[]) => Object.fromEntries(rows.map((row) => [row.name, row]));
 
-/** The machines section of the Reports page as rows of cell texts, header row first. */
+/** The Machines panel of the Reports page as rows of figure texts, one per machine card, with the figures' names first. */
 function page(report: ReturnType<typeof buildReport>) {
   const html = renderToString(<Reports report={report} />);
-  const start = html.indexOf('<section class="report-section" aria-labelledby="report-machines">');
+  const start = html.indexOf('data-fold-panel="report-machines"');
   expect(start).toBeGreaterThan(-1);
   const section = html.slice(start, html.indexOf("</section>", start));
   const text = (cell: string) => cell.replace(/<[^>]+>/g, "").trim();
-  const rows = [...section.matchAll(/<tr[^>]*>(.*?)<\/tr>/gs)].map((row) => [...row[1]!.matchAll(/<t[hd][^>]*>(.*?)<\/t[hd]>/gs)].map((cell) => text(cell[1]!)));
-  return { html: section, header: rows[0] ?? [], rows: rows.slice(1), byName: Object.fromEntries(rows.slice(1).map((row) => [row[0]!, row])) };
+  const cards = [...section.matchAll(/<article class="report-provider report-machine">(.*?)<\/article>/gs)].map((card) => card[1]!);
+  const rows = cards.map((card) => [text(/<h3>(.*?)<\/h3>/s.exec(card)![1]!), ...[...card.matchAll(/<dd>(.*?)<\/dd>/gs)].map((cell) => text(cell[1]!))]);
+  const header = cards[0] ? ["Machine", ...[...cards[0].matchAll(/<dt>(.*?)<\/dt>/gs)].map((cell) => text(cell[1]!))] : [];
+  return { html: section, header, rows, byName: Object.fromEntries(rows.map((row) => [row[0]!, row])) };
 }
 
 describe("the Reports machines: steps (AC-1)", () => {
@@ -127,11 +129,11 @@ describe("the Reports machines: steps (AC-1)", () => {
     expect(counts("all")).toEqual({ pi: 6, solo: 1 });
   });
 
-  test("AC-1.3 the page has a table with one row per machine and its step count", async () => {
+  test("AC-1.3 the page has a card per machine with its step count", async () => {
     const w = await fleet();
     const machines = page(w.report());
-    expect(machines.html).toContain('id="report-machines"');
-    expect(machines.html).toContain('<table class="report-table report-table--machines">');
+    expect(machines.html).toContain('id="report-machines-heading"');
+    expect(machines.html.match(/<article class="report-provider report-machine">/g)).toHaveLength(3);
     expect(machines.header).toEqual(["Machine", "Steps", "Run time", "Failed", "Lost with the worker", "Average wait for a worker"]);
     expect(machines.rows.map((row) => [row[0], row[1]])).toEqual([["Coordinator", "3"], ["old-box", "2"], ["pi", "4"]]);
   });
@@ -157,7 +159,7 @@ describe("the Reports machines: steps (AC-1)", () => {
       const machines = page(w.report());
       expect(machines.html).toContain('<p class="report-empty">Nothing recorded in this period.</p>');
       expect(machines.rows).toEqual([]);
-      expect(machines.html).not.toContain("<table");
+      expect(machines.html).not.toContain('class="report-provider report-machine"');
     }
   });
 });

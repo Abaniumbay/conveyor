@@ -3,7 +3,9 @@ export function quotaCountdown(resetAtMs: number, nowMs = Date.now()): { stale: 
   const minutes = Math.floor((resetAtMs - nowMs) / 60000);
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor((minutes % 1440) / 60);
-  return { stale: false, text: `resets in ${days}d ${hours}h ${minutes % 60}m` };
+  // Leading zero parts are left out: "resets in 2h 9m", never "0d 2h 9m".
+  const parts = [days ? `${days}d` : "", days || hours ? `${hours}h` : "", `${minutes % 60}m`].filter(Boolean);
+  return { stale: false, text: `resets in ${parts.join(" ")}` };
 }
 
 /** Updates one quota window element's countdown, value and accessible label. */

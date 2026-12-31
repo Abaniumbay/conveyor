@@ -1,5 +1,5 @@
 // The dashboard's normalized live model: entities keyed by id, sent once as a snapshot and then
-// kept current by patches. Views (board columns, Needs you, Graph) are derived from it by the
+// kept current by patches. Views (board columns, Needs you, Recent) are derived from it by the
 // client. This module has no server-only imports, so the browser application shares it.
 
 import { z } from "zod";
@@ -7,7 +7,6 @@ import { z } from "zod";
 import type {
   ActiveRunViewModel,
   DashboardViewModel,
-  GraphViewModel,
   HarnessQuotaViewModel,
   IssueCardViewModel,
   QuestionViewModel,
@@ -68,11 +67,10 @@ export interface DashboardModel {
   repositories: Record<string, RepositoryDashboardSummary>;
   /** Superuser only. */
   restrictedRepositories: Record<string, RestrictedRepositoryDashboardSummary>;
-  graph: GraphViewModel;
   system: DashboardSystem;
 }
 
-export const DASHBOARD_ENTITIES = ["item", "stage", "question", "repository", "restrictedRepository", "graph", "system"] as const;
+export const DASHBOARD_ENTITIES = ["item", "stage", "question", "repository", "restrictedRepository", "system"] as const;
 export type DashboardEntity = (typeof DASHBOARD_ENTITIES)[number];
 
 /** Entities sent only to superuser sessions. */
@@ -85,7 +83,7 @@ const COLLECTIONS = {
   repository: "repositories",
   restrictedRepository: "restrictedRepositories",
 } as const satisfies Partial<Record<DashboardEntity, keyof DashboardModel>>;
-const SINGLETONS = { graph: "graph", system: "system" } as const satisfies Partial<Record<DashboardEntity, keyof DashboardModel>>;
+const SINGLETONS = { system: "system" } as const satisfies Partial<Record<DashboardEntity, keyof DashboardModel>>;
 
 /** One change to the live model. An upsert of a known entity carries only its changed fields. */
 export const dashboardPatchSchema = z.object({
@@ -116,7 +114,6 @@ const modelShape = z.object({
   questions: z.record(z.string(), z.record(z.string(), z.unknown())),
   repositories: z.record(z.string(), z.record(z.string(), z.unknown())),
   restrictedRepositories: z.record(z.string(), z.record(z.string(), z.unknown())),
-  graph: z.object({ nodes: z.array(z.unknown()), relationships: z.array(z.unknown()) }).passthrough(),
   system: z.record(z.string(), z.unknown()),
 }).strict();
 
@@ -173,7 +170,6 @@ export function normalizeDashboard(board: DashboardViewModel, facts: { conversat
     questions: Object.fromEntries(board.questions.map((question) => [question.id, question])),
     repositories: Object.fromEntries(board.repositories.map((repository) => [repository.id, repository])),
     restrictedRepositories: Object.fromEntries(board.restrictedRepositories.map((repository) => [repository.id, repository])),
-    graph: board.graph,
     system: {
       title: board.title,
       updatedAt: board.updatedAt,

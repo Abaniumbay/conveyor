@@ -236,6 +236,18 @@ export interface AcceptanceCriterion {
 }
 
 /** Render stable, single-line checklist entries that can be reordered safely. */
+/**
+ * What the item is, as its author or Conveyor's description wrote it: the body without the blocks Conveyor
+ * keeps for delivery (criteria, refinement, test plan, …) and without HTML comments, which the source hides.
+ */
+export function itemDescription(body: string): string {
+  const withoutBlocks = body.replace(
+    /^[ \t]*<!-- conveyor:([a-z-]+):start -->[ \t]*\r?\n([\s\S]*?)^[ \t]*<!-- conveyor:\1:end -->[ \t]*(?:\r?\n|$)/gm,
+    (_block, name: string, content: string) => name === "description" ? content : "",
+  );
+  return withoutBlocks.replace(/<!--[\s\S]*?-->/g, "").replace(/\r\n?/g, "\n").replace(/\n[ \t]*(?:\n[ \t]*)+\n/g, "\n\n").trim();
+}
+
 export function formatAcceptanceCriteria(criteria: readonly AcceptanceCriterion[]): string {
   const ids = new Set<string>();
   return criteria.map(({ id, text, completed = false, detail }) => {
