@@ -9,8 +9,9 @@ import { agentEgressFor } from "../../src/isolation/agent-egress";
 import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { MAX_SOCKET_PATH, type EgressInput } from "../../src/isolation/run-network";
 import { agentFilesystemPlan } from "../../src/isolation/sandbox";
-import { startScriptLaunch, type ScriptLaunch } from "../../src/isolation/script-network";
+import { startRunForwards, startScriptLaunch, type ScriptLaunch } from "../../src/isolation/script-network";
 import { bwrapUnavailableReason } from "../support/bwrap";
+import { fakeBwrap } from "../support/fake-vanishing-bwrap";
 import { itemConfig } from "../support/item-world";
 import { startRelayUpstream } from "../support/relay-upstream";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
@@ -108,6 +109,13 @@ async function directory(prefix: string, socketPath?: string): Promise<string> {
 }
 
 const env = () => ({ PATH: process.env.PATH ?? "" });
+
+/** The data socket of another script launch whose run directory lies under the plan's artifacts folder, so the plan's mounts show it. */
+async function otherLaunchSocket(base: { artifacts: string }, name: string): Promise<string> {
+  const forwards = await startRunForwards(path.join(base.artifacts, name), { httpsHosts: [] });
+  cleanups.push(() => forwards.close().catch(() => undefined));
+  return forwards.dataSocket;
+}
 
 /** A prepared plan over fresh workspace/artifacts/home/scratch directories under `base`. */
 async function plan(base?: string, command = process.execPath) {
@@ -383,11 +391,12 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
   });
 
   test("a Unix socket that the prepared mounts would show, the MCP socket included, is masked from the script", async () => {
-    const root = await directory("conveyor-mask-", "artifacts/mcp.sock");
+    const root = await directory("conveyor-mask-", "artifacts/neighbour/data.sock");
     const base = await plan(root);
     const mcpSocket = mcpSocketPath(base.artifacts);
     const other = path.join(base.workspace, "other.sock");
-    const servers = [await listenUnix(mcpSocket, "mcp"), await listenUnix(other, "other")];
+    const neighbour = await otherLaunchSocket(base, "neighbour");
+    const servers = [await listenUnix(mcpSocket, "mcp"), await listenUnix(other, "other"), await listenUnix(path.join(path.dirname(neighbour), "probe.sock"), "neighbour")];
     const egress = agentEgressFor(config({ allowLoopbackMcp: true, httpsHosts: [] }, root, "127.0.0.1:45555"), "app", {})!;
     expect(egress.mcp?.socket).toBe(mcpSocket);
     const talk = `
@@ -397,10 +406,45 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
         connection.on("connect", () => { connection.destroy(); resolve("connected"); });
         connection.on("error", () => resolve("error"));
       });
-      (async () => { console.log(JSON.stringify([await reach(process.argv[1]), await reach(process.argv[2])])); process.exit(0); })();
+      (async () => { console.log(JSON.stringify([await reach(process.argv[1]), await reach(process.argv[2]), await reach(process.argv[3])])); process.exit(0); })();
     `;
-    expect(JSON.parse((await run(await launch(egress, talk, [mcpSocket, other], { base }))).stdout)).toEqual(["error", "error"]);
-    expect(servers.map((server) => server.connections())).toEqual([0, 0]);
+    expect(JSON.parse((await run(await launch(egress, talk, [mcpSocket, other, neighbour], { base }))).stdout)).toEqual(["error", "error", "error"]);
+    expect(servers.map((server) => server.connections())).toEqual([0, 0, 0]);
+  });
+
+  test("a masked socket that vanishes while bubblewrap sets up the mounts is left out and the script runs; the sockets that stay are still masked", async () => {
+    const root = await directory("conveyor-gone-", "artifacts/vanishing/data.sock");
+    const base = await plan(root);
+    const vanishing = await otherLaunchSocket(base, "vanishing");
+    const staying = await otherLaunchSocket(base, "staying");
+    const fake = await fakeBwrap(path.join(root, "fake"), { vanish: [vanishing] });
+    const started = await startScriptLaunch({
+      directory: await networkDirectory(), egress: { httpsHosts: [] }, filesystem: base.plan,
+      argv: [process.execPath, "-e", 'console.log("ran")'], env: { PATH: `${path.dirname(fake.executable)}:${process.env.PATH ?? ""}` },
+    });
+    cleanups.push(() => started.close());
+    expect(await run(started)).toMatchObject({ code: 0, stdout: "ran" });
+    const calls = await fake.calls();
+    expect(calls.length).toBeGreaterThan(1);
+    const last = calls.at(-1)!;
+    expect(last).toContain(`--ro-bind /dev/null ${staying}`);
+    expect(last).not.toContain(vanishing);
+    expect(calls[0]).toContain(`--ro-bind /dev/null ${vanishing}`);
+  });
+
+  test("a bubblewrap failure that is not a vanished mask ends the script launch with bubblewrap's own message and releases its socket", async () => {
+    const root = await directory("conveyor-fail-");
+    const base = await plan(root);
+    const failure = "bwrap: Can't find source path /does/not/exist: No such file or directory";
+    const fake = await fakeBwrap(path.join(root, "fake"), { failure });
+    const networkPath = await networkDirectory();
+    const error = await startScriptLaunch({
+      directory: networkPath, egress: { httpsHosts: [] }, filesystem: base.plan,
+      argv: [process.execPath, "-e", ""], env: { PATH: `${path.dirname(fake.executable)}:${process.env.PATH ?? ""}` },
+    }).then(() => undefined, (failed: unknown) => failed);
+    expect((error as Error).message).toContain("Can't find source path /does/not/exist: No such file or directory");
+    expect(await fake.calls()).toHaveLength(1);
+    expect(existsSync(path.join(networkPath, "data.sock"))).toBe(false);
   });
 
   test("AC-6.1: a relay in the policy starts no relay, forwards no relay port and sets no relay variables", async () => {

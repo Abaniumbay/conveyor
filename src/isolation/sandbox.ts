@@ -309,23 +309,95 @@ export function agentFilesystemCommand(options: AgentFilesystemOptions, argv: re
  * Proves the namespace in a wrapped launch can be created before the agent command is started, by
  * running the same bubblewrap arguments around a no-op. Fails closed with an actionable message.
  */
-export function verifyAgentWrapper(launch: Pick<SandboxedCommand, "argv" | "env">, command?: string): void {
-  const separator = launch.argv.indexOf("--");
-  if (separator < 0) throw new Error("agent filesystem wrapper has no command separator");
-  let probe: ReturnType<typeof Bun.spawnSync>;
-  try {
-    probe = Bun.spawnSync([...launch.argv.slice(0, separator + 1), "/usr/bin/true"], { env: launch.env, stdout: "ignore", stderr: "pipe" });
-  } catch (error) {
-    throw new Error(`Cannot establish the agent filesystem wrapper: bubblewrap could not be started (${error instanceof Error ? error.message : String(error)}). Install bubblewrap and run \`conveyor doctor\`.`, { cause: error });
+export function verifyAgentWrapper(launch: Pick<SandboxedCommand, "argv" | "env">, command?: string): string[] {
+  if (launch.argv.indexOf("--") < 0) throw new Error("agent filesystem wrapper has no command separator");
+  let argv = withoutGoneMasks(launch.argv);
+  for (;;) {
+    const head = argv.slice(0, argv.indexOf("--") + 1);
+    let probe: ReturnType<typeof Bun.spawnSync>;
+    try {
+      probe = Bun.spawnSync([...head, "/usr/bin/true"], { env: launch.env, stdout: "ignore", stderr: "pipe" });
+    } catch (error) {
+      throw new Error(`Cannot establish the agent filesystem wrapper: bubblewrap could not be started (${error instanceof Error ? error.message : String(error)}). Install bubblewrap and run \`conveyor doctor\`.`, { cause: error });
+    }
+    if (probe.exitCode === 0) break;
+    const reported = probe.stderr?.toString() ?? "";
+    const recovered = withoutVanishedMask(argv, reported);
+    if (recovered) {
+      argv = recovered;
+      continue;
+    }
+    throw new Error(`Cannot establish the agent filesystem wrapper; no agent command was started. bubblewrap failed: ${reported.trim() || `exit ${probe.exitCode}`}. Allow unprivileged user, network and mount namespaces for bwrap and run \`conveyor doctor\`.`);
   }
-  if (probe.exitCode !== 0) {
-    throw new Error(`Cannot establish the agent filesystem wrapper; no agent command was started. bubblewrap failed: ${probe.stderr?.toString().trim() || `exit ${probe.exitCode}`}. Allow unprivileged user, network and mount namespaces for bwrap and run \`conveyor doctor\`.`);
-  }
-  if (command === undefined) return;
-  const present = Bun.spawnSync([...launch.argv.slice(0, separator + 1), "/usr/bin/test", "-x", command], { env: launch.env, stdout: "ignore", stderr: "ignore" });
+  if (command === undefined) return argv;
+  const present = Bun.spawnSync([...argv.slice(0, argv.indexOf("--") + 1), "/usr/bin/test", "-x", command], { env: launch.env, stdout: "ignore", stderr: "ignore" });
   if (present.exitCode !== 0) {
     throw new Error(`Agent command ${command} cannot be found inside the confined filesystem; no agent command was started. Set the runner's command to an installed executable (or its absolute path) that the service account can run, and run \`conveyor doctor\`.`);
   }
+  return argv;
+}
+
+/**
+ * What bubblewrap prints when a socket it masks with `--ro-bind /dev/null <socket>` is gone: the mount
+ * target no longer exists (`Can't create file at`), or it vanished while the mounts were being made.
+ */
+const VANISHED_MASK = [
+  /Can't bind mount \/oldroot\/dev\/null on (\S+): Unable to find "/g,
+  /Can't create file at (\S+): /g,
+];
+
+/** Whether bubblewrap's message names a mask target (a candidate for `withoutVanishedMask`). */
+export function reportsVanishedMask(stderr: string): boolean {
+  return VANISHED_MASK.some((pattern) => new RegExp(pattern.source).test(stderr));
+}
+
+/**
+ * The launch's arguments without the masks that bubblewrap's failure names, when each of them masks a
+ * path that is gone from the host: another run's socket removed while this launch was starting. Another
+ * failure, a path that is not a mask of this launch, or a masked path that still exists returns
+ * undefined, so the failure surfaces as bubblewrap reported it. Every recovery removes a mask, so
+ * retrying until it returns undefined is bounded by the number of masks.
+ */
+export function withoutVanishedMask(argv: readonly string[], stderr: string): string[] | undefined {
+  const named = new Set<string>();
+  for (const pattern of VANISHED_MASK) {
+    for (const match of stderr.matchAll(pattern)) {
+      const target = match[1] ?? "";
+      named.add(target);
+      if (target.startsWith("/newroot/")) named.add(target.slice("/newroot".length));
+    }
+  }
+  if (named.size === 0) return undefined;
+  const kept = withoutMasks(argv, (target) => named.has(target) && !existsSync(target));
+  return kept.length < argv.length ? kept : undefined;
+}
+
+/**
+ * A launch that shows the host's filesystem (`--dev-bind / /`) without the masks of paths that are gone from
+ * the host when it starts: bubblewrap would otherwise create a file, and the directories it needs, at a socket
+ * another run released. A launch with a prepared filesystem keeps every mask: its mask targets are paths of its own view.
+ */
+export function withoutGoneMasks(argv: readonly string[]): string[] {
+  const end = argv.indexOf("--");
+  const limit = end < 0 ? argv.length : end;
+  const hostView = argv.some((word, index) => index + 2 < limit && word === "--dev-bind" && argv[index + 1] === "/" && argv[index + 2] === "/");
+  return hostView ? withoutMasks(argv, (target) => !existsSync(target)) : [...argv];
+}
+
+/** The arguments without each `--ro-bind /dev/null <target>` (before the command) whose target `drop` accepts. */
+function withoutMasks(argv: readonly string[], drop: (target: string) => boolean): string[] {
+  const end = argv.indexOf("--");
+  const limit = end < 0 ? argv.length : end;
+  const kept: string[] = [];
+  for (let index = 0; index < argv.length; index += 1) {
+    const target = argv[index + 2];
+    if (index + 2 < limit && argv[index] === "--ro-bind" && argv[index + 1] === "/dev/null" && target !== undefined && drop(target)) {
+      index += 2;
+      continue;
+    }
+    kept.push(argv[index]!);
+  }
+  return kept;
 }
 
 function requireDirectory(value: string, description: string): string {
