@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { resolvePathEnvironment } from "../core/paths";
 import { startRunNetwork, type EgressInput } from "./run-network";
-import { agentFilesystemCommand, withoutGoneMasks } from "./sandbox";
+import { agentFilesystemCommand, withoutVanishedMask } from "./sandbox";
 
 export interface McpServerSpec {
   command: string;
@@ -65,52 +65,67 @@ export async function probeMcpServer(
     return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
   }
   const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
-  let child: ReturnType<typeof Bun.spawn>;
-  try {
-    child = Bun.spawn(withoutGoneMasks(launch.argv), { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  } catch (error) {
-    return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
-  }
-  const stderr = new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutSec * 1_000); });
-  const answered = (async (): Promise<"answered" | "closed"> => {
-    try {
-      (child.stdin as import("bun").FileSink).write(`${INITIALIZE}\n`);
-      await (child.stdin as import("bun").FileSink).flush();
-    } catch {
-      // The server already exited; its exit is reported below.
-    }
-    const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
-    const decoder = new TextDecoder();
-    let buffer = "";
-    while (true) {
-      const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
-      if (done) return "closed";
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() ?? "";
-      if (lines.some(answersInitialize)) return "answered";
-    }
-  })();
+  const start = (argv: string[]) => {
+    const child = Bun.spawn(argv, { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    const stderr = new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
+    const answered = (async (): Promise<"answered" | "closed"> => {
+      try {
+        (child.stdin as import("bun").FileSink).write(`${INITIALIZE}\n`);
+        await (child.stdin as import("bun").FileSink).flush();
+      } catch {
+        // The server already exited; its exit is reported below.
+      }
+      const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
+        if (done) return "closed";
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() ?? "";
+        if (lines.some(answersInitialize)) return "answered";
+      }
+    })();
+    return { child, stderr, answered };
+  };
+  let argv = launch.argv;
+  let run: ReturnType<typeof start>;
   try {
-    const outcome = await Promise.race([answered, timeout]);
-    if (outcome === "answered") return { ok: true };
-    if (outcome === "timeout") {
-      return { ok: false, reason: "timeout", detail: `did not answer initialize within ${timeoutSec}s` };
+    run = start(argv);
+  } catch (error) {
+    if (timer) clearTimeout(timer);
+    return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    for (;;) {
+      const outcome = await Promise.race([run.answered, timeout]);
+      if (outcome === "answered") return { ok: true };
+      if (outcome === "timeout") {
+        return { ok: false, reason: "timeout", detail: `did not answer initialize within ${timeoutSec}s` };
+      }
+      // The server closed its output but may still be running: both waits stay inside the startup deadline.
+      const exited = await Promise.race([run.child.exited, timeout]);
+      if (exited === "timeout") {
+        return { ok: false, reason: "timeout", detail: `closed its output but did not exit or answer initialize within ${timeoutSec}s` };
+      }
+      const text = await Promise.race([run.stderr, new Promise<string>((resolve) => setTimeout(() => resolve(""), 1_000))]);
+      // A socket of another run that vanished while bubblewrap made its mounts is dropped from the launch, which starts again.
+      const retry = exited !== 0 ? withoutVanishedMask(argv, text) : undefined;
+      if (retry) {
+        argv = retry;
+        run = start(argv);
+        continue;
+      }
+      const shown = tail(text);
+      return { ok: false, reason: "exited", detail: `exited with status ${exited} before answering initialize${shown ? `: ${shown}` : ""}` };
     }
-    // The server closed its output but may still be running: both waits stay inside the startup deadline.
-    const exited = await Promise.race([child.exited, timeout]);
-    if (exited === "timeout") {
-      return { ok: false, reason: "timeout", detail: `closed its output but did not exit or answer initialize within ${timeoutSec}s` };
-    }
-    const code = exited;
-    const text = tail(await Promise.race([stderr, new Promise<string>((resolve) => setTimeout(() => resolve(""), 1_000))]));
-    return { ok: false, reason: "exited", detail: `exited with status ${code} before answering initialize${text ? `: ${text}` : ""}` };
   } finally {
     if (timer) clearTimeout(timer);
-    try { child.kill("SIGKILL"); } catch { /* already gone */ }
-    await child.exited.catch(() => undefined);
+    try { run.child.kill("SIGKILL"); } catch { /* already gone */ }
+    await run.child.exited.catch(() => undefined);
   }
 }
 
