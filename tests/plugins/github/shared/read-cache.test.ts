@@ -452,3 +452,13 @@ describe("read cache", () => {
     expect(github.requests.sort()).toEqual([`GET ${ISSUE}`, `GET ${ISSUE}/comments`, `GET ${listing}`].sort());
   });
 });
+
+describe("settings documentation", () => {
+  test("AC-11.1 docs/configuration.md says runningChecks also bounds a workflow-run listing with an unfinished run", async () => {
+    const text = await Bun.file(new URL("../../../../docs/configuration.md", import.meta.url)).text();
+    const line = text.split("\n").find((l) => l.trim().startsWith("runningChecks:")) ?? "";
+
+    expect(line).toContain("workflow-run listing");
+    expect(line).toContain("still runs");
+  });
+});
