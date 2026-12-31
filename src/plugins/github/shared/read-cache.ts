@@ -89,6 +89,12 @@ function checksFinished(value: unknown): boolean {
   return latest.size > 0 && [...latest.values()].every((run) => run.status === "completed");
 }
 
+/** Whether a held workflow-run listing has runs and all of them have completed. An empty listing is unfinished. */
+function runsFinished(value: unknown): boolean {
+  if (!isObject(value) || !Array.isArray(value.workflow_runs)) return true;
+  return value.workflow_runs.length > 0 && value.workflow_runs.every((run) => isObject(run) && run.status === "completed");
+}
+
 /** How long an entry is used. A finished job's log never changes. */
 function lifetimeOf(entry: GitHubMirrorEntry, lifetimes: GitHubCacheLifetimes): number {
   switch (entry.kind as Kind) {
@@ -97,7 +103,7 @@ function lifetimeOf(entry: GitHubMirrorEntry, lifetimes: GitHubCacheLifetimes): 
     case "permission": return lifetimes.permission;
     case "checks": return checksFinished(entry.value) ? lifetimes.finishedChecks : lifetimes.runningChecks;
     case "log": return Number.POSITIVE_INFINITY;
-    default: return lifetimes.other;
+    default: return runsFinished(entry.value) ? lifetimes.other : lifetimes.runningChecks;
   }
 }
 
@@ -188,6 +194,13 @@ export class GitHubReadCache implements GitHubTransport {
         this.#upsertCheckRun(`${repository}/commits/${run.head_sha}/check-runs`, run);
         return;
       }
+      case "workflow_run":
+      case "check_suite": {
+        const named = isObject(payload.workflow_run) ? payload.workflow_run : isObject(payload.check_suite) ? payload.check_suite : null;
+        // The commit's listing is read again; it is never built from the delivery.
+        if (named && typeof named.head_sha === "string") this.#dropRunListings(repository, named.head_sha);
+        return;
+      }
       case "member": {
         // A collaborator added, removed or changed: their permission is read again when next needed.
         const login = isObject(payload.member) ? payload.member.login : null;
@@ -217,7 +230,7 @@ export class GitHubReadCache implements GitHubTransport {
   forgetChange(address: string, number: number): void {
     const repository = `repos/${address.toLowerCase()}`;
     this.#drop(`${repository}/pulls/${number}`);
-    this.#dropMatching(repository, /\/commits\/[^/]+\/check-runs$/);
+    this.#dropMatching(repository, /\/(commits\/[^/]+\/check-runs|actions\/runs)$/);
     this.#dropGraphql();
   }
 
@@ -362,6 +375,15 @@ export class GitHubReadCache implements GitHubTransport {
   /** Drops entries of a repository whose path matches `pattern` (when a write does not name the item). */
   #dropMatching(repository: string, pattern: RegExp): void {
     for (const key of this.#storage.keys(`${repository}/`)) if (pattern.test(resource(key))) this.#storage.delete(key);
+  }
+
+  /** Drops the held workflow-run listings of one commit (its `head_sha` query matches exactly). */
+  #dropRunListings(repository: string, sha: string): void {
+    for (const key of this.#storage.keys(`${repository}/actions/runs`)) {
+      if (resource(key) !== `${repository}/actions/runs`) continue;
+      const query = /\?([^ #]*)/.exec(key)?.[1] ?? "";
+      if (new URLSearchParams(query).get("head_sha") === sha) this.#storage.delete(key);
+    }
   }
 
   /** Adds or replaces one check run in the commit's held check runs; a commit not held stays unread. */

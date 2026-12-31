@@ -6,6 +6,8 @@ import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubT
 import { RetryingGitHubTransport } from "../../../../src/plugins/github/shared/retry";
 import { CiRerunDeferredError, CiRerunRejectedError } from "../../../../src/app/ci-provider";
 import { GitHubActionsCiProvider } from "../../../../src/plugins/github/ci/actions";
+import { GitHubReadCache } from "../../../../src/plugins/github/shared/read-cache";
+import { createCiGateMemory, evaluateCiGate, ExternalWaitError, parseCiGateOptions } from "../../../../src/app/ci-gate";
 import { ciProviderContract } from "../../../app/ci-provider.contract";
 
 class FakeTransport implements GitHubTransport {
@@ -255,6 +257,33 @@ describe("GitHub Actions CiProvider contract", () => {
     const listed = await provider(other).list(change, "commit-1");
     expect(listed.some((run) => run.invocationOpen)).toBe(false);
     expect(other.requests.some((request) => request.path.includes("/actions/runs"))).toBe(false);
+  });
+  test("AC-9.1 AC-10.1 over the real read cache, a workflow_run completed delivery turns an open failed check into a reported failure", async () => {
+    const transport = new FakeTransport();
+    transport.runs = [{ ...check(11, "Tests", "completed", "failure"), details_url: "https://github.com/owner/repo/actions/runs/900/job/11" }];
+    transport.jobs[11] = { runner_name: "r", steps: [{ status: "completed" }] };
+    transport.workflowRuns = [{ id: 900, head_sha: "commit-1", status: "in_progress" }];
+    const cache = new GitHubReadCache(transport);
+    const real = new GitHubActionsCiProvider(new GitHubAdapter(cache, "conveyor"), triggerSet);
+    const [open] = await real.list(change, "commit-1");
+    expect(open).toMatchObject({ name: "Tests", state: "failed", invocationOpen: true });
+
+    const memory = createCiGateMemory();
+    const options = parseCiGateOptions({ settleSeconds: 60, pollSeconds: 30, timeoutMinutes: 60 });
+    const evaluate = (now: number) => evaluateCiGate({ change, headSha: "commit-1", issueKey: "issue-1", options, provider: real, memory, now });
+    const waiting = await evaluate(1_000_000).catch((caught) => caught);
+    expect(waiting).toBeInstanceOf(ExternalWaitError);
+    expect((waiting as Error).message).toContain("Waiting for CI");
+
+    transport.workflowRuns = [{ id: 900, head_sha: "commit-1", status: "completed" }];
+    cache.applyDelivery("workflow_run", { repository: { full_name: "owner/repo" }, action: "completed", workflow_run: { id: 900, head_sha: "commit-1", status: "completed", conclusion: "failure" } });
+    const [done] = await real.list(change, "commit-1");
+    expect(done).toMatchObject({ name: "Tests", state: "failed" });
+    expect(done!.invocationOpen).toBeFalsy();
+    const outcome = await evaluate(1_030_000);
+    expect(outcome.status).toBe("changes-requested");
+    expect(JSON.stringify(outcome)).toContain("Tests");
+    expect(transport.requests.some((request) => request.path.endsWith("/rerun"))).toBe(false);
   });
   test("AC-9.1 a 403 saying the workflow run is still going is a deferred refusal, not a missing permission", async () => {
     const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);
