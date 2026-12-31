@@ -9,7 +9,7 @@ import path from "node:path";
 
 import { resolvePathEnvironment } from "../core/paths";
 import { startRunNetwork, type EgressInput } from "./run-network";
-import { agentFilesystemCommand } from "./sandbox";
+import { agentFilesystemCommand, withoutGoneMasks } from "./sandbox";
 
 export interface McpServerSpec {
   command: string;
@@ -67,7 +67,7 @@ export async function probeMcpServer(
   const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
   let child: ReturnType<typeof Bun.spawn>;
   try {
-    child = Bun.spawn(launch.argv, { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    child = Bun.spawn(withoutGoneMasks(launch.argv), { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   } catch (error) {
     return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
   }

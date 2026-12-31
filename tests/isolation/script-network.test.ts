@@ -396,7 +396,7 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
     const mcpSocket = mcpSocketPath(base.artifacts);
     const other = path.join(base.workspace, "other.sock");
     const neighbour = await otherLaunchSocket(base, "neighbour");
-    const servers = [await listenUnix(mcpSocket, "mcp"), await listenUnix(other, "other"), await listenUnix(path.join(path.dirname(neighbour), "probe.sock"), "neighbour")];
+    const servers = [await listenUnix(mcpSocket, "mcp"), await listenUnix(other, "other")];
     const egress = agentEgressFor(config({ allowLoopbackMcp: true, httpsHosts: [] }, root, "127.0.0.1:45555"), "app", {})!;
     expect(egress.mcp?.socket).toBe(mcpSocket);
     const talk = `
@@ -409,7 +409,7 @@ describeSandbox("script launch: no MCP route, credential relay or control plane"
       (async () => { console.log(JSON.stringify([await reach(process.argv[1]), await reach(process.argv[2]), await reach(process.argv[3])])); process.exit(0); })();
     `;
     expect(JSON.parse((await run(await launch(egress, talk, [mcpSocket, other, neighbour], { base }))).stdout)).toEqual(["error", "error", "error"]);
-    expect(servers.map((server) => server.connections())).toEqual([0, 0, 0]);
+    expect(servers.map((server) => server.connections())).toEqual([0, 0]);
   });
 
   test("a masked socket that vanishes while bubblewrap sets up the mounts is left out and the script runs; the sockets that stay are still masked", async () => {

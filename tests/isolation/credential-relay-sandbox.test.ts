@@ -3,6 +3,7 @@ import { rm } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 
+import { startProcess } from "../../src/execution/local";
 import { agentEgressFor } from "../../src/isolation/agent-egress";
 import { startRunNetwork, type AgentNetworkPolicy, type RunNetwork } from "../../src/isolation/run-network";
 import { bwrapUnavailableReason } from "../support/bwrap";
@@ -61,7 +62,7 @@ const PROBE = `
 
 async function probe(network: RunNetwork, steps: Step[], options: { inspect?: boolean } = {}): Promise<ProbeResult> {
   const sandboxed = network.wrap({ PATH: process.env.PATH ?? "" }, () => [process.execPath, "-e", PROBE, JSON.stringify({ steps, ...options })]);
-  const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe", stderr: "pipe" });
+  const child = startProcess(sandboxed, process.cwd(), "", false);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw new Error(`probe exited ${code}: ${err}`);
   return JSON.parse(out) as ProbeResult;
