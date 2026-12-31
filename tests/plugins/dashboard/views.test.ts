@@ -704,6 +704,41 @@ describe("ConveyorService dashboard", () => {
     store.close();
   });
 
+  test("a card carries the item's notes, oldest first, and none without notes", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-notes-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "build", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] }] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    for (const [id, number] of [["with-notes", 1], ["without", 2]] as const) {
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/repo/issues/${number}`, title: id, body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:build"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage: "build", state: "active", warning: null });
+      store.setStageState({ issueId: id, stageId: "build", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    }
+    const add = (text: string, at: string) =>
+      store.notes().add("with-notes", { kind: "dead-end", text, paths: ["src/a.ts"], author: "kaveh", stage: "build", runId: "run-1" }, at);
+    // Added out of alphabetical order, so only the order of adding explains the result.
+    add("zeta", "2026-10-03T10:00:00.000Z");
+    add("alpha", "2026-10-03T11:00:00.000Z");
+
+    const service = new ConveyorService(config, store, {} as never);
+    const cards = dashboardViews(service).dashboard("csrf").stages.flatMap((stage) => stage.issues);
+    const notes = cards.find((card) => card.id === "with-notes")!.notes!;
+    expect(notes.map((note) => note.text)).toEqual(["zeta", "alpha"]);
+    expect(notes[0]).toMatchObject({ kind: "dead-end", paths: ["src/a.ts"], author: "kaveh", stage: "build", createdAt: "2026-10-03T10:00:00.000Z" });
+    expect(cards.find((card) => card.id === "without")!.notes).toEqual([]);
+    store.close();
+  });
+
   test("builds direct Done details with the same relations and presentation as its board card", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-direct-done-details-"));
     temporaryDirectories.push(root);

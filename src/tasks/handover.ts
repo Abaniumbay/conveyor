@@ -16,7 +16,7 @@ import { reviewScopeOf, scopeStatement, unknownScope, type ReviewScope } from ".
 
 /** What the handover reads: todos, answered questions, findings (refreshed from the code host), the change, its CI and earlier runs. */
 export type HandoverDeps = ChangeFindingsDeps & Pick<TaskDeps, "config" | "repository" | "issueId"> & {
-  store: Pick<TaskStore, "todos" | "getIssue" | "getCurrentPullRequest" | "findings" | "listAnsweredQuestionsForStage" | "listRunsForStage" | "listRunEvents">;
+  store: Pick<TaskStore, "todos" | "notes" | "getIssue" | "getCurrentPullRequest" | "findings" | "listAnsweredQuestionsForStage" | "listRunsForStage" | "listRunEvents">;
   codeHost?: Pick<CodeHost, "getChangeDelivery"> | null;
   ci?: Pick<NonNullable<TaskDeps["ci"]>, "provider">;
 };
@@ -62,6 +62,12 @@ function todosPart(deps: HandoverDeps) {
     items: shown.map((item) => ({ id: item.id, text: item.text, status: item.status, ...(item.note ? { note: item.note } : {}) })),
     truncated,
   };
+}
+
+/** One line about the item's notes: how many there are and the tool that reads them, never what they say. Absent without notes. */
+function notesPart(deps: HandoverDeps) {
+  const count = deps.store.notes().count(deps.issueId);
+  return count === 0 ? {} : { notes: { count, tool: "item.listNotes", note: `${count} earlier note(s) from other runs: read them with item.listNotes` } };
 }
 
 function answerText(question: StoredQuestion): string {
@@ -232,6 +238,7 @@ export async function buildHandover(
       },
     } : {}),
     todos: todosPart(deps),
+    ...notesPart(deps),
     testPlan: testPlanPart(deps),
     answeredQuestions: answeredQuestionsPart(deps, input.stageId),
     openFindings: await findingsPart(deps),

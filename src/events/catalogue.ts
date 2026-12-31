@@ -140,6 +140,9 @@ export const EVENT_CATALOGUE = {
   "finding.changed": define("Gates and review", "A review finding was created, resolved, dismissed, withdrawn, edited, reopened or reclassified; `change` and its fixed `type` say which.", z.object({
     findingId: id, type: z.enum(FINDING_TYPES), change: z.enum(FINDING_CHANGES),
   }).strict()),
+  "item.noteAdded": define("Gates and review", "An agent added a note to an item; the note's text and paths are not in the event.", z.object({
+    noteId: id, kind: z.enum(["decision", "dead-end", "watch-out"]), stage: id,
+  }).strict()),
   "todo.changed": define("Gates and review", "An item's to-do list changed.", z.object({}).strict()),
   "release.lookedUp": define("Gates and review", "A release lookup an agent asked for was answered and recorded on the item.", z.object({
     lookupId: id, kind: id, name: id,

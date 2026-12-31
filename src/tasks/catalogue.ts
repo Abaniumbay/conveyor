@@ -9,6 +9,7 @@ import { ciGroup } from "./ci";
 import { conversationGroup } from "./conversation";
 import type { TaskDeps } from "./deps";
 import { itemGroup } from "./item";
+import { itemNotesGroup } from "./item-notes";
 import { legacyGroup } from "./legacy";
 import { operatorGroup } from "./operator";
 import { releaseGroup } from "./release";
@@ -23,6 +24,7 @@ import { workspaceGroup } from "./workspace";
  */
 const NATIVE_GROUPS: TaskGroup<TaskDeps>[] = [
   itemGroup,
+  itemNotesGroup,
   breakdownGroup,
   workspaceGroup,
   changeGroup,
