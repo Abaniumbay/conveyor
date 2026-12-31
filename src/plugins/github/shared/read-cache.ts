@@ -77,6 +77,9 @@ function kindOf(key: string): Kind {
   return "other";
 }
 
+/** Applies one kind of webhook delivery to the held data of its repository (`repos/<owner>/<name>`). */
+type DeliveryHandler = (repository: string, payload: Json, eventType: string) => void;
+
 /** Whether a commit's held check runs have all finished (the latest run of each check counts). */
 function checksFinished(value: unknown): boolean {
   const runs = (Array.isArray(value) ? value : [value]).flatMap((page) => (isObject(page) && Array.isArray(page.check_runs) ? page.check_runs : []));
@@ -89,6 +92,12 @@ function checksFinished(value: unknown): boolean {
   return latest.size > 0 && [...latest.values()].every((run) => run.status === "completed");
 }
 
+/** Whether a held workflow-run listing has runs and all of them have completed. An empty listing is unfinished. */
+function runsFinished(value: unknown): boolean {
+  if (!isObject(value) || !Array.isArray(value.workflow_runs)) return true;
+  return value.workflow_runs.length > 0 && value.workflow_runs.every((run) => isObject(run) && run.status === "completed");
+}
+
 /** How long an entry is used. A finished job's log never changes. */
 function lifetimeOf(entry: GitHubMirrorEntry, lifetimes: GitHubCacheLifetimes): number {
   switch (entry.kind as Kind) {
@@ -97,7 +106,7 @@ function lifetimeOf(entry: GitHubMirrorEntry, lifetimes: GitHubCacheLifetimes): 
     case "permission": return lifetimes.permission;
     case "checks": return checksFinished(entry.value) ? lifetimes.finishedChecks : lifetimes.runningChecks;
     case "log": return Number.POSITIVE_INFINITY;
-    default: return lifetimes.other;
+    default: return runsFinished(entry.value) ? lifetimes.other : lifetimes.runningChecks;
   }
 }
 
@@ -145,68 +154,84 @@ export class GitHubReadCache implements GitHubTransport {
   /** Applies what a verified webhook delivery says about the repository's data. */
   applyDelivery(eventType: string, payload: unknown): void {
     if (!isObject(payload) || !isObject(payload.repository) || typeof payload.repository.full_name !== "string") return;
-    const repository = `repos/${payload.repository.full_name.toLowerCase()}`;
+    const handler = this.#deliveryHandlers.get(eventType);
+    handler?.(`repos/${payload.repository.full_name.toLowerCase()}`, payload, eventType);
+  }
+
+  /** What each kind of delivery changes in the held data; a kind not listed changes nothing. */
+  readonly #deliveryHandlers: ReadonlyMap<string, DeliveryHandler> = new Map<string, DeliveryHandler>([
+    ["issues", (repository, payload, eventType) => this.#applyIssue(repository, payload, eventType)],
+    ["issue_comment", (repository, payload, eventType) => this.#applyIssue(repository, payload, eventType)],
+    ["pull_request", (repository, payload) => this.#applyPullRequest(repository, payload)],
+    ["pull_request_review", (repository, payload) => this.#applyReview(repository, payload)],
+    ["pull_request_review_comment", (repository, payload) => this.#applyReview(repository, payload)],
+    ["pull_request_review_thread", (repository, payload) => this.#applyReview(repository, payload)],
+    ["check_run", (repository, payload) => this.#applyCheckRun(repository, payload)],
+    ["workflow_run", (repository, payload) => this.#applyRunListing(repository, payload.workflow_run)],
+    ["check_suite", (repository, payload) => this.#applyRunListing(repository, payload.check_suite)],
+    ["member", (repository, payload) => this.#applyMember(repository, payload)],
+    ["sub_issues", (repository, payload) => this.#applyRelationship(repository, payload)],
+    ["issue_dependencies", (repository, payload) => this.#applyRelationship(repository, payload)],
+  ]);
+
+  #applyIssue(repository: string, payload: Json, eventType: string): void {
     const issue = isObject(payload.issue) ? payload.issue : null;
-    const pull = isObject(payload.pull_request) ? payload.pull_request : null;
-    switch (eventType) {
-      case "issues":
-      case "issue_comment": {
-        if (!issue || typeof issue.number !== "number") return;
-        if (eventType === "issue_comment") this.#drop(`${repository}/issues/${issue.number}/comments`);
-        // A comment on a pull request carries its issue view, not an issue to keep.
-        if (issue.pull_request !== undefined) return;
-        if (payload.action === "transferred" || payload.action === "deleted") {
-          this.#drop(`${repository}/issues/${issue.number}`);
-          this.#dropList(`${repository}/issues`);
-        } else {
-          this.#putNewer(`${repository}/issues/${issue.number}`, issue);
-          this.#putNewerInIssueListings(repository, issue);
-        }
-        // Its timeline and history changed with it.
-        this.#drop(`${repository}/issues/${issue.number}/events`);
-        this.#drop(`${repository}/issues/${issue.number}/timeline`);
-        return;
-      }
-      case "pull_request": {
-        if (!pull || typeof pull.number !== "number") return;
-        this.#putNewer(`${repository}/pulls/${pull.number}`, pull);
-        if (["opened", "closed", "reopened"].includes(String(payload.action))) this.#dropList(`${repository}/pulls`);
-        return;
-      }
-      case "pull_request_review":
-      case "pull_request_review_comment":
-      case "pull_request_review_thread": {
-        if (!pull || typeof pull.number !== "number") return;
-        this.#drop(`${repository}/pulls/${pull.number}/reviews`);
-        this.#drop(`${repository}/pulls/${pull.number}/comments`);
-        this.#dropGraphql();
-        return;
-      }
-      case "check_run": {
-        const run = isObject(payload.check_run) ? payload.check_run : null;
-        if (!run || typeof run.head_sha !== "string" || typeof run.id !== "number") return;
-        this.#upsertCheckRun(`${repository}/commits/${run.head_sha}/check-runs`, run);
-        return;
-      }
-      case "member": {
-        // A collaborator added, removed or changed: their permission is read again when next needed.
-        const login = isObject(payload.member) ? payload.member.login : null;
-        if (typeof login === "string") this.#drop(`${repository}/collaborators/${login}`);
-        return;
-      }
-      case "sub_issues":
-      case "issue_dependencies": {
-        for (const field of ["parent_issue", "sub_issue", "blocked_issue", "blocking_issue"]) {
-          const named = payload[field];
-          if (!isObject(named) || typeof named.number !== "number") continue;
-          this.#drop(`${repository}/issues/${named.number}/sub_issues`);
-          this.#drop(`${repository}/issues/${named.number}/dependencies`);
-        }
-        this.#dropGraphql();
-        return;
-      }
-      default:
+    if (!issue || typeof issue.number !== "number") return;
+    if (eventType === "issue_comment") this.#drop(`${repository}/issues/${issue.number}/comments`);
+    // A comment on a pull request carries its issue view, not an issue to keep.
+    if (issue.pull_request !== undefined) return;
+    if (payload.action === "transferred" || payload.action === "deleted") {
+      this.#drop(`${repository}/issues/${issue.number}`);
+      this.#dropList(`${repository}/issues`);
+    } else {
+      this.#putNewer(`${repository}/issues/${issue.number}`, issue);
+      this.#putNewerInIssueListings(repository, issue);
     }
+    // Its timeline and history changed with it.
+    this.#drop(`${repository}/issues/${issue.number}/events`);
+    this.#drop(`${repository}/issues/${issue.number}/timeline`);
+  }
+
+  #applyPullRequest(repository: string, payload: Json): void {
+    const pull = isObject(payload.pull_request) ? payload.pull_request : null;
+    if (!pull || typeof pull.number !== "number") return;
+    this.#putNewer(`${repository}/pulls/${pull.number}`, pull);
+    if (["opened", "closed", "reopened"].includes(String(payload.action))) this.#dropList(`${repository}/pulls`);
+  }
+
+  #applyReview(repository: string, payload: Json): void {
+    const pull = isObject(payload.pull_request) ? payload.pull_request : null;
+    if (!pull || typeof pull.number !== "number") return;
+    this.#drop(`${repository}/pulls/${pull.number}/reviews`);
+    this.#drop(`${repository}/pulls/${pull.number}/comments`);
+    this.#dropGraphql();
+  }
+
+  #applyCheckRun(repository: string, payload: Json): void {
+    const run = isObject(payload.check_run) ? payload.check_run : null;
+    if (!run || typeof run.head_sha !== "string" || typeof run.id !== "number") return;
+    this.#upsertCheckRun(`${repository}/commits/${run.head_sha}/check-runs`, run);
+  }
+
+  /** A workflow run or check suite of a commit changed: the commit's listing is read again; it is never built from the delivery. */
+  #applyRunListing(repository: string, named: unknown): void {
+    if (isObject(named) && typeof named.head_sha === "string") this.#dropRunListings(repository, named.head_sha);
+  }
+
+  #applyMember(repository: string, payload: Json): void {
+    // A collaborator added, removed or changed: their permission is read again when next needed.
+    const login = isObject(payload.member) ? payload.member.login : null;
+    if (typeof login === "string") this.#drop(`${repository}/collaborators/${login}`);
+  }
+
+  #applyRelationship(repository: string, payload: Json): void {
+    for (const field of ["parent_issue", "sub_issue", "blocked_issue", "blocking_issue"]) {
+      const named = payload[field];
+      if (!isObject(named) || typeof named.number !== "number") continue;
+      this.#drop(`${repository}/issues/${named.number}/sub_issues`);
+      this.#drop(`${repository}/issues/${named.number}/dependencies`);
+    }
+    this.#dropGraphql();
   }
 
   /**
@@ -217,7 +242,7 @@ export class GitHubReadCache implements GitHubTransport {
   forgetChange(address: string, number: number): void {
     const repository = `repos/${address.toLowerCase()}`;
     this.#drop(`${repository}/pulls/${number}`);
-    this.#dropMatching(repository, /\/commits\/[^/]+\/check-runs$/);
+    this.#dropMatching(repository, /\/(commits\/[^/]+\/check-runs|actions\/runs)$/);
     this.#dropGraphql();
   }
 
@@ -362,6 +387,15 @@ export class GitHubReadCache implements GitHubTransport {
   /** Drops entries of a repository whose path matches `pattern` (when a write does not name the item). */
   #dropMatching(repository: string, pattern: RegExp): void {
     for (const key of this.#storage.keys(`${repository}/`)) if (pattern.test(resource(key))) this.#storage.delete(key);
+  }
+
+  /** Drops the held workflow-run listings of one commit (its `head_sha` query matches exactly). */
+  #dropRunListings(repository: string, sha: string): void {
+    for (const key of this.#storage.keys(`${repository}/actions/runs`)) {
+      if (resource(key) !== `${repository}/actions/runs`) continue;
+      const query = /\?([^ #]*)/.exec(key)?.[1] ?? "";
+      if (new URLSearchParams(query).get("head_sha") === sha) this.#storage.delete(key);
+    }
   }
 
   /** Adds or replaces one check run in the commit's held check runs; a commit not held stays unread. */

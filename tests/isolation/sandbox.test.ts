@@ -4,6 +4,7 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from
 import net from "node:net";
 import path from "node:path";
 
+import { startProcess, type LocalLaunch } from "../../src/execution/local";
 import { startEgressProxy, type EgressProxy } from "../../src/isolation/egress-proxy";
 import { serveMcpSocket } from "../../src/isolation/mcp-socket";
 import { agentFilesystemCommand, agentFilesystemPlan, privateTmpCommand, sandboxCommand } from "../../src/isolation/sandbox";
@@ -215,6 +216,12 @@ async function closeServer(server: net.Server): Promise<void> {
   await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 }
 
+/**
+ * Starts a launch the way the local backend does. Other test files run sandboxes at the same time, and a socket of
+ * theirs that this launch masks can vanish while bubblewrap makes its mounts: the launch then starts again without it.
+ */
+const start = (launch: LocalLaunch) => startProcess(launch, process.cwd(), "", false);
+
 async function sandboxSocketProbe(socketPath: string): Promise<string> {
   const sandboxed = sandboxCommand({
     argv: [process.execPath, "-e", `
@@ -228,7 +235,7 @@ async function sandboxSocketProbe(socketPath: string): Promise<string> {
     env: { PATH: process.env.PATH ?? "" },
     dataProxySocket: data.socketPath,
   });
-  const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe", stderr: "pipe" });
+  const child = start(sandboxed);
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw new Error(`socket probe exited ${code}: ${err}`);
   return out.trim();
@@ -283,7 +290,7 @@ async function runHarness(access: "read-only" | "workspace-write"): Promise<any>
     controlToken: TOKEN,
   });
   const childEnv = { PATH: env.PATH ?? "", HOME: env.HOME ?? "", ...sandboxed.dataEnv, DIRECT_PORT: String(hostEchoPort) };
-  const child = Bun.spawn(sandboxed.argv, { env: { ...sandboxed.env, CHILD_ENV: JSON.stringify(childEnv) }, stdout: "pipe", stderr: "pipe" });
+  const child = start({ argv: sandboxed.argv, env: { ...sandboxed.env, CHILD_ENV: JSON.stringify(childEnv) } });
   const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   if (code !== 0) throw new Error(`harness exited ${code}: ${err}`);
   return JSON.parse(out);
@@ -317,7 +324,7 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
       argv: ["sh", "-c", `test ! -e ${marker}; echo private > ${marker}; test -e ${marker}`],
       env: { PATH: process.env.PATH ?? "" },
     });
-    expect(await Bun.spawn(sandboxed.argv, { env: sandboxed.env }).exited).toBe(0);
+    expect(await start(sandboxed).exited).toBe(0);
     expect(existsSync(marker)).toBe(false);
   });
 
@@ -357,13 +364,13 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
       env: { PATH: process.env.PATH ?? "" },
       dataProxySocket: data.socketPath,
     });
-    const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe" });
+    const child = start(sandboxed);
     expect((await new Response(child.stdout).text()).trim()).toBe("ECONNREFUSED");
   });
 
   test("propagates the wrapped command's exit code", async () => {
     const sandboxed = sandboxCommand({ argv: ["sh", "-c", "exit 7"], env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
-    expect(await Bun.spawn(sandboxed.argv, { env: sandboxed.env }).exited).toBe(7);
+    expect(await start(sandboxed).exited).toBe(7);
   });
 
   const pgrep = (pattern: string): boolean => Bun.spawnSync(["pgrep", "-f", pattern]).exitCode === 0;
@@ -371,12 +378,13 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
   test.each(["SIGTERM", "SIGKILL"] as const)("%s to the wrapper leaves no wrapped grandchild running", async (signal) => {
     const marker = signal === "SIGTERM" ? "sleep 41" : "sleep 42";
     const sandboxed = sandboxCommand({ argv: ["sh", "-c", `${marker} & wait`], env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
-    const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env });
+    const child = start(sandboxed);
     // The wrapper's own command line contains the marker too, so wait for the grandchild itself.
     const started = () => Bun.spawnSync(["pgrep", "-x", "-f", marker]).exitCode === 0;
     await waitUntil(() => started());
     expect(started()).toBe(true);
-    child.kill(signal);
+    if (signal === "SIGTERM") child.terminate();
+    else child.kill();
     await child.exited;
     await waitUntil(() => !(pgrep(marker)));
     expect(pgrep(marker)).toBe(false);
@@ -388,7 +396,7 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
     await new Promise((resolve) => server.once("listening", resolve));
     try {
       const sandboxed = sandboxCommand({ argv: ["sh", "-c", `test -e ${hostSocket} && echo visible || echo hidden`], env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
-      const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe" });
+      const child = start(sandboxed);
       expect((await new Response(child.stdout).text()).trim()).toBe("hidden");
     } finally {
       server.close();
@@ -435,7 +443,7 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
 
   test("host processes are not visible inside the sandbox", async () => {
     const sandboxed = sandboxCommand({ argv: ["sh", "-c", "ls /proc | grep -c '^[0-9]'"], env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
-    const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe" });
+    const child = start(sandboxed);
     expect(Number((await new Response(child.stdout).text()).trim())).toBeLessThan(20);
   });
 
@@ -461,7 +469,7 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
         dataProxySocket: data.socketPath,
         mcp: { port: mcpPort, socket },
       });
-      const child = Bun.spawn(sandboxed.argv, { env: sandboxed.env, stdout: "pipe", stderr: "pipe" });
+      const child = start(sandboxed);
       const out = await new Response(child.stdout).text();
       if (!out) throw new Error(await new Response(child.stderr).text());
       expect(JSON.parse(out)).toEqual({ mcp: { path: "/internal/mcp" }, other: 404, elsewhere: "refused" });

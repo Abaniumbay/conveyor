@@ -384,7 +384,7 @@ settings:
     issue: 1h               # an issue, its events, comments, sub-issues and blockers
     change: 1h              # a pull request, its reviews and review threads
     permission: 1h          # a person's permission on a repository
-    runningChecks: 15m      # a commit's check runs while one still runs
+    runningChecks: 15m      # a commit's check runs, or its workflow-run listing, while one still runs
     finishedChecks: unlimited  # a commit whose check runs all finished (a re-run arrives by delivery)
     other: 1h               # anything else, such as workflow files
 ```

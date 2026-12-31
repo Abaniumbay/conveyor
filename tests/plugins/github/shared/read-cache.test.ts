@@ -340,6 +340,104 @@ describe("forgetChange", () => {
   });
 });
 
+describe("workflow-run listings", () => {
+  const runsPath = (sha: string) => `repos/owner/app/actions/runs?head_sha=${sha}&per_page=100`;
+  const listing = (...runs: Array<[number, string]>) => ({ workflow_runs: runs.map(([id, status]) => ({ id, head_sha: "abc", status, conclusion: status === "completed" ? "success" : null })) });
+  const workflowRun = (sha: string) => ({ repository, action: "completed", workflow_run: { id: 900, head_sha: sha, status: "completed", conclusion: "failure" } });
+  const checkSuite = (sha: string) => ({ repository, action: "completed", check_suite: { id: 5, head_sha: sha, status: "completed" } });
+  const at = (minutes: number) => setSystemTime(new Date(T0.getTime() + minutes * MINUTE));
+
+  test("AC-1.1 a workflow_run completed delivery makes the next read see the completed run", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([900, "in_progress"], [901, "completed"]) });
+    expect(((await instance.request(get(runsPath("abc")))) as any).workflow_runs[0].status).toBe("in_progress");
+    github.responses[`GET ${runsPath("abc")}`] = listing([900, "completed"], [901, "completed"]);
+    at(1);
+    expect(((await instance.request(get(runsPath("abc")))) as any).workflow_runs[0].status).toBe("in_progress");
+    instance.applyDelivery("workflow_run", workflowRun("abc"));
+    const after = (await instance.request(get(runsPath("abc")))) as any;
+    expect(after.workflow_runs.map((run: any) => [run.id, run.status])).toEqual([[900, "completed"], [901, "completed"]]);
+  });
+
+  test("AC-2.1 a check_suite delivery for the commit forces the next read to the transport", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([1, "completed"]) });
+    await instance.request(get(runsPath("abc")));
+    at(1);
+    instance.applyDelivery("check_suite", checkSuite("abc"));
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(2);
+  });
+
+  test("AC-3.1 a delivery for one commit leaves another commit's listing held", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([1, "in_progress"]), [`GET ${runsPath("def")}`]: listing([2, "in_progress"]) });
+    await instance.request(get(runsPath("abc")));
+    await instance.request(get(runsPath("def")));
+    github.requests.length = 0;
+    instance.applyDelivery("workflow_run", workflowRun("abc"));
+    instance.applyDelivery("check_suite", checkSuite("abc"));
+    at(1);
+    expect(((await instance.request(get(runsPath("def")))) as any).workflow_runs[0].id).toBe(2);
+    expect(github.requests).toEqual([]);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toEqual([`GET ${runsPath("abc")}`]);
+  });
+
+  test("AC-4.1 a workflow_run delivery with no held listing stores nothing", async () => {
+    const { github, rows, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([900, "completed"], [901, "completed"], [902, "completed"]) });
+    instance.applyDelivery("workflow_run", workflowRun("abc"));
+    expect(rows.rows.size).toBe(0);
+    const read = (await instance.request(get(runsPath("abc")))) as any;
+    expect(github.requests).toHaveLength(1);
+    expect(read.workflow_runs.map((run: any) => run.id)).toEqual([900, 901, 902]);
+  });
+
+  test("AC-5.1 a listing with an unfinished run is read again after runningChecks", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([1, "completed"], [2, "queued"]) });
+    await instance.request(get(runsPath("abc")));
+    at(14);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(1);
+    at(15);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(2);
+  });
+
+  test("AC-6.1 an empty listing is read again after runningChecks", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: { workflow_runs: [] } });
+    await instance.request(get(runsPath("abc")));
+    at(14);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(1);
+    at(15);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(2);
+  });
+
+  test("AC-7.1 a listing whose runs all completed keeps the other lifetime", async () => {
+    const { github, instance } = cache({ [`GET ${runsPath("abc")}`]: listing([1, "completed"], [2, "completed"]) });
+    await instance.request(get(runsPath("abc")));
+    at(16);
+    await instance.request(get(runsPath("abc")));
+    at(59);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(1);
+    at(60);
+    await instance.request(get(runsPath("abc")));
+    expect(github.requests).toHaveLength(2);
+  });
+
+  test("AC-8.1 forgetChange drops the repository's workflow-run listings and nothing of other repositories", async () => {
+    const other = "repos/owner/other/actions/runs?head_sha=abc&per_page=100";
+    const log = "repos/owner/app/actions/jobs/9/logs";
+    const paths = [runsPath("abc"), runsPath("def"), other, log];
+    const { github, instance } = cache(Object.fromEntries([...paths.slice(0, 3).map((path) => [`GET ${path}`, listing([1, "completed"])]), [`GET ${log}`, "log text"]]));
+    for (const path of paths) await instance.request(get(path));
+    github.requests.length = 0;
+    instance.forgetChange("Owner/App", 5);
+    for (const path of paths) await instance.request(get(path));
+    expect(github.requests.sort()).toEqual([`GET ${runsPath("abc")}`, `GET ${runsPath("def")}`].sort());
+  });
+});
+
 describe("read cache", () => {
   test("forgetIssue drops one issue, what is below it and the issue listings, and keeps another issue", async () => {
     const listing = "repos/owner/app/issues?state=all";
@@ -352,5 +450,15 @@ describe("read cache", () => {
     for (const path of paths) await instance.request(get(path));
 
     expect(github.requests.sort()).toEqual([`GET ${ISSUE}`, `GET ${ISSUE}/comments`, `GET ${listing}`].sort());
+  });
+});
+
+describe("settings documentation", () => {
+  test("AC-11.1 docs/configuration.md says runningChecks also bounds a workflow-run listing with an unfinished run", async () => {
+    const text = await Bun.file(new URL("../../../../docs/configuration.md", import.meta.url)).text();
+    const line = text.split("\n").find((l) => l.trim().startsWith("runningChecks:")) ?? "";
+
+    expect(line).toContain("workflow-run listing");
+    expect(line).toContain("still runs");
   });
 });
