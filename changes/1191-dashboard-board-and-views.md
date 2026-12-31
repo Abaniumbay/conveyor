@@ -1,0 +1,5 @@
+---
+section: Changed
+---
+
+The dashboard is reorganised. The Board shows The line at the top and the columns below it, both always open. Cards glow by state, show a running light while an agent works and a progress fill, and keep the repository's colour in every state. Blocked items and items waiting for you come first in each column, paused items last, and a card that moves glides to its new place. **Needs you** is a popover in the header that lists what waits for a person. Recent is now **Activity**, a filterable history of transitions and events. Team and Repositories are one **Setup** page. **Reports** are redesigned around a chosen period. **Status** shows the machines and the agent harnesses. The Operator is a round chat button in the corner of every view, not a view. The header shows a connection dot with a tooltip, one usage ring per agent harness, the running work as cards, and an account menu with **Settings** (Notifications, Theme, Users, Profile) and **About**. Old addresses (`/recent`, `/team`, `/repositories`, `/operator`, `/profile`, `/accounts`, `/settings/notifications`, `/about`) still lead to the matching view or dialog.

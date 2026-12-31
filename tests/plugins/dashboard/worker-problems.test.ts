@@ -5,6 +5,7 @@ import type { LoadSample } from "../../../src/worker/protocol";
 import { COORDINATOR_STARTED_AT } from "../../../src/app/worker-problems";
 import { BUILD } from "../../../src/version";
 import { diffDashboard, applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
+import type { SystemStatusViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { renderDashboard } from "../../support/render-dashboard";
 import { cleanFixtures, fixture, WORKERS } from "../../support/machines-fixture";
@@ -51,9 +52,13 @@ const differsFor = (t: T, workerId: string, age: number, version = "0.0.1") => {
   t.workers.setPresence(workerId, "connected", FACTS(version));
   t.store.sqlite().query("UPDATE workers SET release_at = ? WHERE id = ?").run(minutes(age), workerId);
 };
+/** The Status page, where each machine is listed with its problems. */
+const statusPage = (t: T) => renderDashboard({ ...t.dashboard(), view: "status" });
+/** The worker's entry on the Status page. */
 const item = (page: string, name: string) => {
   const start = page.indexOf(`href="/workers/${name}"`);
-  return page.slice(start, page.indexOf("</li>", start));
+  expect(start).toBeGreaterThan(-1);
+  return page.slice(start, page.indexOf("</article>", start));
 };
 
 describe("AC-1: little disk space", () => {
@@ -64,7 +69,7 @@ describe("AC-1: little disk space", () => {
     const problems = t.dashboard().workers!.find((worker) => worker.name === "pi")!.problems!;
     expect(problems.map(({ kind }) => kind)).toEqual(["little-disk"]);
     expect(problems[0]!.text).toContain(SENTENCES.disk);
-    expect(item(t.html(), "pi")).toContain(problems[0]!.text);
+    expect(item(statusPage(t), "pi")).toContain(problems[0]!.text);
   });
 
   test("AC-1.2: exactly 15% free and just above it are not problems", async () => {
@@ -91,7 +96,7 @@ describe("AC-1: little disk space", () => {
     const t = await fixture();
     report(t, t.worker("pi").id, 0.05, 0.1);
     report(t, t.worker("alpha").id, 0.6, 0.1);
-    const page = t.html();
+    const page = statusPage(t);
     expect(item(page, "pi")).toContain(SENTENCES.disk);
     expect(item(page, "alpha")).not.toContain(SENTENCES.disk);
     expect(item(page, "alpha")).not.toContain("worker-problems");
@@ -117,7 +122,7 @@ describe("AC-2: little memory", () => {
     const t = await fixture();
     report(t, t.worker("pi").id, 0.5, 14.5 / 16);
     expect(kinds(t, "pi")).toEqual(["little-memory"]);
-    expect(item(t.html(), "pi")).toContain(SENTENCES.memory);
+    expect(item(statusPage(t), "pi")).toContain(SENTENCES.memory);
   });
 
   test("AC-2.2: exactly 90% in use is not a problem and a worker without a report has none", async () => {
@@ -149,7 +154,7 @@ describe("AC-3: unstable connection", () => {
     loseAt(t, pi.id, [50, 30, 10]);
     expect(t.dashboard().workers![0]!.presence).toBe("connected");
     expect(kinds(t, "pi")).toEqual(["unstable-connection"]);
-    expect(item(t.html(), "pi")).toContain(SENTENCES.unstable);
+    expect(item(statusPage(t), "pi")).toContain(SENTENCES.unstable);
   });
 
   test("AC-3.2: two losses are not enough, three are", async () => {
@@ -188,7 +193,7 @@ describe("AC-4: different release", () => {
     const t = await fixture();
     differsFor(t, t.worker("pi").id, 31);
     expect(kinds(t, "pi")).toEqual(["different-release"]);
-    expect(item(t.html(), "pi")).toContain(SENTENCES.release);
+    expect(item(statusPage(t), "pi")).toContain(SENTENCES.release);
   });
 
   test("AC-4.2: 29 and exactly 30 minutes are not yet a problem, 31 is", async () => {
@@ -237,7 +242,7 @@ describe("AC-5: a configured worker is lost", () => {
     const t = await fixture();
     lostFor(t, t.worker("pi").id, 6);
     expect(kinds(t, "pi")).toEqual(["configured-lost"]);
-    expect(item(t.html(), "pi")).toContain(SENTENCES.lost);
+    expect(item(statusPage(t), "pi")).toContain(SENTENCES.lost);
   });
 
   test("AC-5.2: lost for 4 minutes and for exactly 5 is no problem, for 6 it is", async () => {
@@ -277,8 +282,8 @@ describe("AC-6: a problem is no longer shown once its condition no longer holds"
     const replayed = JSON.parse(JSON.stringify(before)) as typeof before;
     for (const change of diffDashboard(before, after)) applyDashboardPatch(replayed, change);
     expect(replayed.system.workers![0]!.problems).toEqual([]);
-    expect(t.html()).not.toContain(SENTENCES.disk);
-    expect(t.html()).not.toContain(SENTENCES.memory);
+    expect(statusPage(t)).not.toContain(SENTENCES.disk);
+    expect(statusPage(t)).not.toContain(SENTENCES.memory);
   });
 
   test("AC-6.2: the unstable connection clears when the losses age out, with no new event", async () => {
@@ -314,7 +319,7 @@ describe("AC-6: a problem is no longer shown once its condition no longer holds"
     t.workers.setPresence(pi.id, "connected", FACTS(BUILD.version));
     report(t, pi.id, 0.5, 0.4);
     expect(t.dashboard().workers![0]!.problems).toEqual([]);
-    const page = t.html();
+    const page = statusPage(t);
     for (const sentence of Object.values(SENTENCES)) expect(page).not.toContain(sentence);
     expect(item(page, "pi")).not.toContain("worker-problems");
   });
@@ -323,8 +328,11 @@ describe("AC-6: a problem is no longer shown once its condition no longer holds"
 describe("the coordinator's own disk and memory use the same thresholds", () => {
   test("a coordinator with little disk and memory is marked, one with enough is not", async () => {
     const t = await fixture();
-    const status = (free: number, used: number) => ({ memory: { usedBytes: used, totalBytes: 100, processBytes: 1 }, disk: { available: true as const, usedBytes: 100 - free, totalBytes: 100, availableBytes: free }, storage: {} }) as never;
-    const page = (free: number, used: number) => renderDashboard({ ...t.dashboard(), status: status(free, used) });
+    const status = (free: number, used: number): SystemStatusViewModel => {
+      const disk = { available: true, usedBytes: 100 - free, totalBytes: 100, availableBytes: free };
+      return { memory: { usedBytes: used, totalBytes: 100, processBytes: 1 }, disk, storage: { artifacts: disk, temporaryDirectory: { ...disk, sharesFilesystemWithArtifacts: true }, workspaceScratch: { ...disk, sharesFilesystemWithArtifacts: true } }, uptimeSeconds: 60 };
+    };
+    const page = (free: number, used: number) => renderDashboard({ ...t.dashboard(), view: "status", status: status(free, used) });
     const low = page(14, 91);
     expect(low).toContain(SENTENCES.disk);
     expect(low).toContain(SENTENCES.memory);

@@ -23,7 +23,6 @@ const model: DashboardViewModel = {
   revision: "revision-1",
   view: "board",
   repositoryId: null,
-  graph: { nodes: [], relationships: [] },
   counts: { board: 0, attention: 0 },
   activeWork: { runnerCount: 0, runnerCapacity: 2, runs: [] },
   selectedIssue: null,
@@ -418,12 +417,12 @@ describe("createWebHandler", () => {
     const unauthenticated = await handler(new Request("http://localhost/"));
     expect(unauthenticated.status).toBe(303);
     expect(unauthenticated.headers.get("location")).toBe("/login");
-    const recentUnauthenticated = await handler(new Request("http://localhost/recent?type=done"));
+    const recentUnauthenticated = await handler(new Request("http://localhost/activity?type=done"));
     expect(recentUnauthenticated.status).toBe(303);
-    expect(recentUnauthenticated.headers.get("location")).toBe("/login?returnTo=%2Frecent%3Ftype%3Ddone");
-    const graphUnauthenticated = await handler(new Request("http://localhost/graph"));
-    expect(graphUnauthenticated.status).toBe(303);
-    expect(graphUnauthenticated.headers.get("location")).toBe("/login?returnTo=%2Fgraph");
+    expect(recentUnauthenticated.headers.get("location")).toBe("/login?returnTo=%2Factivity%3Ftype%3Ddone");
+    const stageUnauthenticated = await handler(new Request("http://localhost/board?stage=review"));
+    expect(stageUnauthenticated.status).toBe(303);
+    expect(stageUnauthenticated.headers.get("location")).toBe("/login?returnTo=%2Fboard%3Fstage%3Dreview");
     expect((await handler(new Request("http://localhost/login"))).headers.get("content-type")).toContain("text/html");
   });
 
@@ -609,7 +608,7 @@ describe("createWebHandler", () => {
 
     // The application reads the view, its filters and the open item from the address.
     for (const path of [
-      "/board", "/graph?repo=midgame&stage=review", "/recent?type=done&beforeAt=2026-10-15T12%3A00%3A00.000Z", "/attention", "/repositories",
+      "/board", "/board?repo=midgame&stage=review", "/activity?type=done&beforeAt=2026-10-15T12%3A00%3A00.000Z", "/setup", "/repositories",
       "/repositories/space%2Fname", "/team", "/team/kaveh", "/reports", "/reports/quesshi?period=30d", "/operator", "/operator/runs/run-1",
       "/accounts", "/profile", "/settings/notifications", "/about", "/issues/midgame/1", "/issues/midgame/1/conversation?column=stage%3Areview&page=2",
       // Unknown items, agents, runs and repositories are the application's to report.
@@ -621,7 +620,10 @@ describe("createWebHandler", () => {
     }
 
     for (const [oldPath, location] of [
-      ["/?view=attention", "/attention"],
+      // The Label problems view was removed: its items are in Needs you, which the board's header opens.
+      ["/?view=attention", "/board"],
+      ["/attention", "/board"],
+      ["/attention/", "/board"],
       ["/?issue=github%3Aowner%2Frepo%231&tab=journey", "/issues/midgame/1/journey"],
       ["/?view=team&agent=kaveh", "/team/kaveh"],
       ["/?view=agent&run=run-1", "/operator/runs/run-1"],
@@ -632,6 +634,14 @@ describe("createWebHandler", () => {
       // The addresses the application had while it was previewed beside the server-rendered dashboard.
       ["/app", "/"],
       ["/app/issues/midgame/1?q=fix", "/issues/midgame/1?q=fix"],
+      // The Graph view was removed: its address, filters and all, leads to the board.
+      ["/graph", "/board"],
+      ["/graph/", "/board"],
+      ["/graph?repo=midgame&stage=review", "/board"],
+      ["/?view=graph", "/board"],
+      // Recent became Activity and keeps its filters.
+      ["/recent", "/activity"],
+      ["/recent?type=done&repo=midgame", "/activity?type=done&repo=midgame"],
     ] as const) {
       const response = await get(oldPath);
       expect(response.status).toBe(301);
@@ -900,6 +910,11 @@ describe("createWebHandler", () => {
     expect(older.status).toBe(200);
     expect(calls.issueActivity.at(-1)).toEqual(["github:owner/repo#1", "run-2"]);
 
+    // The Technical logs ask for the runs without their events.
+    const list = await handler(new Request("http://localhost/api/issues/github%3Aowner%2Frepo%231/activity?runs=only", { headers: { cookie } }));
+    expect(list.status).toBe(200);
+    expect(calls.issueActivity.at(-1)).toEqual(["github:owner/repo#1", undefined, { runsOnly: true }]);
+
     const events = await handler(new Request("http://localhost/api/issues/github%3Aowner%2Frepo%231/activity/runs/run-2/events?before=2", { headers: { cookie } }));
     expect(events.status).toBe(200);
     expect(calls.issueRunEvents).toEqual([["github:owner/repo#1", "run-2", 2]]);
@@ -1006,14 +1021,14 @@ describe("createWebHandler", () => {
         totals: { delivered: 0, inProgress: 0, runs: 0, failedRuns: 0, inputTokens: 0, outputTokens: 0, cachedTokens: 0, agentMs: 0,
           avgTokensPerItem: 0, avgRunsPerItem: 0, avgLeadMs: 0, avgAgentMs: 0, avgChecksWaitMs: 0, avgWaitingForYouMs: 0, avgQueuedMs: 0,
           avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: null },
-        byRepository: [], byMonth: [], byWeek: [], byStage: [], byMachine: [{ key: "coordinator", kind: "coordinator", name: "Coordinator", steps: 1, runMs: 60_000, failedShare: 0, lostShare: 0, avgWaitMs: null }], items: [], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
+        byRepository: [], byMachine: [{ key: "coordinator", kind: "coordinator", name: "Coordinator", steps: 1, runMs: 60_000, failedShare: 0, lostShare: 0, avgWaitMs: null }], importedWithoutHistory: 0, generatedAt: "2026-10-03T00:00:00.000Z",
       }),
     });
     const created = auth.createSession(account)!;
     const cookie = created.cookie.split(";")[0]!;
     const csrf = created.csrfToken;
 
-    for (const path of ["/board", "/recent", "/attention", "/team", "/operator", "/reports", "/about", "/settings/notifications", "/issues/repo/1", "/api/issues/github%3Aowner%2Frepo%231/journey", "/api/issues/github%3Aowner%2Frepo%231/activity"]) {
+    for (const path of ["/board", "/activity", "/team", "/operator", "/reports", "/about", "/settings/notifications", "/issues/repo/1", "/api/issues/github%3Aowner%2Frepo%231/journey", "/api/issues/github%3Aowner%2Frepo%231/activity"]) {
       const page = await handler(new Request(`http://localhost${path}`, { headers: { cookie } }));
       expect(page.status).toBe(200);
     }
@@ -1976,6 +1991,7 @@ describe("view data for the dashboard application", () => {
       listAccounts: () => [{ id: "reader-id", username: "reader", role: "user", avatar: "🦊" }],
       getPushPreferences: () => ({ questions: true, stopped: false, done: false }),
       getAgentProfiles: () => [],
+      getSetup: () => ({ pipelines: [], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] }),
     });
     const cookie = (account: Account) => auth.createSession(account)!.cookie.split(";", 1)[0]!;
     const get = (path: string, as: Account | null = reader) => handler(new Request(`http://localhost${path}`, { headers: as ? { cookie: cookie(as) } : {} }));
@@ -1992,14 +2008,28 @@ describe("view data for the dashboard application", () => {
     expect(await (await get("/api/v1/views/team")).json()).toEqual({ team: [] });
   });
 
+  test("returns the setup with the team", async () => {
+    const { get } = viewSetup();
+    expect(await (await get("/api/v1/views/setup")).json()).toEqual({
+      setup: { pipelines: [], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] },
+      team: [],
+    });
+  });
+
   test("returns a report for its period and repository, and refuses an unknown period", async () => {
     const { get, reports } = viewSetup();
     expect(await (await get("/api/v1/views/reports?period=30d&repository=repo")).json()).toEqual({
       report: { period: "30d", byMachine: [{ key: "worker:w-pi", kind: "worker", name: "pi", steps: 4, runMs: 10_800_000, failedShare: 0.25, lostShare: 0, avgWaitMs: 180_000 }] },
     });
-    expect(reports).toEqual([{ period: "30d", repository: "repo", range: null }]);
+    expect(reports).toEqual([{ period: "30d", repository: "repo", repositories: ["repo"], range: null }]);
     expect((await get("/api/v1/views/reports?period=forever")).status).toBe(400);
     expect((await get("/api/v1/views/reports?repository=missing")).status).toBe(404);
+  });
+
+  test("a report for several repositories passes each once, and names no single repository", async () => {
+    const { get, reports } = viewSetup();
+    expect((await get("/api/v1/views/reports?period=7d&repository=api&repository=web&repository=api")).status).toBe(200);
+    expect(reports).toEqual([{ period: "7d", repository: null, repositories: ["api", "web"], range: null }]);
   });
 
   test("reports default to 30d, keep all and other known periods, and reject bad periods", async () => {
@@ -2009,8 +2039,8 @@ describe("view data for the dashboard application", () => {
     expect((await get("/api/v1/views/reports?period=all")).status).toBe(200);
     expect((await get("/api/v1/views/reports?period=7d")).status).toBe(200);
     expect(reports).toEqual([
-      { period: "30d", repository: null, range: null }, { period: "30d", repository: "repo", range: null },
-      { period: "all", repository: null, range: null }, { period: "7d", repository: null, range: null },
+      { period: "30d", repository: null, repositories: [], range: null }, { period: "30d", repository: "repo", repositories: ["repo"], range: null },
+      { period: "all", repository: null, repositories: [], range: null }, { period: "7d", repository: null, repositories: [], range: null },
     ]);
     for (const bad of ["forever", "", "ALL"]) expect((await get(`/api/v1/views/reports?period=${bad}`)).status).toBe(400);
     expect(reports).toHaveLength(4);

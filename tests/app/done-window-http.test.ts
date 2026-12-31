@@ -190,9 +190,9 @@ describe("historical Reports", () => {
     const cookie = await w.login();
     const response = await w.get("/api/v1/views/reports?period=all&repository=alpha", cookie);
     expect(response.status).toBe(200);
-    const { report } = await response.json() as { report: { totals: { delivered: number }; items: Array<{ number: number }>; generatedAt: string } };
+    const { report } = await response.json() as { report: { totals: { delivered: number }; selected: string[]; generatedAt: string } };
     expect(report.totals.delivered).toBe(60);
-    expect(report.items.some((item) => item.number === 1)).toBe(true);
+    expect(report.selected).toEqual(["alpha"]);
     const direct = buildReport({ store: w.store, config: w.config, period: "all", repository: "alpha" });
     // The two reports are built a moment apart: the clock-dependent fields are blanked.
     const stamped = (value: typeof report & { delivery?: { to: string } }) => ({ ...value, generatedAt: "", delivery: { ...value.delivery, to: "" } });

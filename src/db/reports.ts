@@ -4,9 +4,10 @@
 import type { Database } from "bun:sqlite";
 
 export interface ReportIssueRow { id: string; repository_id: string; source_number: number; title: string; source_state: string; projected_state: string | null }
-export interface ReportRunRow { issue_id: string; stage_id: string; status: string; started_at: string; finished_at: string | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null }
+export interface ReportRunRow { issue_id: string; stage_id: string; status: string; started_at: string; finished_at: string | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; agent_id: string | null }
 export interface ReportTransitionRow { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null; status: string; created_at: string }
-export interface ReportWaitRow { issue_id: string; pending_since: string; updated_at: string }
+export interface ReportWaitRow { issue_id: string; stage: string; task_instance_id: string; pending_since: string; updated_at: string }
+export interface ReportQuestionRow { issue_id: string; created_at: string; answered_at: string | null; status: string }
 export interface ReportEnrollmentRow { issue_id: string; started_at: string }
 export interface ReportFindingRow { id: string; issue_id: string; run_id: string | null; provider_key: string | null; author: string; type: string; created_at: string; repository_id: string }
 export interface ReportRoundRow { id: string; issue_id: string; repository_id: string; stage_id: string; started_at: string; finished_at: string | null }
@@ -36,11 +37,14 @@ export class ReportQueries {
     return this.#db.query("SELECT id, repository_id, source_number, title, source_state, projected_state FROM issues").all() as ReportIssueRow[];
   }
 
-  /** Every run with its summed token usage, oldest first. */
+  /** Every run with its summed token usage and the agent its execution event names, oldest first. */
   runs(): ReportRunRow[] {
+    // The execution event is among a run's first events, so the walk in sequence order stops early.
     return this.#db.query(`
       SELECT r.issue_id, r.stage_id, r.status, r.started_at, r.finished_at,
-             SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens, SUM(u.cached_tokens) AS cached_tokens
+             SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens, SUM(u.cached_tokens) AS cached_tokens,
+             (SELECT json_extract(e.payload_json, '$.agentId') FROM run_events e
+               WHERE e.run_id = r.id AND e.type = 'execution' ORDER BY e.sequence LIMIT 1) AS agent_id
       FROM runs r LEFT JOIN usage_cost_entries u ON u.run_id = r.id
       WHERE r.kind <> 'steering'
       GROUP BY r.id ORDER BY r.started_at`).all() as ReportRunRow[];
@@ -55,8 +59,13 @@ export class ReportQueries {
   /** Task executions that parked on something outside the agent: CI, a deploy, a dependency. */
   waits(): ReportWaitRow[] {
     return this.#db.query(
-      "SELECT issue_id, pending_since, updated_at FROM task_executions WHERE pending_since IS NOT NULL",
+      "SELECT issue_id, stage, task_instance_id, pending_since, updated_at FROM task_executions WHERE pending_since IS NOT NULL",
     ).all() as ReportWaitRow[];
+  }
+
+  /** Every question an agent asked, with when it was answered. */
+  questions(): ReportQuestionRow[] {
+    return this.#db.query("SELECT issue_id, created_at, answered_at, status FROM questions ORDER BY created_at").all() as ReportQuestionRow[];
   }
 
   /** When each item was first enrolled. */

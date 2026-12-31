@@ -28,7 +28,6 @@ function model(items: DashboardItem[]): DashboardModel {
     questions: {},
     repositories: {},
     restrictedRepositories: {},
-    graph: { nodes: [], relationships: [] },
     system: {
       title: "Conveyor", updatedAt: "2026-10-20T00:00:00Z", project: "", totalUsage: "", harnessUsage: [], draining: null,
       activeWork: { runnerCount: 0, runnerCapacity: 1, runs: [] }, doneTotal: 0, systemWarnings: [],

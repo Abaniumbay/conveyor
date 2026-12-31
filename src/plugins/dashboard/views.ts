@@ -14,6 +14,7 @@ import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
 import { itemTransitions } from "../../app/item-history";
+import { ACTIVITY_EVENTS, activityActor, activityEventTypes } from "./activity";
 import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
 import { stageIdHasRole } from "../../config/stage-roles";
@@ -24,10 +25,10 @@ import { boardStageOrder } from "../../core/pipeline";
 import { explainStop } from "../../core/stop-explanation";
 import { stopHeadline, type FinishedIssueCountQuery, type StoredIssue } from "../../db/store";
 import { summarizeTodos, type TodoItem } from "../../db/todos";
-import { testPlanOf } from "../../source/managed-sections";
+import { itemDescription, testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GraphNodeViewModel, GraphRelationshipViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -35,7 +36,7 @@ const DASHBOARD_PAGE_SIZE = 20;
 /** The live model holds every current item and the most recent finished ones; older ones are paged. */
 /** The board's filters as the address chose them: repositories, search, state and the one station shown alone. */
 function boardFiltersOf(pagination: DashboardPageSelection, repositories: ReadonlySet<string>): NonNullable<DashboardViewModel["boardFilters"]> {
-  return { repositories: [...repositories], q: pagination.q ?? "", state: pagination.state ?? null, stage: pagination.graphStage ?? null };
+  return { repositories: [...repositories], q: pagination.q ?? "", state: pagination.state ?? null, stage: pagination.stageFilter ?? null };
 }
 
 export const DASHBOARD_SNAPSHOT_SELECTION: DashboardPageSelection = {
@@ -44,6 +45,8 @@ export const DASHBOARD_SNAPSHOT_SELECTION: DashboardPageSelection = {
 };
 const ACTIVITY_RUN_PAGE_SIZE = 1;
 const ACTIVITY_EVENT_PAGE_SIZE = 5;
+/** How many runs the list of runs shows at once, when their events load only as each is opened. */
+const ACTIVITY_RUN_LIST_SIZE = 20;
 const recentActivityCandidateLimit = 500;
 
 function itemStageBadge(
@@ -189,7 +192,7 @@ export class DashboardViews {
     return `${this.#store.dashboardRevision()}|repositories:${repositoryDigest}`;
   }
 
-  /** The whole board for a page selection: columns, Done, Needs you, questions, the graph and the Recent view. */
+  /** The whole board for a page selection: columns, Done, Needs you, questions, and the Recent view. */
   dashboard(
     csrfToken: string,
     pagination: DashboardPageSelection = {
@@ -218,6 +221,7 @@ export class DashboardViews {
       });
       return [{
         id: runnerId,
+        type: runner.type,
         name: runnerId === "codex" ? "Codex" : runnerId === "claude-code" ? "Claude Code" : displayName(runnerId),
         windows,
       }];
@@ -610,95 +614,10 @@ export class DashboardViews {
     const attentionIssues = workflowIssues.filter((issue) =>
       !backlogIds.has(issue.id) && !stagedIds.has(issue.id),
     );
-    const graphFilterRepositories = new Set(pagination.repositoryIds ?? []);
-    const graphCurrentIssues = workflowIssues.filter((issue) =>
-      (graphFilterRepositories.size === 0 || graphFilterRepositories.has(issue.repositoryId)) &&
-      (!pagination.graphStage || issue.projectedStage === pagination.graphStage),
-    );
-    // The graph starts with filtered current workflow items, then adds only direct relationship
-    // endpoints. That retains the context needed to understand a current item without turning
-    // historical completed work into a second, unbounded archive view.
-    const graphCurrentIds = new Set(graphCurrentIssues.map((issue) => issue.id));
-    const graphContextIds = new Set<string>();
-    const addGraphContext = (issueId: string | null | undefined) => {
-      if (issueId && !graphCurrentIds.has(issueId) && listedById.has(issueId)) graphContextIds.add(issueId);
-    };
-    for (const issue of graphCurrentIssues) {
-      addGraphContext(issue.parentId);
-      childrenFor(issue.id).forEach(({ issueId }) => addGraphContext(issueId));
-      dependenciesFor(issue.id).forEach(addGraphContext);
-      dependentsFor(issue.id).forEach(addGraphContext);
-    }
-    const graphIds = new Set([...graphCurrentIds, ...graphContextIds]);
-    const graphStatus = (issue: StoredIssue) => {
-      const itemRelation = childrenFor(issue.id).length > 0 ? rollupRelation(issue) : relation(issue);
-      if (itemRelation.satisfied) return { satisfied: true, signal: null } as const;
-      const state = issue.projectedState ?? issue.sourceState;
-      const signal = activeIssueIds.has(issue.id)
-        ? "run"
-        : questionIssueIds.has(issue.id) || STOPPED_ISSUE_STATES.has(state) || state === "inconsistent" ? "stop" : "wait";
-      return { satisfied: false, signal } as const;
-    };
-    const graphNodes: GraphNodeViewModel[] = [...graphIds]
-      .flatMap((issueId) => {
-        const issue = listedById.get(issueId);
-        if (!issue) return [];
-        const status = graphStatus(issue);
-        return [{
-          id: issue.id,
-          repository: issue.repositoryId,
-          repositoryColor: repositoryColors.get(issue.repositoryId) ?? 1,
-          number: issue.sourceNumber,
-          title: issue.title,
-          state: displayName(issue.projectedState ?? issue.sourceState),
-          stage: issue.projectedStage ? stageNames.get(issue.projectedStage) ?? displayName(issue.projectedStage) : null,
-          stageId: issue.projectedStage,
-          context: graphContextIds.has(issue.id),
-          signal: status.signal,
-        }];
-      })
-      .sort((left, right) =>
-        left.repository.localeCompare(right.repository) || left.number - right.number || left.id.localeCompare(right.id)
-      );
-    const graphRelationships = new Map<string, GraphRelationshipViewModel>();
-    const addGraphRelationship = (relationship: GraphRelationshipViewModel) => {
-      if (!graphIds.has(relationship.from) || !graphIds.has(relationship.to)) return;
-      graphRelationships.set(`${relationship.kind}:${relationship.from}:${relationship.to}`, relationship);
-    };
-    for (const issue of graphCurrentIssues) {
-      if (issue.parentId) addGraphRelationship({ kind: "parent-child", from: issue.parentId, to: issue.id, status: null });
-      childrenFor(issue.id).forEach(({ issueId }) => {
-        addGraphRelationship({ kind: "parent-child", from: issue.id, to: issueId, status: null });
-      });
-      dependenciesFor(issue.id).forEach((prerequisiteId) => {
-        const prerequisite = listedById.get(prerequisiteId);
-        if (!prerequisite) return;
-        const prerequisiteStatus = graphStatus(prerequisite);
-        addGraphRelationship({
-          kind: "dependency",
-          from: prerequisite.id,
-          to: issue.id,
-          status: prerequisiteStatus.satisfied ? "satisfied" : prerequisiteStatus.signal === "stop" ? "stopped" : "outstanding",
-        });
-      });
-      dependentsFor(issue.id).forEach((dependentId) => {
-        const dependent = listedById.get(dependentId);
-        if (!dependent) return;
-        const prerequisiteStatus = graphStatus(issue);
-        addGraphRelationship({
-          kind: "dependency",
-          from: issue.id,
-          to: dependent.id,
-          status: prerequisiteStatus.satisfied ? "satisfied" : prerequisiteStatus.signal === "stop" ? "stopped" : "outstanding",
-        });
-      });
-    }
-    const graph = {
-      nodes: graphNodes,
-      relationships: [...graphRelationships.values()].sort((left, right) =>
-        left.kind.localeCompare(right.kind) || left.from.localeCompare(right.from) || left.to.localeCompare(right.to)
-      ),
-    };
+    // Conveyor cannot tell where such an item is, so it stays stopped until a person repairs its labels.
+    const labelProblem = (issue: StoredIssue): string => issue.projectedStage
+      ? "The issue has conflicting or invalid Conveyor labels."
+      : "No valid configured stage label is present.";
     const column = (
       id: string,
       name: string,
@@ -777,13 +696,7 @@ export class DashboardViews {
       view: pagination.view,
       repositoryId: pagination.repositoryId ?? null,
       boardFilters: boardFiltersOf(pagination, filterRepositories),
-      graphFilters: {
-        repositories: [...graphFilterRepositories],
-        stage: pagination.graphStage ?? null,
-        stages: stages.map((stage) => ({ id: stage, name: stageNames.get(stage) ?? displayName(stage) })),
-      },
       ...(recent ? { recent } : {}),
-      graph,
       counts: {
         board: backlogIssues.length + stagedIssues.length,
         attention: attentionIssues.length,
@@ -832,11 +745,7 @@ export class DashboardViews {
         "Label problems",
         attentionIssues,
         null,
-        (issue) => card(issue, {
-          reason: issue.projectedStage
-            ? "The issue has conflicting or invalid Conveyor labels."
-            : "No valid configured stage label is present.",
-        }),
+        (issue) => card(issue, { reason: labelProblem(issue) }),
       ),
       questions,
       needsYou: workflowIssues
@@ -844,7 +753,8 @@ export class DashboardViews {
           this.#sources.manualGateViews(issue).some((gate) => gate.waiting) ||
           longSourceWait(issue, stageStateFor(issue.id), renderedAt) !== null)
         .filter(awaitsOwner)
-        .map((issue) => card(issue)),
+        .map((issue) => card(issue))
+        .concat(attentionIssues.filter(awaitsOwner).map((issue) => card(issue, { reason: labelProblem(issue) }))),
       systemWarnings: [
         ...(outage ? [githubOutageLine({ since: outage.since, waiting: outage.waitingItems.length })] : []),
         ...unassociatedWarnings,
@@ -934,12 +844,14 @@ export class DashboardViews {
     pagination: DashboardPageSelection,
     repositoryColors: ReadonlyMap<string, number>,
   ): RecentActivityViewModel {
-    const allTypes: RecentActivityType[] = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup"];
-    const defaultTypes = allTypes.filter((type) => type !== "rollup");
+    const allTypes: RecentActivityType[] = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup", "question", "decision", "change", "run", "system"];
+    // Roll-up bookkeeping and every agent run are many entries that say little on their own; they are shown when chosen.
+    const defaultTypes = allTypes.filter((type) => type !== "rollup" && type !== "run");
     const types = pagination.recentTypes && pagination.recentTypes.length > 0
       ? [...new Set(pagination.recentTypes)]
       : defaultTypes;
     const selectedTypes = new Set(types);
+    const eventTypes = activityEventTypes(selectedTypes);
     const selectedRepositories = new Set(pagination.repositoryIds ?? []);
     const configuredRepositories = [...selectedRepositories].filter((repositoryId) => this.#config.repositories[repositoryId] !== undefined);
     const rangeStartedAt = pagination.recentCursor
@@ -962,6 +874,7 @@ export class DashboardViews {
         before: cursor,
         limit: candidateLimit,
         repositoryIds: configuredRepositories,
+        eventTypes,
       });
       if (candidates.length === 0) {
         exhausted = true;
@@ -972,7 +885,7 @@ export class DashboardViews {
         processed += 1;
         const classified = this.#classifyRecentActivity(event, repositoryColors);
         if (!classified || !selectedTypes.has(classified.type)) continue;
-        if (selectedRepositories.size > 0 && !selectedRepositories.has(classified.repository)) continue;
+        if (selectedRepositories.size > 0 && (classified.repository === null || !selectedRepositories.has(classified.repository))) continue;
         events.push(classified);
         if (events.length === 50) break;
       }
@@ -990,6 +903,7 @@ export class DashboardViews {
         before: { occurredAt: rangeStartedAt, id: null },
         limit: 1,
         repositoryIds: configuredRepositories,
+        eventTypes,
       });
       nextCursor = older.length > 0 ? { occurredAt: rangeStartedAt, id: null } : null;
     } else if (exhausted) {
@@ -1002,36 +916,51 @@ export class DashboardViews {
     event: ReturnType<DashboardStore["listRecentActivity"]>[number],
     repositoryColors: ReadonlyMap<string, number>,
   ): RecentActivityEventViewModel | null {
-    let type: RecentActivityType | null = null;
-    if (event.source === "done" || event.source === "done-fallback") {
-      type = "done";
-    } else {
-      const stopped = new Set(["blocked", "error", "needs-intervention", "rejected"]);
-      const pipeline = this.#config.pipelines[this.#config.repositories[event.repositoryId]?.pipeline ?? ""];
-      const configuredStages = pipeline?.stages ?? [];
-      const from = configuredStages.findIndex((stage) => stage.id === event.fromStage);
-      const to = configuredStages.findIndex((stage) => stage.id === event.toStage);
-      if (event.kind === "onboarded") type = "new";
-      else if (event.kind === "restarted" || event.kind === "resumed") type = "resumed";
-      else if (event.kind === "rollup") type = "rollup";
-      else if (event.kind === "stopped" || stopped.has(event.resultStatus ?? "")) type = "stopped";
-      else if (from >= 0 && to >= 0 && to < from) type = "sent-back";
-      else if (event.kind === "advance" || (from >= 0 && to >= 0 && to > from)) type = "moved-forward";
-    }
+    const stageName = (id: string) => this.#activityStageName(event.repositoryId, id);
+    const logged = event.event;
+    const described = logged ? ACTIVITY_EVENTS[logged.type] : undefined;
+    const type = logged ? described?.type ?? null : this.#transitionType(event);
     if (!type) return null;
+    const item = event.repositoryId !== null && event.issueNumber !== null;
     return {
       id: event.id,
       occurredAt: event.occurredAt,
       type,
       repository: event.repositoryId,
-      repositoryColor: repositoryColors.get(event.repositoryId) ?? 1,
+      repositoryColor: event.repositoryId === null ? 1 : repositoryColors.get(event.repositoryId) ?? 1,
       issueNumber: event.issueNumber,
       issueTitle: event.issueTitle,
-      issueUrl: `/issues/${encodeURIComponent(event.repositoryId)}/${event.issueNumber}`,
-      fromStage: event.fromStage,
-      toStage: event.toStage,
+      issueUrl: item ? `/issues/${encodeURIComponent(event.repositoryId!)}/${event.issueNumber!}` : null,
+      fromStage: logged || event.fromStage === null ? null : stageName(event.fromStage),
+      toStage: logged || event.toStage === null ? null : stageName(event.toStage),
       reason: event.reason,
+      summary: logged && described ? described.describe(logged, { stage: event.fromStage, stageName }) : null,
+      actor: logged ? activityActor(logged) : null,
     };
+  }
+
+  /** The kind of a stage move or a completion, from the item's pipeline order. */
+  #transitionType(event: ReturnType<DashboardStore["listRecentActivity"]>[number]): RecentActivityType | null {
+    if (event.source === "done" || event.source === "done-fallback") return "done";
+    const stopped = new Set(["blocked", "error", "needs-intervention", "rejected"]);
+    const pipeline = this.#config.pipelines[this.#config.repositories[event.repositoryId ?? ""]?.pipeline ?? ""];
+    const configuredStages = pipeline?.stages ?? [];
+    const from = configuredStages.findIndex((stage) => stage.id === event.fromStage);
+    const to = configuredStages.findIndex((stage) => stage.id === event.toStage);
+    if (event.kind === "onboarded") return "new";
+    if (event.kind === "restarted" || event.kind === "resumed") return "resumed";
+    if (event.kind === "rollup") return "rollup";
+    if (event.kind === "stopped" || stopped.has(event.resultStatus ?? "")) return "stopped";
+    if (from >= 0 && to >= 0 && to < from) return "sent-back";
+    if (event.kind === "advance" || (from >= 0 && to >= 0 && to > from)) return "moved-forward";
+    return null;
+  }
+
+  /** A stage's configured name in the repository's pipeline, or its id made readable. */
+  #activityStageName(repositoryId: string | null, stageId: string): string {
+    const pipeline = this.#config.pipelines[this.#config.repositories[repositoryId ?? ""]?.pipeline ?? ""];
+    const stage = pipeline?.stages.find((candidate) => candidate.id === stageId);
+    return stage?.name ?? displayName(stageId);
   }
 
   /** One item's card, for an item the live dashboard model does not hold (finished long ago). */
@@ -1297,12 +1226,12 @@ export class DashboardViews {
   }
 
   /** One page of an item's runs, newest first, each with its latest events. */
-  issueActivity(issueId: string, before?: string): IssueActivityViewModel | null {
+  issueActivity(issueId: string, before?: string, options: { runsOnly?: boolean } = {}): IssueActivityViewModel | null {
     const issue = this.#store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") return null;
     const page = this.#store.listIssueActivityPage(issueId, {
       ...(before ? { before } : {}),
-      limit: ACTIVITY_RUN_PAGE_SIZE,
+      limit: options.runsOnly ? ACTIVITY_RUN_LIST_SIZE : ACTIVITY_RUN_PAGE_SIZE,
     });
     // Without a workers endpoint nothing says where a step ran, whatever was recorded while there was one.
     const shown = this.#config.workers !== undefined;
@@ -1319,7 +1248,7 @@ export class DashboardViews {
             reusedFrom: execution.reusedFrom,
           };
         }
-        const events = this.#store.listRunEventsPage(run.id, { limit: ACTIVITY_EVENT_PAGE_SIZE });
+        const events = options.runsOnly ? { events: [], nextBefore: null } : this.#store.listRunEventsPage(run.id, { limit: ACTIVITY_EVENT_PAGE_SIZE });
         return {
           id: run.id,
           stageId: run.stageId,
@@ -1371,6 +1300,11 @@ export class DashboardViews {
       issueId,
       now,
       transitions,
+      usage: [...this.#store.costSummaryByStage({ issueId })].map(([stageId, cost]) => ({
+        stageId, runs: cost.runs, runSeconds: Math.round(cost.durationMs / 1000),
+        inputTokens: cost.inputTokens, outputTokens: cost.outputTokens, cachedTokens: cost.cachedTokens,
+        amount: cost.unavailableRuns > 0 ? null : cost.amount,
+      })),
       findings: this.#store.findings().listVisible(issueId).map((finding) => ({
         id: finding.id,
         type: finding.type,
@@ -1406,6 +1340,12 @@ export class DashboardViews {
   }
 
   /** The item's conversation, its latest 100 messages. */
+  issueDescription(issueId: string): IssueDescriptionViewModel | null {
+    const issue = this.#store.getIssue(issueId);
+    if (!issue || issue.projectedState === "unlisted") return null;
+    return { issueId, description: itemDescription(issue.body) };
+  }
+
   issueConversation(issueId: string): IssueConversationViewModel | null {
     const issue = this.#store.getIssue(issueId);
     if (!issue || issue.projectedState === "unlisted") return null;

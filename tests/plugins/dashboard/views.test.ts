@@ -470,7 +470,10 @@ describe("ConveyorService dashboard", () => {
     const refinementDetails = dashboardViews(service).issueDetails("csrf", "refinement-rollup")!;
     expect(refinementDetails).toMatchObject({ retryable: true, resumableRollup: false });
     const refinementHtml = renderDashboard({ ...dashboard, selectedIssue: refinementDetails });
-    expect(refinementHtml).toContain("data-retry-form");
+    // The stop card offers the retry as its Retry now option; a roll-up that cannot resume offers no resume.
+    const stopCard = refinementHtml.slice(refinementHtml.indexOf("data-blocking-reason"));
+    expect(stopCard).toContain("<strong>Retry now</strong>");
+    expect(stopCard).toContain("data-choose-form");
     expect(refinementHtml).not.toContain("data-resume-rollup-form");
 
     const rejectedIds = ["active", "needs-input", "rejected", "closed", "unenrolled", "running", "rollup", "review-rollup", "unlisted", "stale-state", "stale-stage"];
@@ -594,8 +597,9 @@ describe("ConveyorService dashboard", () => {
 
     const service = new ConveyorService(config, store, {} as never, { harnesses: shippedHarnesses(config) });
     const html = renderDashboard(dashboardViews(service).dashboard("csrf"));
-    expect(html).toContain("82% left");
-    expect(html).toContain("94% left");
+    // The ring's details list each window with what is left of it.
+    expect(html).toContain("<b>82%</b> left");
+    expect(html).toContain("<b>94%</b> left");
     expect(html).not.toContain("Stale");
     store.close();
   });
@@ -1060,42 +1064,7 @@ describe("ConveyorService dashboard", () => {
       { id: "mislabelled", satisfied: false, signal: "stop", state: "Inconsistent" },
       { id: "stopped", satisfied: false, signal: "stop", state: "Blocked" },
     ]);
-    expect(model.graph.nodes.map((node) => node.id).sort()).toEqual([
-      "completed-dependent", "finished", "mislabelled", "other", "parent", "queued", "stopped", "unrelated", "working",
-    ]);
-    expect(model.graph.nodes.find((node) => node.id === "other")).toMatchObject({ repository: "other", context: false });
-    expect(model.graph.relationships.some((relationship) => relationship.from === "other" || relationship.to === "other")).toBe(false);
-    expect(model.graph.nodes.find((node) => node.id === "finished")).toMatchObject({ context: true, state: "Done" });
-    expect(model.graph.nodes.find((node) => node.id === "completed-dependent")).toMatchObject({ context: true, state: "Done" });
-    expect(model.graph.nodes.find((node) => node.id === "stopped")).toMatchObject({ signal: "stop", context: false });
-    expect(model.graph.nodes.some((node) => node.id === "unrelated-history")).toBe(false);
-    expect(model.graph.relationships).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "parent-child", from: "parent", to: "working" }),
-      expect.objectContaining({ kind: "dependency", from: "stopped", to: "unrelated", status: "stopped" }),
-      expect.objectContaining({ kind: "dependency", from: "finished", to: "unrelated", status: "satisfied" }),
-      expect.objectContaining({ kind: "dependency", from: "working", to: "completed-dependent", status: "outstanding" }),
-    ]));
-    const filtered = dashboardViews(new ConveyorService(config, store, {} as never)).dashboard("csrf", {
-      view: "graph", column: null, page: 1, doneLimit: 20, runId: null, issueId: null,
-      repositoryIds: ["repo"], graphStage: "review",
-    });
-    // The selected Review item retains its parent and directly dependent item as context, but
-    // unrelated current work and context that is not directly linked to it do not leak through.
-    expect(filtered.graph.nodes.map((node) => node.id).sort()).toEqual(["parent", "stopped", "unrelated"]);
-    expect(filtered.graph.nodes.find((node) => node.id === "parent")).toMatchObject({ context: true });
-    expect(filtered.graph.nodes.find((node) => node.id === "unrelated")).toMatchObject({ context: true });
-    expect(filtered.graph.relationships).toEqual(expect.arrayContaining([
-      { kind: "parent-child", from: "parent", to: "stopped", status: null },
-      { kind: "dependency", from: "stopped", to: "unrelated", status: "stopped" },
-    ]));
-    expect(filtered.graphFilters).toEqual({
-      repositories: ["repo"], stage: "review",
-      stages: [{ id: "refinement", name: "Refinement" }, { id: "implementation", name: "Implementation" }, { id: "review", name: "Review" }],
-    });
     store.replaceRelationships("unrelated", null, ["finished"]);
-    const refreshed = dashboardViews(new ConveyorService(config, store, {} as never)).dashboard("csrf");
-    expect(refreshed.graph.relationships).not.toContainEqual(expect.objectContaining({ kind: "dependency", from: "stopped", to: "unrelated" }));
-    expect(refreshed.graph.relationships).toContainEqual(expect.objectContaining({ kind: "dependency", from: "finished", to: "unrelated", status: "satisfied" }));
     // The parent's own dependency holds its children back as a status line, not as a dependency of theirs.
     store.replaceRelationships("parent", null, ["mislabelled"]);
     const views = dashboardViews(new ConveyorService(config, store, {} as never));
@@ -2410,8 +2379,8 @@ describe("ConveyorService dashboard", () => {
     expect(filtered.needsYou).toEqual(dashboard.needsYou);
     expect(filtered.questions).toEqual(dashboard.questions);
     const html = renderDashboard(dashboard);
-    expect(html).toContain('Needs you <span data-needs-you-count="true">(6)</span>');
-    expect(html).toContain('<a class="needs-you-action action-button action-button--secondary" href="/issues/repo/1">Open</a>');
+    expect(html).toContain('<span class="needs-you-count" data-needs-you-count="true">6</span>');
+    expect(html).toContain('<article class="issue needs-you-card needs-you-card--blocked repo-color-1" title="repo" data-issue-id="open-stopped"');
     store.close();
   });
 
@@ -2840,6 +2809,11 @@ describe("ConveyorService dashboard", () => {
       type: "progress",
       payload: { message: "Step 7" },
     });
+    // The Technical logs load the list first: more runs to a page, and no events until a run is opened.
+    const list = dashboardViews(service).issueActivity("github:owner/repo#27", undefined, { runsOnly: true })!;
+    expect(list.runs[0]?.id).toBe("active-run");
+    expect(list.runs.length).toBeGreaterThan(1);
+    expect(list.runs.flatMap((run) => run.events)).toEqual([]);
     expect(dashboard.backlog.map((issue) => issue.number)).toEqual([26]);
     expect(dashboard.done).toMatchObject({ totalIssues: 25 });
     expect(dashboard.done.issues).toHaveLength(20);
@@ -2857,6 +2831,15 @@ describe("ConveyorService dashboard", () => {
       reason: "No valid configured stage label is present.",
     });
     expect(dashboard.counts).toEqual({ board: 5, attention: 1 });
+    // An issue whose stage labels cannot be read needs a person: Needs you lists it as blocked, with the label problem as its reason.
+    expect(dashboard.needsYou.filter((issue) => issue.number === 28)).toEqual([
+      expect.objectContaining({ number: 28, reason: "No valid configured stage label is present." }),
+    ]);
+    const html = renderDashboard(dashboard);
+    const menu = html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
+    const entry = menu.slice(menu.lastIndexOf("<li", menu.indexOf('data-number="28"')), menu.indexOf("</li>", menu.indexOf('data-number="28"')));
+    expect(entry).toContain('needs-you-kind--blocked">Blocked<');
+    expect(entry).toContain("No valid configured stage label is present.");
 
     const expanded = dashboardViews(service).dashboard("csrf", {
       view: "board",
@@ -3503,9 +3486,13 @@ describe("the machine of each run and step in an item's activity", () => {
       const model = dashboardViews(w.service).dashboard("csrf");
       expect(model.workers!.map(({ name }) => name)).toEqual(["arm", "pi"]);
       expect(model.workers!.find(({ name }) => name === "pi")!.slots).toBe(1);
-      const html = renderDashboard(model);
+      const html = renderDashboard({ ...model, view: "status" });
       expect(model.workers!.find(({ name }) => name === "arm")).toMatchObject({ leases: 1, jobs: [] });
-      expect(html).toContain("2 of 2 workers connected, 2 of 4 slots in use");
+      // The Status page lists each worker that was not revoked with its jobs out of its slots.
+      const entry = (name: string) => html.slice(html.indexOf(`>${name}</a></h3>`), html.indexOf("</article>", html.indexOf(`>${name}</a></h3>`)));
+      expect(entry("pi")).toContain("<dt>Jobs</dt><dd>1 of 1</dd>");
+      expect(entry("arm")).toContain("<dt>Jobs</dt><dd>1 of 3</dd>");
+      expect(html).not.toContain(">old</a></h3>");
       w.store.close();
     });
   });
@@ -3771,9 +3758,9 @@ describe("items that wait too long for their source in Needs you", () => {
     const needsYou = () => views.dashboard("csrf").needsYou.map((issue) => issue.id);
     const section = () => {
       const html = renderDashboard(views.dashboard("csrf"));
-      const start = html.indexOf('<section class="needs-you"');
+      const start = html.indexOf('class="needs-you-menu');
       expect(start).toBeGreaterThan(-1);
-      return html.slice(start, html.indexOf("</section>", start));
+      return html.slice(start, html.indexOf("</details>", start));
     };
     return { store, views, feed, add, enter, backdate, needsYou, section };
   }
@@ -3784,9 +3771,10 @@ describe("items that wait too long for their source in Needs you", () => {
     expect(w.needsYou()).toEqual(["waiting"]);
     const section = w.section();
     expect(section).toContain('data-count="1"');
-    expect(section).toContain("(1)");
-    expect(section).toContain("#1 Title of waiting");
-    expect(section).toMatch(new RegExp(`<p>Waiting for the source to show stage implementation since <time datetime="${since}"[^>]*>[^<]*</time></p>`, "i"));
+    expect(section).toContain('data-needs-you-count="true">1</span>');
+    expect(section).toContain('<span class="issue-number">#1</span> Title of waiting');
+    expect(section).toContain(">Waiting for the source to show stage implementation</span>");
+    expect(section).toMatch(new RegExp(`<span class="needs-you-since"><time datetime="${since}"`));
     expect(section).not.toContain("No items need your attention");
     // The board's card and the item opened on its own agree that it needs a person.
     const card = w.views.dashboard("csrf").stages.flatMap((stage) => stage.issues).find((issue) => issue.id === "waiting");
@@ -3803,13 +3791,16 @@ describe("items that wait too long for their source in Needs you", () => {
     expect(w.needsYou().sort()).toEqual(["both", "stopped"]);
     const section = w.section();
     expect(section).toContain('data-count="2"');
-    expect(section).toContain("(2)");
+    expect(section).toContain('data-needs-you-count="true">2</span>');
     expect(section.match(/Title of both/g)).toHaveLength(1);
     expect(section.match(/Title of stopped/g)).toHaveLength(1);
     expect(section).not.toContain("Title of ready");
-    expect(section.match(/no blocking reason was recorded/g)).toHaveLength(2);
-    expect(section.match(/Waiting for the source to show stage/g)).toHaveLength(1);
+    // Both are marked Blocked; the one that also waits says what it waits for, the other what stopped it.
+    expect(section.match(/needs-you-kind--blocked">Blocked</g)).toHaveLength(2);
+    expect(section.match(/put right\.<\/span>/g)).toHaveLength(1);
+    expect(section.match(/>Waiting for the source to show stage implementation<\/span>/g)).toHaveLength(1);
     expect(section).toContain(since);
+    expect(w.views.issueDetails("csrf", "both")).toMatchObject({ blocked: true, awaitingSource: { stage: "implementation", since } });
     w.store.close();
   });
 
@@ -3828,7 +3819,8 @@ describe("items that wait too long for their source in Needs you", () => {
     w.add("short", 14);
     expect(w.needsYou()).toEqual([]);
     const section = w.section();
-    expect(section).toContain("(0)");
+    expect(section).toContain('data-count="0"');
+    expect(section).not.toContain("data-needs-you-count");
     expect(section).toContain("No items need your attention right now.");
     expect(section).not.toContain("Title of");
     w.store.close();
@@ -3977,6 +3969,59 @@ describe("finding priorities on the Journey", () => {
   });
 });
 
+describe("time and usage by stage on the Journey", () => {
+  async function usageWorld() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-journey-usage-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
+        { id: "build", name: "Build", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
+        { id: "check", name: "Check", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
+      ] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    for (const [id, number] of [["item", 1], ["other", 2]] as const) {
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/repo/issues/${number}`, title: "Item", body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:check"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage: "check", state: "active", warning: null });
+      store.setStageState({ issueId: id, stageId: "check", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    }
+    const run = (id: string, issueId: string, stageId: string, inputTokens: number, source: "reported" | "unavailable" = "reported") => {
+      store.createRun({ id, issueId, stageId, attempt: 1, kind: "producer", status: "running", configHash: config.hash, startedAt: "2026-10-01T10:00:00.000Z" });
+      store.finishRun(id, { status: "succeeded", exitCode: 0, result: {}, sessionId: null, finishedAt: "2026-10-01T10:01:00.000Z",
+        usage: { inputTokens, outputTokens: 2, cachedTokens: 1, amount: 0.5, currency: "USD", source, durationMs: 4000 } });
+    };
+    const service = new ConveyorService(config, store, {} as never);
+    return { store, run, usage: () => dashboardViews(service).issueJourney("item")!.usage };
+  }
+
+  test("counts only the item's own runs in each stage", async () => {
+    const { store, run, usage } = await usageWorld();
+    run("mine", "item", "build", 100);
+    run("theirs", "other", "build", 5000);
+    expect(usage()).toEqual([{ stageId: "build", runs: 1, runSeconds: 4, inputTokens: 100, outputTokens: 2, cachedTokens: 1, amount: 0.5 }]);
+    store.close();
+  });
+
+  test("has no amount for a stage where one run's price is unavailable", async () => {
+    const { store, run, usage } = await usageWorld();
+    run("priced", "item", "build", 100);
+    run("unpriced", "item", "check", 10, "unavailable");
+    run("priced-check", "item", "check", 10);
+    const byStage = new Map(usage().map((row) => [row.stageId, row]));
+    expect(byStage.get("build")?.amount).toBe(0.5);
+    expect(byStage.get("check")).toMatchObject({ runs: 2, amount: null });
+    store.close();
+  });
+});
+
 describe("a stopped item that also has a waiting approval gate", () => {
   const STOPPED = ["blocked", "error", "needs-input", "needs-intervention", "rejected"] as const;
   async function stoppedWorld(state: string) {
@@ -4004,7 +4049,7 @@ describe("a stopped item that also has a waiting approval gate", () => {
     const module = createDashboard({ events: service.events, sources });
     return { model: module.views.dashboard("csrf"), store };
   }
-  const needsYouOf = (html: string) => html.slice(html.indexOf('<section class="needs-you"'), html.indexOf("</section>", html.indexOf('<section class="needs-you"')));
+  const needsYouOf = (html: string) => html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
 
   test.each(STOPPED)("%s is one stopped row with the stop marker, no Approval needed row, and a card that shows its state", async (state) => {
     const { model, store } = await stoppedWorld(state);

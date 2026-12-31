@@ -8,7 +8,6 @@ function model(title = "Item 1"): DashboardModel {
   return {
     items: { i1: { id: "i1", title, number: 1 } as never },
     stages: {}, questions: {}, repositories: {}, restrictedRepositories: {},
-    graph: { nodes: [], relationships: [] },
     system: { title: "Conveyor" } as never,
   };
 }

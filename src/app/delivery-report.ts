@@ -193,12 +193,15 @@ export interface DeliveryInput {
   store: ReportStore;
   config: ConveyorConfig;
   repository: string | null;
+  /** Narrows the report to these repositories; absent means every configured one. */
+  repositories?: readonly string[];
   scope: DeliveryScope;
   now: Date;
 }
 
 function compute(input: DeliveryInput) {
-  const repositories = Object.keys(input.config.repositories);
+  const configured = Object.keys(input.config.repositories);
+  const repositories = input.repositories ? configured.filter((id) => input.repositories!.includes(id)) : configured;
   const facts = loadFacts(input.store, input.repository, repositories);
   const ranges = deliveryRanges(input.scope, input.now.getTime());
   const selected = facts.cohort(ranges.selected);

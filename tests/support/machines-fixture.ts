@@ -72,9 +72,13 @@ export async function fixture(options: { workers?: boolean } = {}) {
   const cards = () => { const board = dashboard(); return [...board.stages.flatMap((stage) => stage.issues), ...board.backlog, ...board.done.issues]; };
   const card = (number: number) => cards().find((entry) => entry.number === number)!;
   const entry = (number: number) => dashboard().activeWork.runs.find((run) => run.issueNumber === number)!;
+  /** The item's board card: the Running now and Needs you popovers in the header draw cards of their own. */
   const article = (page: string, number: number) => {
-    const start = page.indexOf(`data-issue-id="${id(number)}"`);
-    return start < 0 ? null : page.slice(start, page.indexOf("</article>", start));
+    const marker = `data-issue-id="${id(number)}"`;
+    for (let start = page.indexOf(marker); start >= 0; start = page.indexOf(marker, start + 1)) {
+      if (page.slice(start, page.indexOf(">", start)).includes("data-filter-card")) return page.slice(start, page.indexOf("</article>", start));
+    }
+    return null;
   };
   const placements = (number: number) => {
     const board = dashboard();

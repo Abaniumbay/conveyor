@@ -3,12 +3,14 @@
 
 import { render } from "preact";
 
-import { DashboardBody, LiveDetailsContext, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
+import { DashboardBody, LiveDetailsContext, OperatorChat, prepareDashboardRender, viewTitle, type LiveDetails } from "../render";
 import { olderDoneSchema, type DashboardItem } from "../model";
-import type { IssueCardViewModel, RecentActivityViewModel, SteeringEventViewModel, WorkerPageViewModel } from "../types";
+import { AboutDialog, SettingsDialog } from "../settings-dialog";
+import type { AppDialog, DashboardAccountViewModel, DashboardViewModel, IssueCardViewModel, NotificationPreferencesViewModel, RecentActivityViewModel, SettingsTab, WorkerPageViewModel } from "../types";
 import { afterRender, animateCardMoves, bindBoardBehaviour, captureCardPlaces, captureReadingPosition, restoreReadingPosition, showConnection, view } from "./behaviour";
 import { boardSelectionFromUrl, boardViewModel, itemTabOf, runningWorkerJobs, selectedItem, viewDataUrl, workerStamp, type BoardSelection, type ViewData } from "./derive";
-import { ActivityPanel, ConversationPanel, JourneyPanel } from "./details";
+import { ActivityPanel, ConversationPanel, DescriptionPanel, JourneyPanel, StageUsagePanel, type JourneyStage } from "./details";
+import { openOperatorChat, operatorChat, restoreOperatorChat, syncOperatorChat } from "./operator-chat";
 import { LiveStore } from "./store";
 
 const root = document.getElementById("app");
@@ -22,14 +24,21 @@ const store = new LiveStore({
   },
 });
 
+/** The line's stages in order, for the journey's track. */
+function journeyStages(): JourneyStage[] {
+  return Object.values(store.state?.model.stages ?? {}).sort((left, right) => left.order - right.order).map(({ id, name, icon }) => ({ id, name, icon }));
+}
+
 /** The open item's tabs, loaded from their endpoints and reloaded when the item changes. */
 function liveDetails(issue: IssueCardViewModel): LiveDetails {
   const item = store.state?.model.items[issue.id];
   return {
     tab: view.tab,
-    conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} />,
-    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} />,
-    activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} />,
+    description: <DescriptionPanel issueId={issue.id} active={view.tab === "summary"} revision={[issue.title, issue.labels]} />,
+    usage: <StageUsagePanel issueId={issue.id} active={view.tab === "delivery"} revision={[issue.stage, issue.state, issue.stateChangedAt, issue.cost]} stages={journeyStages()} />,
+    conversation: <ConversationPanel issueId={issue.id} active={view.tab === "conversation"} revision={item?.conversation ?? null} stages={journeyStages()} />,
+    journey: <JourneyPanel issueId={issue.id} active={view.tab === "journey"} revision={[issue.stage, issue.state, issue.stateChangedAt, store.state ? runningWorkerJobs(store.state.model, issue) : []]} csrfToken={store.state?.csrfToken ?? ""} canReclassify={store.state?.account.role === "superuser"} stages={journeyStages()} />,
+    activity: <ActivityPanel issueId={issue.id} active={view.tab === "activity"} revision={[issue.activity, issue.working, issue.stateChangedAt]} stages={journeyStages()} />,
   };
 }
 
@@ -61,7 +70,14 @@ function syncRecent(view: string, seq: number): void {
   }
   const key = location.search;
   if (recent.key !== key) {
-    recent.page = null;
+    // A changed filter keeps the entries on screen until the new ones arrive, with the choices just made,
+    // so the menu stays open and nothing flashes.
+    const params = new URLSearchParams(key);
+    recent.page = recent.page && {
+      ...recent.page,
+      types: params.getAll("type") as RecentActivityViewModel["types"][number][],
+      repositoryIds: params.getAll("repo"),
+    };
     recent.seq = seq;
     loadRecent(key);
   } else if (seq !== recent.seq && recent.timer === null) {
@@ -95,7 +111,6 @@ function syncViewData(url: string | null, stamp = ""): void {
   viewData.url = url;
   viewData.failed = false;
   viewData.stale = false;
-  stopSteering();
   if (url === null) return;
   const failed = () => {
     if (viewData.request !== request) return;
@@ -116,7 +131,6 @@ function syncViewData(url: string | null, stamp = ""): void {
       if (viewData.request !== request) return;
       if (!response.ok || !body || typeof body !== "object") return failed();
       viewData.data = url.startsWith("/api/v1/workers/") ? { workerPage: body as WorkerPageViewModel } : body as ViewData;
-      followSteering();
       schedule();
     })
     .catch(failed);
@@ -129,40 +143,80 @@ function viewDataStatus(): "loading" | "failed" | null {
   return viewData.data === null ? "loading" : null;
 }
 
-/** A running Operator run streams its conversation; it is appended as it arrives. */
-let steeringSource: EventSource | null = null;
-
-function stopSteering(): void {
-  steeringSource?.close();
-  steeringSource = null;
+/** Reads a JSON endpoint; a signed-out reader goes to sign in, any other failure gives null. */
+async function readJson(url: string): Promise<unknown> {
+  const response = await fetch(url, { headers: { accept: "application/json" }, cache: "no-store" });
+  if (response.status === 401) {
+    location.assign(`/login?returnTo=${encodeURIComponent(location.pathname + location.search)}`);
+    return null;
+  }
+  return response.ok ? response.json() : null;
 }
 
-function followSteering(): void {
-  const selected = viewData.data?.steering?.selected;
-  if (!selected || selected.status !== "running" || steeringSource) return;
-  const url = viewData.url;
-  const last = selected.events.at(-1)?.sequence ?? 0;
-  const source = new EventSource(`/steering/${encodeURIComponent(selected.id)}/events?after=${last}`);
-  steeringSource = source;
-  source.addEventListener("update", (message) => {
-    const current = viewData.data?.steering?.selected;
-    if (viewData.url !== url || !current) return;
-    try {
-      const event = JSON.parse(message.data) as SteeringEventViewModel;
-      if (!Number.isSafeInteger(event.sequence) || current.events.some((existing) => existing.sequence === event.sequence)) return;
-      viewData.data = { ...viewData.data, steering: { ...viewData.data!.steering!, selected: { ...current, events: [...current.events, event] } } };
+/** The running server's build, read once for Status and About. */
+let serverBuild: DashboardViewModel["build"] | null = null;
+void readJson("/api/v1/views/about").then((body) => {
+  serverBuild = (body as { build?: DashboardViewModel["build"] } | null)?.build ?? null;
+  schedule();
+}).catch(() => { /* Status and About show what they know without it. */ });
+
+/** The dialog open over the page (Settings or About), and what Settings loaded for itself. */
+const dialogs: { open: AppDialog | null; preferences: NotificationPreferencesViewModel | null; accounts: DashboardAccountViewModel[] | null } = { open: null, preferences: null, accounts: null };
+
+function openDialog(dialog: AppDialog): void {
+  const loading = dialogs.open?.kind !== "settings" && dialog.kind === "settings";
+  dialogs.open = dialog;
+  if (loading) loadSettings();
+  schedule();
+}
+
+function loadSettings(): void {
+  void readJson("/api/v1/views/notifications").then((body) => {
+    dialogs.preferences = (body as { notifications?: NotificationPreferencesViewModel } | null)?.notifications ?? null;
+    schedule();
+  }).catch(() => {});
+  if (store.state?.account.role !== "superuser") return;
+  void readJson("/api/v1/views/accounts").then((body) => {
+    dialogs.accounts = (body as { accounts?: DashboardAccountViewModel[] } | null)?.accounts ?? null;
+    schedule();
+  }).catch(() => {});
+}
+
+/** Shows the drawn dialog as a modal, once; closing it (Escape, the close button, the backdrop) forgets it. */
+function syncDialogs(): void {
+  const dialog = root!.querySelector<HTMLDialogElement>("dialog[data-app-dialog]");
+  if (dialog && !dialog.open) {
+    dialog.addEventListener("close", () => {
+      if (dialogs.open?.kind !== dialog.dataset.appDialog) return;
+      dialogs.open = null;
       schedule();
-    } catch { /* A malformed event is skipped. */ }
-  });
-  source.addEventListener("done", () => {
-    stopSteering();
-    // The finished run's status and final report come with a fresh read.
-    if (viewData.url === url) {
-      viewData.stale = true;
-      setTimeout(schedule, 500);
-    }
-  });
+    }, { once: true });
+    dialog.showModal();
+  }
 }
+
+document.addEventListener("click", (event) => {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target) return;
+  const opener = target.closest<HTMLElement>("[data-open-dialog]");
+  if (opener) {
+    const [kind, tab] = (opener.dataset.openDialog ?? "").split(":");
+    opener.closest("details")?.removeAttribute("open");
+    openDialog(kind === "about" ? { kind: "about" } : { kind: "settings", tab: (tab as SettingsTab | undefined) ?? "notifications" });
+    return;
+  }
+  const tab = target.closest<HTMLElement>("[data-settings-tab]");
+  if (tab && dialogs.open?.kind === "settings") {
+    dialogs.open = { kind: "settings", tab: tab.dataset.settingsTab as SettingsTab };
+    schedule();
+    return;
+  }
+  // A close or Cancel button closes the dialog it is in (Settings, About, or a small dialog over Settings);
+  // a click on the backdrop around a dialog's box closes that dialog.
+  const closer = target.closest("[data-dialog-close]")?.closest("dialog");
+  if (closer) closer.close();
+  else if (target instanceof HTMLDialogElement && target.matches("dialog[data-app-dialog], dialog.form-dialog")) target.close();
+});
 
 /** Finished items matching the board's search or repositories, searched on the server among all of them. */
 const doneSearch: { key: string | null; items: DashboardItem[] | null; timer: ReturnType<typeof setTimeout> | null } = { key: null, items: null, timer: null };
@@ -225,7 +279,21 @@ function draw(): void {
   // Rows being dragged or saved are moved by hand; the board redraws once they settle.
   if (view.backlogBusy) return;
   const from: unknown = history.state?.from;
-  const selection = boardSelectionFromUrl(new URL(location.href), typeof from === "string" ? from : null);
+  let selection = boardSelectionFromUrl(new URL(location.href), typeof from === "string" ? from : null);
+  // The older pages of Settings and About open their dialog over the board.
+  if (selection.dialog) {
+    openDialog(selection.dialog);
+    history.replaceState(history.state, "", "/board");
+    selection = boardSelectionFromUrl(new URL(location.href));
+  }
+  // The Operator's addresses (older links, a form sent without the application) open its chat over the board.
+  if (selection.operatorChat) {
+    openOperatorChat(selection.runId);
+    history.replaceState(history.state, "", "/board");
+    selection = boardSelectionFromUrl(new URL(location.href));
+  }
+  const operator = state.model.system.steering;
+  syncOperatorChat(operator.recent.map((run) => `${run.id}:${run.status}`).join(","), schedule);
   syncRecent(selection.view, state.seq);
   const dataUrl = viewDataUrl(selection, location.search);
   const live = workerStamp(selection, state.model);
@@ -245,27 +313,62 @@ function draw(): void {
     viewStatus: viewDataStatus(),
     outsideItem: outside.item,
     doneMatches: doneSearch.items,
+    build: serverBuild,
   });
   prepareDashboardRender(model);
   document.body.dataset.dashboardView = model.view;
   if (!model.selectedIssue) document.title = `${viewTitle(model)} · ${model.title}`;
   // The loading skeleton is the shell's own markup, not Preact's; it goes before the first draw.
   if (!bound) root!.replaceChildren();
-  const address = location.pathname + location.search;
+  // An agent's profile opens over Setup, so opening and closing it keeps the reader's place there.
+  const address = (location.pathname + location.search).replace(/^\/team(?:\/[^?]*)?/, "/setup");
   const position = bound && address === drawnAddress ? captureReadingPosition(root!) : null;
   const places = position ? captureCardPlaces(root!) : null;
   drawnAddress = address;
-  render(<LiveDetailsContext.Provider value={liveDetails}><DashboardBody model={model} /></LiveDetailsContext.Provider>, root!);
+  const chatStatus = operatorChat.failed ? "failed" : operatorChat.steering === null ? "loading" : null;
+  render(<>
+    <LiveDetailsContext.Provider value={liveDetails}><DashboardBody model={model} /></LiveDetailsContext.Provider>
+    <OperatorChat summary={model.steering} open={operatorChat.open} steering={operatorChat.steering} status={chatStatus} canSend={state.account.role === "superuser"} csrfToken={state.csrfToken} />
+    <SettingsDialog dialog={dialogs.open} account={state.account} csrfToken={state.csrfToken} preferences={dialogs.preferences} accounts={dialogs.accounts} />
+    <AboutDialog dialog={dialogs.open} build={serverBuild ?? null} />
+  </>, root!);
+  syncDialogs();
+  followChat();
   if (!bound) {
     bound = true;
     bindBoardBehaviour({ root: root!, store, redraw: schedule });
   }
   afterRender(root!, selection.agentId);
   if (position) restoreReadingPosition(root!, position);
+  // After the reading position, which would otherwise undo the scroll to a linked part.
+  followHash();
   if (places) animateCardMoves(root!, places);
   showConnection(root!, state);
   // Page parts with their own scripts (browser push settings) bind to what was drawn.
   document.dispatchEvent(new CustomEvent("conveyor:dashboard-rendered"));
+}
+
+/** The address whose `#part` was last brought into view: a view that loads its data shows the part once it is drawn. */
+let hashShown = "";
+
+function followHash(): void {
+  const target = location.hash.length > 1 ? document.getElementById(decodeURIComponent(location.hash.slice(1))) : null;
+  const address = location.pathname + location.search + location.hash;
+  if (!target || hashShown === address) return;
+  hashShown = address;
+  if (target instanceof HTMLDetailsElement) target.open = true;
+  target.scrollIntoView({ block: "start" });
+}
+
+/** The conversation last drawn in the Operator chat, so a new message or another run scrolls to the newest message. */
+let chatShown = "";
+
+function followChat(): void {
+  const events = root!.querySelector("#steering-events");
+  const selected = operatorChat.open ? operatorChat.steering?.selected : null;
+  const shown = selected ? `${selected.id}:${selected.events.length}:${selected.status}` : "";
+  if (shown !== chatShown && events) events.scrollTop = events.scrollHeight;
+  chatShown = shown;
 }
 
 /** Many patches in one moment draw once, on the next frame. */
@@ -282,10 +385,23 @@ function ensureDone(): void {
   if (limit > live && limit > state.olderDone.length && state.olderDone.length + live < state.model.system.doneTotal) void store.loadDone(limit);
 }
 
+// A new avatar shows at once everywhere the signed-in account is drawn.
+window.addEventListener("conveyor:avatar", (event) => {
+  const avatar = event instanceof CustomEvent && typeof event.detail === "string" ? event.detail : null;
+  if (!avatar || !store.state) return;
+  store.state.account = { ...store.state.account, avatar };
+  if (dialogs.accounts) dialogs.accounts = dialogs.accounts.map((account) => account.id === store.state?.account.id ? { ...account, avatar } : account);
+  schedule();
+});
+
 // A change the view made itself (an account added or removed) reads its data again.
-window.addEventListener("conveyor:view-data-stale", () => { viewData.stale = true; });
+window.addEventListener("conveyor:view-data-stale", () => {
+  viewData.stale = true;
+  if (dialogs.open?.kind === "settings") loadSettings();
+});
 // An item address can name the tab to open (`/issues/<repository>/<n>/journey`).
 view.tab = itemTabOf(location.pathname);
+restoreOperatorChat();
 store.subscribe(schedule);
 window.addEventListener("conveyor:done-limit", ensureDone);
 window.addEventListener("popstate", schedule);

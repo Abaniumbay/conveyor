@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, filteredGraph, isItemPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
+import { boardSelectionFromUrl, boardViewModel, dashboardPath, DEFAULT_DONE_LIMIT, isItemPath, isOverlayPath, itemTabOf, runningWorkerJobs, viewDataUrl, workerStamp } from "../../../src/web/app/derive";
 import type { DashboardItem, DashboardModel } from "../../../src/web/model";
 import type { WorkerLoadViewModel } from "../../../src/web/types";
 
@@ -26,7 +26,6 @@ function model(items: DashboardItem[]): DashboardModel {
     questions: {},
     repositories: {},
     restrictedRepositories: {},
-    graph: { nodes: [], relationships: [] },
     system: {
       title: "Conveyor", updatedAt: "2026-10-20T00:00:00Z", project: "1 repositories", totalUsage: "0 runs", harnessUsage: [], draining: null,
       activeWork: { runnerCount: 0, runnerCapacity: 2, runs: [] }, doneTotal: 120, systemWarnings: [],
@@ -105,12 +104,40 @@ describe("boardViewModel", () => {
 describe("boardSelectionFromUrl", () => {
   test("reads the filters and the Done limit", () => {
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/?repo=a&repo=b&q=fix&state=running&doneLimit=40"))).toEqual({
-      view: "board", repositoryId: null, graphStage: null, agentId: null, runId: null, workerName: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, doneLimit: 40,
+      view: "board", repositoryId: null, stageFilter: null, agentId: null, operatorChat: false, runId: null, workerName: null, dialog: null, repositoryIds: ["a", "b"], q: "fix", state: "running", issue: null, repositoryDialog: null, doneLimit: 40,
     });
   });
 
   test("ignores an unusable Done limit", () => {
     expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/?doneLimit=-3")).doneLimit).toBe(DEFAULT_DONE_LIMIT);
+  });
+
+  test("opens a repository's dialog over the view it was opened from", () => {
+    const selection = boardSelectionFromUrl(new URL("https://conveyor.example.com/repositories/my%20app"), "/activity");
+    expect(selection.repositoryDialog).toBe("my app");
+    expect(selection.view).toBe("recent");
+  });
+
+  test("opens a repository loaded on its own over Setup", () => {
+    const selection = boardSelectionFromUrl(new URL("https://conveyor.example.com/repositories/my-app"));
+    expect(selection).toMatchObject({ view: "setup", repositoryDialog: "my-app" });
+  });
+
+  test("opens a repository over Setup when it was opened from an item, not over the item", () => {
+    const selection = boardSelectionFromUrl(new URL("https://conveyor.example.com/repositories/my-app"), "/issues/my-app/7");
+    expect(selection).toMatchObject({ view: "setup", repositoryDialog: "my-app", issue: null });
+  });
+});
+
+describe("isOverlayPath", () => {
+  test("is true for an item and a repository, which open as dialogs", () => {
+    expect(isOverlayPath("/issues/my-app/7/delivery")).toBe(true);
+    expect(isOverlayPath("/repositories/my-app")).toBe(true);
+  });
+
+  test("is false for a view", () => {
+    expect(isOverlayPath("/setup")).toBe(false);
+    expect(isOverlayPath("/repositories")).toBe(false);
   });
 });
 
@@ -118,18 +145,20 @@ describe("views", () => {
   test("reads each application view from its address", () => {
     const view = (path: string) => boardSelectionFromUrl(new URL(`https://conveyor.example.com${path}`));
     expect(view("/")).toMatchObject({ view: "board", repositoryId: null });
-    expect(view("/graph?stage=review")).toMatchObject({ view: "graph", graphStage: "review" });
-    expect(view("/recent")).toMatchObject({ view: "recent" });
-    expect(view("/attention")).toMatchObject({ view: "attention" });
-    expect(view("/repositories")).toMatchObject({ view: "repositories" });
-    expect(view("/repositories/my%20app")).toMatchObject({ view: "repository", repositoryId: "my app" });
+    expect(view("/board?stage=review")).toMatchObject({ view: "board", stageFilter: "review" });
+    expect(view("/activity")).toMatchObject({ view: "recent" });
+    // The Label problems view was removed: its address shows the board.
+    expect(view("/attention")).toMatchObject({ view: "board" });
+    // Repositories and Team are panels of Setup.
+    expect(view("/setup")).toMatchObject({ view: "setup" });
+    expect(view("/repositories")).toMatchObject({ view: "setup" });
+    expect(view("/repositories/my%20app")).toMatchObject({ view: "setup", repositoryDialog: "my app" });
     expect(view("/issues/repo/7")).toMatchObject({ view: "board", issue: { repository: "repo", number: 7 } });
   });
 
   test("recognises the dashboard's own addresses", () => {
     expect(dashboardPath("/board")).toBe("/board");
     expect(dashboardPath("/")).toBe("/");
-    expect(dashboardPath("/graph")).toBe("/graph");
     expect(dashboardPath("/repositories/repo")).toBe("/repositories/repo");
     expect(dashboardPath("/issues/repo/7/journey")).toBe("/issues/repo/7/journey");
   });
@@ -138,22 +167,27 @@ describe("views", () => {
     expect(dashboardPath("/login")).toBeNull();
     expect(dashboardPath("/agents")).toBeNull();
     expect(dashboardPath("/settings/other")).toBeNull();
+    // The Graph view is gone; the server sends its old address to the board.
+    expect(dashboardPath("/graph")).toBeNull();
+    // Recent became Activity; the server sends its old address on.
+    expect(dashboardPath("/recent")).toBeNull();
   });
 
   test("keeps the view an item was opened from behind it, and the board otherwise", () => {
     const url = new URL("https://conveyor.example.com/issues/repo/7?stage=review");
-    expect(boardSelectionFromUrl(url, "/graph")).toMatchObject({ view: "graph", graphStage: "review", issue: { repository: "repo", number: 7 } });
-    expect(boardSelectionFromUrl(url, "/repositories/repo")).toMatchObject({ view: "repository", repositoryId: "repo" });
+    expect(boardSelectionFromUrl(url, "/activity")).toMatchObject({ view: "recent", stageFilter: "review", issue: { repository: "repo", number: 7 } });
+    // A repository is a dialog: an item opened from it has the board behind it.
+    expect(boardSelectionFromUrl(url, "/repositories/repo")).toMatchObject({ view: "board", repositoryDialog: null });
     expect(boardSelectionFromUrl(url)).toMatchObject({ view: "board" });
     expect(boardSelectionFromUrl(url, "/login")).toMatchObject({ view: "board" });
-    expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/graph"), "/recent")).toMatchObject({ view: "graph", issue: null });
+    expect(boardSelectionFromUrl(new URL("https://conveyor.example.com/activity"), "/setup")).toMatchObject({ view: "recent", issue: null });
   });
 
   test("knows which addresses open an item", () => {
     expect(isItemPath("/issues/repo/7")).toBe(true);
     expect(isItemPath("/issues/repo/7/logs")).toBe(true);
     expect(isItemPath("/issues/repo")).toBe(false);
-    expect(isItemPath("/graph")).toBe(false);
+    expect(isItemPath("/activity")).toBe(false);
   });
 
   test("opens an item on the tab an older address names", () => {
@@ -166,37 +200,9 @@ describe("views", () => {
 
   test("passes the Recent page and the repository on to the view", () => {
     const recent = { types: [], repositoryIds: [], events: [], nextCursor: null, rangeStartedAt: null };
-    const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/recent")), recent });
+    const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: boardSelectionFromUrl(new URL("https://conveyor.example.com/activity")), recent });
     expect(view).toMatchObject({ view: "recent", recent });
-    expect(board([], "https://conveyor.example.com/repositories/repo")).toMatchObject({ view: "repository", repositoryId: "repo" });
-  });
-});
-
-describe("filteredGraph", () => {
-  const node = (id: string, repository: string, stageId: string | null, context = false) => ({
-    id, repository, repositoryColor: 1, number: Number(id.slice(1)), title: id, state: "Active", stage: stageId, stageId, context, signal: null,
-  });
-  const graph = {
-    nodes: [node("n1", "a", "review"), node("n2", "b", "implementation"), node("n3", "a", "implementation"), node("n9", "c", null, true)],
-    relationships: [
-      { kind: "dependency" as const, from: "n2", to: "n1", status: "outstanding" as const },
-      { kind: "parent-child" as const, from: "n3", to: "n9", status: null },
-    ],
-  };
-
-  test("is unchanged without filters", () => {
-    expect(filteredGraph(graph, [], null)).toBe(graph);
-  });
-
-  test("keeps matching items and shows directly related ones as context", () => {
-    const result = filteredGraph(graph, [], "review");
-    expect(result.nodes.map((entry) => [entry.id, entry.context])).toEqual([["n1", false], ["n2", true]]);
-    expect(result.relationships).toEqual(graph.relationships.slice(0, 1));
-  });
-
-  test("filters by repository", () => {
-    const result = filteredGraph(graph, ["a"], null);
-    expect(result.nodes.map((entry) => [entry.id, entry.context])).toEqual([["n1", false], ["n2", true], ["n3", false], ["n9", true]]);
+    expect(board([], "https://conveyor.example.com/repositories/repo")).toMatchObject({ view: "setup", repositoryDialog: "repo" });
   });
 });
 
@@ -204,14 +210,22 @@ describe("account and admin views", () => {
   const selection = (path: string) => boardSelectionFromUrl(new URL(`https://conveyor.example.com${path}`));
 
   test("reads each view and its parameter from the address", () => {
-    expect(selection("/team")).toMatchObject({ view: "team", agentId: null });
-    expect(selection("/team/omid")).toMatchObject({ view: "team", agentId: "omid" });
+    expect(selection("/team")).toMatchObject({ view: "setup", agentId: null });
+    expect(selection("/team/omid")).toMatchObject({ view: "setup", agentId: "omid" });
     expect(selection("/reports/repo?period=30d")).toMatchObject({ view: "reports", repositoryId: "repo" });
-    expect(selection("/operator/runs/run-7")).toMatchObject({ view: "agent", runId: "run-7" });
-    expect(selection("/accounts")).toMatchObject({ view: "accounts" });
-    expect(selection("/profile")).toMatchObject({ view: "profile" });
-    expect(selection("/settings/notifications")).toMatchObject({ view: "notifications" });
-    expect(selection("/about")).toMatchObject({ view: "about" });
+    // The Operator has no page: its addresses open its chat over the board, on the run they name.
+    expect(selection("/operator")).toMatchObject({ view: "board", operatorChat: true, runId: null });
+    expect(selection("/operator/runs/run-7")).toMatchObject({ view: "board", operatorChat: true, runId: "run-7" });
+    expect(selection("/board")).toMatchObject({ view: "board", operatorChat: false });
+    expect(selection("/status")).toMatchObject({ view: "status", dialog: null });
+  });
+
+  test("opens Settings and About over the board from their older addresses", () => {
+    expect(selection("/profile")).toMatchObject({ view: "board", dialog: { kind: "settings", tab: "profile" } });
+    expect(selection("/accounts")).toMatchObject({ view: "board", dialog: { kind: "settings", tab: "users" } });
+    expect(selection("/settings/notifications")).toMatchObject({ view: "board", dialog: { kind: "settings", tab: "notifications" } });
+    expect(selection("/about")).toMatchObject({ view: "board", dialog: { kind: "about" } });
+    expect(selection("/board").dialog).toBeNull();
   });
 
   test("are dashboard addresses", () => {
@@ -219,17 +233,20 @@ describe("account and admin views", () => {
     expect(dashboardPath("/reports/repo")).toBe("/reports/repo");
     expect(dashboardPath("/operator/runs/run-7")).toBe("/operator/runs/run-7");
     expect(dashboardPath("/settings/notifications")).toBe("/settings/notifications");
+    expect(dashboardPath("/status")).toBe("/status");
   });
 
   test("loads each view's own data from its endpoint", () => {
-    expect(viewDataUrl(selection("/team/omid"), "")).toBe("/api/v1/views/team");
+    expect(viewDataUrl(selection("/setup"), "")).toBe("/api/v1/views/setup");
+    expect(viewDataUrl(selection("/team/omid"), "")).toBe("/api/v1/views/setup");
     expect(viewDataUrl(selection("/reports/repo"), "?period=30d")).toBe("/api/v1/views/reports?period=30d&repository=repo");
     expect(viewDataUrl(selection("/reports"), "")).toBe("/api/v1/views/reports");
+    expect(viewDataUrl(selection("/reports"), "?period=7d&repository=api&repository=web")).toBe("/api/v1/views/reports?period=7d&repository=api&repository=web");
     expect(viewDataUrl(selection("/reports/repo"), "")).toBe("/api/v1/views/reports?repository=repo");
     expect(viewDataUrl(selection("/reports"), "?period=all")).toBe("/api/v1/views/reports?period=all");
     // AC-3.2: chosen dates and the figure a link opens reach the view-data request.
     expect(viewDataUrl(selection("/reports/repo"), "?from=2026-12-12&to=2026-12-26&figure=cause-stops&value=Deploy")).toBe("/api/v1/views/reports?from=2026-12-12&to=2026-12-26&figure=cause-stops&value=Deploy&repository=repo");
-    expect(viewDataUrl(selection("/operator/runs/run-7"), "")).toBe("/api/v1/views/operator?run=run-7");
+    expect(viewDataUrl(selection("/operator/runs/run-7"), "")).toBeNull();
     expect(viewDataUrl(selection("/profile"), "")).toBeNull();
     expect(viewDataUrl(selection("/"), "")).toBeNull();
   });
@@ -247,8 +264,9 @@ describe("account and admin views", () => {
   });
 
   test("puts the loaded data into the view", () => {
-    const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: selection("/settings/notifications"), viewData: { notifications: { questions: true, stopped: false, done: true } } });
-    expect(view).toMatchObject({ view: "notifications", notifications: { questions: true, stopped: false, done: true } });
+    const team: never[] = [];
+    const view = boardViewModel({ model: model([]), account, csrfToken: "token", selection: selection("/team"), viewData: { team } });
+    expect(view).toMatchObject({ view: "setup", team });
   });
 
   test("says whether a view's own data is loading or failed", () => {
@@ -303,3 +321,4 @@ test("a worker's problems reach the board view and are gone when the worker has 
   expect(withWorkers({ ...worker, problems: [problem] }).workers![0]!.problems).toEqual([problem]);
   expect(withWorkers({ ...worker, problems: [] }).workers![0]!.problems).toEqual([]);
 });
+

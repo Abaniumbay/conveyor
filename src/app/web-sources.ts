@@ -14,6 +14,7 @@ import type { DashboardReads, WebAuthApi, WebHandlerDependencies } from "../web/
 import { buildAgentProfiles } from "./agent-profiles";
 import { buildDrilldown } from "./delivery-report";
 import { buildReport } from "./reports";
+import { buildSetup } from "./setup-view";
 
 /** The store reads and writes the web routes make: accounts and push, item routes, session events and reports. */
 export type WebStore = Pick<ItemStore, "getIssue" | "getIssueByNumber" | "listDependents"> & Pick<JournalStore, "currentStopId" | "listStageTransitions" | "stopExplanations"> & AccountStore & EventStore & ReportStore;
@@ -77,13 +78,14 @@ export function webDependencies(
       return { id: issue.id, repository: issue.repositoryId, number: issue.sourceNumber };
     },
     getAgentProfiles: () => buildAgentProfiles(config),
-    getReport: ({ period, repository, range }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
+    getSetup: () => buildSetup(config),
+    getReport: ({ period, repository, repositories, range }) => (!repositories.every((id) => Object.hasOwn(config.repositories, id))
       ? null
-      : buildReport({ store, config, period, repository, range })),
-    getReportDrilldown: ({ period, repository, range, figure, value }) => (repository !== null && !Object.hasOwn(config.repositories, repository)
+      : buildReport({ store, config, period, repository, repositories, range })),
+    getReportDrilldown: ({ period, repository, repositories, range, figure, value }) => (!repositories.every((id) => Object.hasOwn(config.repositories, id))
       ? null
       : buildDrilldown({
-        store, config, repository, now: new Date(),
+        store, config, repository, ...(repositories.length > 0 ? { repositories } : {}), now: new Date(),
         scope: range ? { kind: "dates", from: range.from, to: range.to } : { kind: "period", period },
       }, figure, value)),
     getAgentProfile: async (agentId) =>

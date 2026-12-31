@@ -14,7 +14,6 @@ const dashboard: DashboardViewModel = {
   revision: "revision-1",
   view: "board",
   repositoryId: null,
-  graph: { nodes: [], relationships: [] },
   counts: { board: 0, attention: 0 },
   activeWork: { runnerCount: 0, runnerCapacity: 4, runs: [] },
   stages: [],

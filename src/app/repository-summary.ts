@@ -2,7 +2,7 @@
 // It deliberately has no source/provider dependency so callers can render it without a request.
 
 import { environmentSummary, type EnvironmentSummary } from "../environment/summary";
-import { buildReport } from "./reports";
+import { repositoryTotals } from "./reports";
 import { isLightweightRepositoryStage } from "./stage-capacity";
 import type { ConveyorConfig } from "../config/load";
 import type { ConversationStore, EnvironmentStore, EvidenceStore, ItemStore, JournalStore, ReportStore, RunLogStore } from "../db/ports";
@@ -162,7 +162,7 @@ export function buildRepositorySummaries(input: BuildRepositorySummariesInput): 
     bounded ? DONE_STATES.has(store.projectedStateOf(issueId) ?? "") : doneIssueIds.has(issueId);
   const recordedDeliveries = store.reports().deliveries();
   const reportByRepository = new Map(
-    buildReport({ store, config, period: "30d", repository: null, now }).byRepository.map((report) => [report.id, report]),
+    repositoryTotals({ store, config, now }).map((report) => [report.id, report]),
   );
   const reviewFindings = store.findings();
 

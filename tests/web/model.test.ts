@@ -62,7 +62,6 @@ function board(overrides: Partial<DashboardViewModel> = {}): DashboardViewModel 
     revision: "r1",
     view: "board",
     repositoryId: null,
-    graph: { nodes: [], relationships: [] },
     counts: { board: 0, attention: 0 },
     activeWork: { runnerCount: 0, runnerCapacity: 2, runs: [] },
     stages: [{ ...column("stage:implementation", [card(2)]), description: "Build it", icon: "🛠️" }],

@@ -1,4 +1,4 @@
-// How a machine's load is shown, on the System panel and on a worker's page: one set of figures for both.
+// How a machine's load is shown on a worker's page.
 
 import { formatAge, formatCpuLoad } from "./format";
 import { formatBytes } from "./app/format";
@@ -31,25 +31,10 @@ export function LatestLoad({ load, now }: { load: WorkerLoadViewModel | null | u
   );
 }
 
-/** The coordinator's own figures; a figure it could not measure reads unavailable or unknown. */
-export function CoordinatorLoad({ status }: { status: SystemStatusViewModel | null | undefined }) {
-  if (!status) return <p class="load-none">Waiting for server status…</p>;
-  const disk = status.disk.available && status.disk.availableBytes !== undefined ? formatBytes(status.disk.availableBytes) : "unavailable";
-  return <Figures cpu={formatCpuLoad(status.cpuLoad)} memory={formatBytes(status.memory.usedBytes)} disk={disk} />;
-}
-
 /** The problems of a machine, one sentence each; nothing when it has none. */
 export function Problems({ problems }: { problems: readonly WorkerProblemViewModel[] | undefined }) {
   if (!problems?.length) return null;
   return <ul class="worker-problems" aria-label="Problems">{problems.map(({ kind, text }) => <li key={kind} data-problem={kind}>{text}</li>)}</ul>;
-}
-
-/** The coordinator's own problems, by the thresholds of the workers. */
-function coordinatorProblems(status: SystemStatusViewModel | null | undefined): WorkerProblemViewModel[] {
-  if (!status) return [];
-  const disk = status.disk.available && status.disk.availableBytes !== undefined && status.disk.totalBytes !== undefined
-    ? { diskFreeBytes: status.disk.availableBytes, diskTotalBytes: status.disk.totalBytes } : { diskFreeBytes: 0, diskTotalBytes: 0 };
-  return resourceProblems({ ...disk, memoryUsedBytes: status.memory.usedBytes, memoryTotalBytes: status.memory.totalBytes });
 }
 
 function Cell({ value, width }: { value: string; width: number }) {
@@ -97,7 +82,10 @@ export function WorkerLoadSections({ load, now, history }: { load: WorkerLoadVie
   );
 }
 
-/** The workers' summary and the coordinator's row, listed before the workers. */
-export function CoordinatorRow({ status, summary }: { status: SystemStatusViewModel | null | undefined; summary: string }) {
-  return <><h2>Workers</h2><p class="worker-summary">{summary}</p><ul class="worker-machines"><li class="worker-host"><strong>Coordinator</strong><CoordinatorLoad status={status} /><Problems problems={coordinatorProblems(status)} /></li></ul></>;
+/** The coordinator's own problems, by the thresholds of the workers. */
+export function coordinatorProblems(status: SystemStatusViewModel | null | undefined): WorkerProblemViewModel[] {
+  if (!status) return [];
+  const disk = status.disk.available && status.disk.availableBytes !== undefined && status.disk.totalBytes !== undefined
+    ? { diskFreeBytes: status.disk.availableBytes, diskTotalBytes: status.disk.totalBytes } : { diskFreeBytes: 0, diskTotalBytes: 0 };
+  return resourceProblems({ ...disk, memoryUsedBytes: status.memory.usedBytes, memoryTotalBytes: status.memory.totalBytes });
 }

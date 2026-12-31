@@ -6,6 +6,7 @@ import path from "node:path";
 import { ConveyorService } from "../../src/app/service";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
+import { withEventContext } from "../../src/events/context";
 import type { DashboardPageSelection, RecentActivityType } from "../../src/web/types";
 import { dashboardViews } from "../support/dashboard";
 
@@ -18,6 +19,9 @@ afterEach(async () => {
 function page(types: readonly RecentActivityType[] = [], repositoryIds: readonly string[] = [], recentCursor: DashboardPageSelection["recentCursor"] = null): DashboardPageSelection {
   return { view: "recent", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId: null, repositoryIds, q: "", state: null, recentTypes: types, recentCursor };
 }
+
+/** Every kind of stage move and completion: the two tests below are about those alone. */
+const TRANSITIONS: readonly RecentActivityType[] = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed"];
 
 describe("Recent activity dashboard", () => {
   test("pages from the 24-hour window into older mixed activity without gaps", async () => {
@@ -57,10 +61,10 @@ describe("Recent activity dashboard", () => {
     const now = spyOn(Date, "now").mockReturnValue(new Date("2026-10-15T12:00:00.000Z").valueOf());
     try {
       const service = new ConveyorService(config, store, {} as never);
-      const first = dashboardViews(service).dashboard("csrf", page()).recent!;
+      const first = dashboardViews(service).dashboard("csrf", page(TRANSITIONS)).recent!;
       expect(first.events).toHaveLength(48);
       expect(first.nextCursor).not.toBeNull();
-      const second = dashboardViews(service).dashboard("csrf", page([], [], first.nextCursor)).recent!;
+      const second = dashboardViews(service).dashboard("csrf", page(TRANSITIONS, [], first.nextCursor)).recent!;
       expect(second.events).toHaveLength(4);
       expect(second.nextCursor).toBeNull();
       expect([...first.events, ...second.events].map((event) => event.id)).toHaveLength(52);
@@ -121,7 +125,7 @@ describe("Recent activity dashboard", () => {
     const now = spyOn(Date, "now").mockReturnValue(new Date("2026-10-15T12:30:00.000Z").valueOf());
     try {
       const service = new ConveyorService(config, store, {} as never);
-      const all = dashboardViews(service).dashboard("csrf", page()).recent!;
+      const all = dashboardViews(service).dashboard("csrf", page(TRANSITIONS)).recent!;
       expect(all.events.map((event) => event.type)).toEqual(["done", "moved-forward", "done", "sent-back", "stopped", "new", "resumed"]);
       expect(all.events.find((event) => event.issueNumber === 20)).toMatchObject({ type: "done", occurredAt: "2026-10-15T12:09:30.000Z" });
       expect(all.events.filter((event) => event.issueNumber === 20 && event.type === "done")).toHaveLength(1);
@@ -131,7 +135,7 @@ describe("Recent activity dashboard", () => {
       const doneAndStopped = dashboardViews(service).dashboard("csrf", page(["done", "stopped"])).recent!;
       expect(doneAndStopped.events.map((event) => event.type)).toEqual(["done", "done", "stopped"]);
       expect(dashboardViews(service).dashboard("csrf", page([], ["alpha"])).recent!.events.every((event) => event.repository === "alpha")).toBe(true);
-      expect(all.types).not.toContain("rollup");
+      expect(dashboardViews(service).dashboard("csrf", page()).recent!.types).not.toContain("rollup");
 
       for (let index = 0; index < 501; index += 1) {
         const id = `unmatched-${index}`;
@@ -148,5 +152,48 @@ describe("Recent activity dashboard", () => {
       now.mockRestore();
       store.close();
     }
+  });
+
+  test("shows what people, agents and the system did beside the moves, with who did it", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-activity-events-"));
+    directories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { workspaces: path.join(root, "workspaces"), runners: 1 },
+      runners: {}, sources: { github: { type: "github" } }, agents: {},
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: {}, metadata: { closable: "conveyor:closable" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "build", name: "Build it", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] }] } },
+      repositories: { alpha: { source: "github", address: "owner/alpha", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "alpha", configName: "alpha", source: "github", address: "owner/alpha", folder: root, configHash: config.hash });
+    for (const [id, number] of [["asking", 1], ["purged", 2]] as const) {
+      store.upsertIssue({ id, repositoryId: "alpha", sourceNumber: number, sourceUrl: `https://example.test/${id}`, title: `${id} issue`, body: "", sourceState: "open", labels: [], sourceUpdatedAt: "2026-10-15T00:00:00.000Z" });
+    }
+    const account = store.createDashboardUser("reviewer", "hash");
+    withEventContext({ actor: { kind: "agent", id: "run-1" } }, () => store.openQuestion({ issueId: "asking", runId: null, prompt: "Which?", reason: "Unclear", options: [] }));
+    withEventContext({ actor: { kind: "user", id: account.id } }, () => store.recordConfigSnapshot("next-hash", {}));
+    store.createRun({ id: "run-1", issueId: "asking", stageId: "build", attempt: 1, kind: "agent", status: "running", configHash: config.hash, startedAt: new Date().toISOString() });
+    store.openQuestion({ issueId: "purged", runId: null, prompt: "Gone?", reason: "Unclear", options: [] });
+    store.sqlite().query("DELETE FROM issues WHERE id = ?").run("purged");
+
+    const service = new ConveyorService(config, store, {} as never);
+    const activity = (types: readonly RecentActivityType[] = [], repositories: readonly string[] = []) =>
+      dashboardViews(service).dashboard("csrf", page(types, repositories)).recent!.events;
+    const events = activity();
+    // An item's event names the item and the one who caused it.
+    expect(events.find((event) => event.type === "question")).toMatchObject({
+      repository: "alpha", issueNumber: 1, issueUrl: "/issues/alpha/1", summary: "Asked a question", actor: "Agent", fromStage: null, toStage: null,
+    });
+    // A system event names no item; a person's change carries their username.
+    expect(events.find((event) => event.type === "system")).toMatchObject({ repository: null, issueNumber: null, issueUrl: null, summary: "Configuration changed", actor: "reviewer" });
+    // The events of an item that is gone are gone with it.
+    expect(events.filter((event) => event.type === "question")).toHaveLength(1);
+    // Agent runs are many; they show only when chosen, with the stage's configured name.
+    expect(events.some((event) => event.type === "run")).toBe(false);
+    expect(activity(["run"])).toEqual([expect.objectContaining({ type: "run", summary: "Build it agent run started", issueNumber: 1 })]);
+    // A repository filter keeps that repository's events and leaves out the system's.
+    expect(activity([], ["alpha"]).map((event) => event.type)).toEqual(["question"]);
+    store.close();
   });
 });

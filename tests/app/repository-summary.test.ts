@@ -236,12 +236,12 @@ describe("buildRepositorySummaries", () => {
     const boardHtml = renderDashboard({ ...board, account: reader });
     const readerList = renderDashboard({ ...list, account: reader });
     const superuserList = renderDashboard({ ...list, account: superuser });
-    const readerDetail = renderDashboard({ ...detail, account: reader });
-    const superuserDetail = renderDashboard({ ...detail, account: superuser });
+    const readerDetail = renderDashboard({ ...detail, repositoryDialog: "alpha", account: reader });
+    const superuserDetail = renderDashboard({ ...detail, repositoryDialog: "alpha", account: superuser });
 
     expect(board.repositories.find((repository) => repository.id === "alpha")?.pause).toMatchObject({ actor: "operator", reason: "CI budget" });
     expect(board.stages.flatMap((stage) => stage.issues).find((card) => card.id === "running")).toMatchObject({ repositoryPaused: true, working: true });
-    expect(boardHtml).toContain('href="/repositories"');
+    expect(boardHtml).toContain('href="/setup#repositories"');
     expect(boardHtml).toContain("Repository paused");
     expect(readerList).toContain("owner/alpha");
     expect(superuserList).toContain("owner/alpha");

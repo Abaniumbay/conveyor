@@ -28,12 +28,13 @@ function AgentProfile({ agent, id }: { agent: AgentProfileViewModel; id: string 
         <div class="agent-identity">
           <AgentAvatar name={agent.name} />
           <div>
-            <h2 id={`${id}-title`}>{agent.name}</h2>
+            <h2 id={`${id}-title`} autoFocus tabIndex={-1}>{agent.name}</h2>
             <p class="agent-title">{agent.title}</p>
           </div>
         </div>
-        <form method="dialog"><button class="dialog-close" aria-label={`Close ${agent.name}'s profile`}>×</button></form>
+        <form method="dialog"><button class="dialog-close" aria-label={`Close ${agent.name}'s profile`}><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg></button></form>
       </header>
+      <div class="agent-dialog-body">
       <nav class="mini-line" aria-label={`${agent.name}'s stations`}>
         <h2>Stations</h2>
         {stations.length > 0
@@ -74,6 +75,7 @@ function AgentProfile({ agent, id }: { agent: AgentProfileViewModel; id: string 
           ? <p>Instructions could not be read.</p>
           : <pre class="agent-instructions">{agent.instructions}</pre>}
       </section>
+      </div>
     </dialog>
   );
 }
@@ -81,8 +83,7 @@ function AgentProfile({ agent, id }: { agent: AgentProfileViewModel; id: string 
 export function Team({ agents }: { agents: readonly AgentProfileViewModel[] }) {
   if (agents.length === 0) return <section class="team"><p class="team-empty">No agents are configured.</p></section>;
   return (
-    <section class="team" aria-labelledby="team-heading">
-      <h2 class="sr-only" id="team-heading">Team</h2>
+    <section class="team">
       <ul class="team-list">
         {agents.map((agent) => {
           const id = agentDialogId(agent.id);

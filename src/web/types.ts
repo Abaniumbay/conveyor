@@ -298,6 +298,12 @@ export interface IssueConversationMessageViewModel {
   createdAt: string;
 }
 
+/** The item tab's description: the body as its author wrote it, without Conveyor's delivery blocks. */
+export interface IssueDescriptionViewModel {
+  issueId: string;
+  description: string;
+}
+
 export interface IssueConversationViewModel {
   issueId: string;
   messages: readonly IssueConversationMessageViewModel[];
@@ -341,6 +347,18 @@ export interface FindingViewModel {
   dismissal?: { actor: string; reason: string };
 }
 
+export interface StageUsageViewModel {
+  stageId: string;
+  runs: number;
+  /** Seconds the runs took, summed. */
+  runSeconds: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  /** Null when a run's price is unknown. */
+  amount: number | null;
+}
+
 export interface IssueJourneyViewModel {
   issueId: string;
   now: {
@@ -350,6 +368,8 @@ export interface IssueJourneyViewModel {
     since: string | null;
   };
   transitions: readonly IssueJourneyTransitionViewModel[];
+  /** What the item's runs used in each stage they ran in; a stage without runs has no entry. */
+  usage: readonly StageUsageViewModel[];
   skippedReviews: readonly SkippedReviewViewModel[];
   findings: readonly FindingViewModel[];
 }
@@ -388,64 +408,39 @@ export interface DashboardPageSelection {
   repositoryIds?: readonly string[];
   q?: string;
   state?: string | null;
-  /** Graph stage filter. */
-  graphStage?: string | null;
+  /** The station the board shows alone (`?stage=`). */
+  stageFilter?: string | null;
   /** Recent page event categories; an empty list means its non-roll-up default. */
   recentTypes?: readonly RecentActivityType[];
   recentCursor?: { occurredAt: string; id: string | null } | null;
 }
 
-export type DashboardView = "board" | "graph" | "recent" | "attention" | "agent" | "team" | "reports" | "repositories" | "repository" | "about" | "accounts" | "profile" | "notifications" | "worker";
+export type DashboardView = "board" | "recent" | "setup" | "team" | "reports" | "repositories" | "repository" | "status" | "worker";
 
-/** An item in the relationship graph. Context nodes are non-current items reached from a current item. */
-export interface GraphNodeViewModel {
-  id: string;
-  /** The stage id behind `stage`, for filtering by stage. */
-  stageId?: string | null;
-  repository: string;
-  repositoryColor: number;
-  number: number;
-  title: string;
-  state: string;
-  stage: string | null;
-  context: boolean;
-  signal: "run" | "wait" | "stop" | null;
-}
-
-export interface GraphRelationshipViewModel {
-  /** Parent-to-child links point from parent to child; dependency links point from prerequisite to waiting item. */
-  kind: "parent-child" | "dependency";
-  from: string;
-  to: string;
-  /** Dependency state; family links have no completion state. */
-  status: "satisfied" | "outstanding" | "stopped" | null;
-}
-
-export interface GraphViewModel {
-  nodes: readonly GraphNodeViewModel[];
-  relationships: readonly GraphRelationshipViewModel[];
-}
-
-export interface GraphFiltersViewModel {
-  repositories: readonly string[];
-  stage: string | null;
-  stages: readonly { id: string; name: string }[];
-}
-
-export type RecentActivityType = "done" | "stopped" | "sent-back" | "moved-forward" | "new" | "resumed" | "rollup";
+/**
+ * The kinds of entry on the Activity page: an item's moves between stages, and what people,
+ * agents and the system did. `run` and `rollup` are shown only when chosen.
+ */
+export type RecentActivityType = "done" | "stopped" | "sent-back" | "moved-forward" | "new" | "resumed" | "rollup" | "question" | "decision" | "change" | "run" | "system";
 
 export interface RecentActivityEventViewModel {
   id: string;
   occurredAt: string;
   type: RecentActivityType;
-  repository: string;
+  /** The item it is about; all four are null for an entry about the system, such as a worker. */
+  repository: string | null;
   repositoryColor: number;
-  issueNumber: number;
-  issueTitle: string;
-  issueUrl: string;
+  issueNumber: number | null;
+  issueTitle: string | null;
+  issueUrl: string | null;
+  /** The stage names of a move. */
   fromStage: string | null;
   toStage: string | null;
   reason: string | null;
+  /** What happened, in a sentence, for an entry that is not a move. */
+  summary: string | null;
+  /** Who did it, when a person, the CLI or an agent did: an account's username, "CLI" or "Agent". */
+  actor: string | null;
 }
 
 export interface RecentActivityViewModel {
@@ -540,6 +535,12 @@ export interface NotificationPreferencesViewModel {
   done: boolean;
 }
 
+/** The tabs of the Settings dialog. */
+export type SettingsTab = "notifications" | "theme" | "users" | "profile";
+
+/** A dialog open over the page: Settings on one of its tabs, or About. */
+export type AppDialog = { kind: "settings"; tab: SettingsTab } | { kind: "about" };
+
 export interface SteeringEventViewModel {
   sequence: number;
   type: string;
@@ -601,12 +602,11 @@ export interface DashboardViewModel {
   revision: string;
   view: DashboardView;
   repositoryId: string | null;
+  /** The repository whose dialog is open over the view, if any. */
+  repositoryDialog?: string | null;
   /** `stage`: the station the board shows alone, chosen on the line or in the Stage filter. */
   boardFilters?: { repositories: readonly string[]; q: string; state: string | null; stage?: string | null };
-  graphFilters?: GraphFiltersViewModel;
   recent?: RecentActivityViewModel;
-  /** Reconciled workflow items and their one-hop relationship context. */
-  graph: GraphViewModel;
   counts: { board: number; attention: number };
   activeWork: {
     runnerCount: number;
@@ -626,19 +626,17 @@ export interface DashboardViewModel {
   restrictedRepositories: readonly RestrictedRepositoryDashboardSummary[];
   steering: SteeringViewModel;
   selectedIssue: IssueCardViewModel | null;
+  /** The whole configuration, loaded only for the Setup view. */
+  setup?: SetupViewModel;
   /** Read-only agent profiles, loaded only for the team view. */
   team?: readonly AgentProfileViewModel[];
   report?: ReportViewModel;
-  /** Dashboard accounts, loaded only for the superuser Accounts view. */
-  accounts?: readonly DashboardAccountViewModel[];
-  /** Browser-push categories, loaded only for the Notifications view. */
-  notifications?: NotificationPreferencesViewModel;
+  /** The running server's build, read from the server once. */
+  build?: { version: string; commit: string; builtAt: string | null; runtime: string };
   /** A worker and the steps it ran, loaded only for a worker's page. */
   workerPage?: WorkerPageViewModel;
   csrfToken: string;
   account?: DashboardAccountViewModel;
-  /** The running server's build, for About. */
-  build?: { version: string; commit: string; builtAt: string | null; runtime: string };
   /** Whether the shown view's own data is still loading or could not be loaded, in the browser. */
   viewStatus?: "loading" | "failed";
 }
@@ -656,6 +654,12 @@ export interface WorkerViewModel {
   slots: number | null;
   /** An operator lets it take no new jobs. */
   drained: boolean;
+  /** The Conveyor release it reported at its last handshake; absent before its first. */
+  release?: string;
+  /** Its container engine and that engine's version; null when none works. */
+  engine?: string | null;
+  /** The agent harnesses installed on it and their versions, by harness type. */
+  harnesses?: Readonly<Record<string, string>>;
   /** Its newest report of its machine's load; null or absent when it never sent one. */
   load?: WorkerLoadViewModel | null;
   /** What is wrong with it now and what to do, built by Conveyor; absent or empty when nothing is. */
@@ -725,6 +729,8 @@ export interface WorkerJobViewModel {
 export interface HarnessQuotaViewModel {
   id: string;
   name: string;
+  /** The harness type (`claude-code`, `codex`, …), which names it among a worker's installed harnesses. */
+  type?: string;
   windows: import("../usage/quota").QuotaWindows;
 }
 
@@ -751,6 +757,74 @@ export interface AgentProfileViewModel extends AgentSummaryViewModel {
   tasks: ReadonlyArray<{ group: string; tasks: readonly string[] }>;
   /** Instruction text, or null when the file could not be read. */
   instructions: string | null;
+}
+
+/** One step of a stage on the Setup page: a task, with what happens when it fails. */
+export interface SetupStepViewModel {
+  task: string;
+  /** The agents an `agent.run` step uses, in order of preference. */
+  agents: readonly string[];
+  /** A gate a person approves after its automatic check passes. */
+  manual: boolean;
+  /** When the step runs only for some CI modes (`ci.required`, …). */
+  when: string | null;
+  /** What a failure does, in words: "returns to Implementation", "stops", "retries". */
+  onFail: string | null;
+}
+
+/** A configured stage, in pipeline order. */
+export interface SetupStageViewModel {
+  id: string;
+  name: string;
+  icon: string | null;
+  description: string | null;
+  concurrency: number;
+  retries: number | null;
+  manualApproval: boolean;
+  actions: readonly SetupStepViewModel[];
+  gate: readonly SetupStepViewModel[];
+  /** The repositories that pass this stage through without running it. */
+  skippedBy: readonly string[];
+}
+
+export interface SetupPipelineViewModel {
+  id: string;
+  stages: readonly SetupStageViewModel[];
+  /** The repositories that follow this pipeline. */
+  repositories: readonly string[];
+}
+
+/** A repository's configuration; its live state comes from the board's model. */
+export interface SetupRepositoryViewModel {
+  id: string;
+  pipeline: string;
+  baseBranch: string;
+  source: string;
+  ci: string;
+  concurrency: number;
+  inFlight: string | null;
+  services: readonly string[];
+  systemLabels: readonly string[];
+  egressHosts: number;
+}
+
+export interface SetupRunnerViewModel {
+  id: string;
+  type: string;
+  agents: readonly string[];
+}
+
+export interface SetupFactViewModel { label: string; value: string }
+
+/** Everything configured, read-only, for the Setup page. Never secrets, paths or environment values. */
+export interface SetupViewModel {
+  pipelines: readonly SetupPipelineViewModel[];
+  repositories: readonly SetupRepositoryViewModel[];
+  runners: readonly SetupRunnerViewModel[];
+  /** How many runs may work at once across the installation. */
+  runnerSlots: number;
+  workers: { machines: ReadonlyArray<{ name: string; slots: number | null }>; heartbeat: string; lease: string } | null;
+  rules: ReadonlyArray<{ title: string; facts: readonly SetupFactViewModel[] }>;
 }
 
 export type ReportPeriod = "7d" | "30d" | "90d" | "12m" | "all";
@@ -787,36 +861,6 @@ export interface ReportRepositoryRow extends ReportTotals {
   id: string;
 }
 
-export interface ReportMonthRow {
-  /** YYYY-MM (UTC). */
-  month: string;
-  delivered: number;
-  runs: number;
-  tokens: number;
-  agentMs: number;
-  avgTokensPerItem: number | null;
-  avgLeadMs: number | null;
-}
-
-export interface ReportWeekRow {
-  /** UTC ISO week as `YYYY-Www`, of the delivery time. */
-  week: string;
-  delivered: number;
-  /** Share of the week's delivered items with no return. */
-  firstPassRate: number;
-  avgReturnsPerItem: number;
-}
-
-export interface ReportStageRow {
-  id: string;
-  name: string;
-  runs: number;
-  failedRuns: number;
-  tokens: number;
-  agentMs: number;
-  avgRunMs: number | null;
-}
-
 /** The steps one machine ran in the period: the coordinator, or one worker (by id, under the name recorded with its steps). */
 export interface ReportMachineRow {
   key: string;
@@ -832,30 +876,8 @@ export interface ReportMachineRow {
   avgWaitMs: number | null;
 }
 
-export interface ReportItemRow {
-  repository: string;
-  number: number;
-  title: string;
-  state: string;
-  finishedAt: string | null;
-  leadMs: number | null;
-  agentMs: number;
-  checksWaitMs: number;
-  waitingForYouMs: number;
-  runs: number;
-  tokens: number;
-  returns: number;
-  stops: number;
-}
-
-/** A repository id, an author as stored, or a UTC ISO week (`YYYY-Www`), with its finding count. */
-export interface ReportFindingCountRow { key: string; count: number }
-
 /** `rounds` are the review rounds that raised this type; `share` is `rounds` over all rounds in scope (null when none). */
 export interface ReportFindingTypeRow { type: string; findings: number; rounds: number; share: number | null }
-
-/** Durable review findings in scope of the report's repository and period. */
-export interface ReportFindings { total: number; reviewRounds: number; byType: readonly ReportFindingTypeRow[]; byRepository: readonly ReportFindingCountRow[]; byAuthor: readonly ReportFindingCountRow[]; byWeek: readonly ReportFindingCountRow[] }
 
 /** Who cleared a stop: Conveyor by itself, the Operator, a person, or no record says. */
 export type ClearanceActor = "Conveyor" | "Operator" | "Person" | "Not recorded";
@@ -910,6 +932,64 @@ export interface DeliveryEntry {
 
 export interface DeliveryDrilldown { figure: string; title: string; entries: readonly DeliveryEntry[] }
 
+/** One step of the report's trend: a day, a week or a month, by the length of the period. */
+export interface ReportTrendPoint {
+  /** The first day of the step (`YYYY-MM-DD`, UTC). */
+  start: string;
+  /** Moves of an item to a later stage, deliveries left out. */
+  moved: number;
+  delivered: number;
+  /** Items sent back to an earlier stage. */
+  returns: number;
+  /** Stops that started in the step. */
+  stops: number;
+  /** Questions agents asked in the step. */
+  questions: number;
+  tokens: number;
+  /** Time parked on CI, and on anything else outside the agent (deploys, scripts, other items), that started in the step. */
+  ciWaitMs: number;
+  otherWaitMs: number;
+  agentMs: number;
+  /** The mean lead time of the items delivered in the step, or null when none was. */
+  avgLeadMs: number | null;
+}
+
+/** Tokens of the runs one kind of harness ran, in total and per repository. */
+export interface ReportProviderRow {
+  /** The harness type (`claude-code`, `codex`, …), or `unknown` for runs whose agent is no longer configured. */
+  provider: string;
+  runs: number;
+  inputTokens: number;
+  outputTokens: number;
+  cachedTokens: number;
+  byRepository: readonly { id: string; tokens: number }[];
+}
+
+/** How long items stayed in one stage: the wall time between arriving and leaving, and the agents' share of it. */
+export interface ReportStageTimeRow {
+  id: string;
+  name: string;
+  /** Items that spent time in the stage in the period. */
+  items: number;
+  avgMs: number | null;
+  avgAgentMs: number | null;
+  /** Returns this stage's gates sent back to an earlier stage. */
+  returnsFrom: number;
+}
+
+/** One item that was sent back most often in the period. */
+export interface ReportReturnItem { repository: string; number: number; title: string; returns: number; stops: number; delivered: boolean }
+
+export interface ReportReturns {
+  /** Items with activity in the period by how often they were sent back: 0, 1, 2 and 3 or more. */
+  distribution: readonly { returns: "0" | "1" | "2" | "3+"; items: number }[];
+  /** The items sent back most often, most first; at most ten. */
+  most: readonly ReportReturnItem[];
+}
+
+/** How often one repository's work called for a person in the period: the stops that started and the questions agents asked. */
+export interface ReportRepositoryCalls { id: string; stops: number; questions: number }
+
 export interface ReportViewModel {
   period: ReportPeriod;
   /** The dates chosen on the page (`YYYY-MM-DD`, both inclusive), or null when a preset period is. */
@@ -924,16 +1004,19 @@ export interface ReportViewModel {
   repositories: readonly string[];
   totals: ReportTotals;
   byRepository: readonly ReportRepositoryRow[];
-  byMonth: readonly ReportMonthRow[];
-  /** Delivered items per UTC ISO week of delivery, newest week first. */
-  byWeek: readonly ReportWeekRow[];
-  byStage: readonly ReportStageRow[];
   /** The machines that ran steps in the period: the coordinator first, then workers by name. */
   byMachine: readonly ReportMachineRow[];
-  /** The items of the drilled-into repository with activity in the period (empty for every repository). */
-  items: readonly ReportItemRow[];
-  findings: ReportFindings;
   /** Done items imported without a recorded delivery; left out of every figure. */
   importedWithoutHistory: number;
+  /** The repositories the figures cover: the chosen ones, or every repository when none is chosen. */
+  selected: readonly string[];
+  /** The size of one trend step, and the steps from the start of the period to now. */
+  granularity: "day" | "week" | "month";
+  trend: readonly ReportTrendPoint[];
+  providers: readonly ReportProviderRow[];
+  stageTime: readonly ReportStageTimeRow[];
+  returns: ReportReturns;
+  /** Stops and questions of the period, per repository. What stands still right now is on the board, not here. */
+  calls: readonly ReportRepositoryCalls[];
   generatedAt: string;
 }

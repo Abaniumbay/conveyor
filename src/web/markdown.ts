@@ -55,7 +55,7 @@ function inline(markdown: string): string {
 }
 
 /**
- * Escape first and emit only paragraphs, line breaks, lists, emphasis, code and safe links.
+ * Escape first and emit only headings, paragraphs, line breaks, lists, emphasis, code and safe links.
  * Raw HTML is always displayed as text.
  */
 export function renderSafeMarkdown(markdown: string): string {
@@ -71,7 +71,32 @@ export function renderSafeMarkdown(markdown: string): string {
     list = null;
   };
 
+  let fence: string[] | null = null;
   for (const line of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    if (/^\s*```/.test(line)) {
+      if (fence) {
+        output.push(`<pre><code>${escapeHtml(fence.join("\n"))}</code></pre>`);
+        fence = null;
+      } else {
+        flushParagraph();
+        closeList();
+        fence = [];
+      }
+      continue;
+    }
+    if (fence) {
+      fence.push(line);
+      continue;
+    }
+    // Headings sit under the page's own: one or two marks become a fourth level, more a fifth.
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const level = heading[1]!.length <= 2 ? 4 : 5;
+      output.push(`<h${level}>${inline(heading[2]!)}</h${level}>`);
+      continue;
+    }
     const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
     const numbered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
     const nextList = bullet ? "ul" : numbered ? "ol" : null;
@@ -91,6 +116,7 @@ export function renderSafeMarkdown(markdown: string): string {
       paragraph.push(line);
     }
   }
+  if (fence) output.push(`<pre><code>${escapeHtml(fence.join("\n"))}</code></pre>`);
   flushParagraph();
   closeList();
   return output.join("");
