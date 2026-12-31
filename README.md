@@ -167,7 +167,8 @@ Conveyor is TypeScript on [Bun](https://bun.sh/) 1.5.
 ```sh
 bun install --frozen-lockfile
 bunx playwright install chromium    # once per machine, for dashboard screenshots
-bun run check                     # every test and the typecheck
+bun run test:affected             # the tests your change affects; CI runs them all
+bun run typecheck
 bun run src/cli.ts --help         # the CLI from source
 bun run build && bun run smoke    # build the release archive and test it outside the checkout
 bun run docs:screenshots          # regenerate dashboard screenshots when layout changes

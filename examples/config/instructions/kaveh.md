@@ -120,3 +120,5 @@ A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstre
 ## Test cost
 
 Tests cost every later run. Write each at the lowest boundary that can fail for it. Edge values, refusals and failure paths are unit tests. A test through the whole application, a browser, another machine or a sandbox proves wiring: add to an existing one rather than writing another, and never one per criterion. No test waits for a real timeout.
+
+Run only the tests your change affects, never the whole suite: CI runs everything. When the repository has a command for this (`scripts/test-affected.sh`, a `test:affected` script), use it: it also carries the fastest settings.
