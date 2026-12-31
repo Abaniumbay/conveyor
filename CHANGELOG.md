@@ -10,6 +10,16 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.40.1] - 2026-12-31
+
+A patch release with two fixes. The CI gate now acts on a failed check as soon as its workflow run has finished, instead of waiting up to an hour on a stale copy of GitHub's workflow-run list. Bubblewrap launches no longer fail when another run releases its socket while the launch's mounts are being made.
+
+### Fixed
+
+- An agent run, a script step or the MCP probe no longer fails with `Can't bind mount /oldroot/dev/null on <socket>: Unable to find "<socket>" in mount table` or `Can't create file at <socket>` when another run releases its socket while bubblewrap is setting up this launch's mounts. The launch starts again without the mask of the socket that is gone; every socket that stays is still masked. Any other bubblewrap failure still ends the launch with bubblewrap's own message.
+
+- The CI gate no longer waits up to an hour after a failed check before sending the item back. It read whether the check's workflow run was still going from a copy of GitHub's workflow-run list that was kept for an hour and never refreshed. Now a `workflow_run` or `check_suite` delivery refreshes that commit's list, and a list with a run still going is read again after `githubCache.runningChecks` (15 minutes by default).
+
 ## [0.40.0] - 2026-12-31
 
 Merged since v0.39.0:
