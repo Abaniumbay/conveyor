@@ -11,6 +11,7 @@
   "type": "module",
   "scripts": {
     "test": "bun test --parallel --timeout 60000",
+    "test:affected": "bun test --changed=$(git merge-base HEAD origin/main) --parallel --timeout 60000",
     "test:watch": "bun test --timeout 60000 --watch",
     "typecheck": "tsc --noEmit",
     "check": "bun test --parallel --timeout 60000 && bun run benchmark:dashboard && tsc --noEmit",
