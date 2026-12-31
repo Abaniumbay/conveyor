@@ -52,6 +52,32 @@ function answersInitialize(line: string): boolean {
   }
 }
 
+/** Spawns the server and starts reading its output; `answered` settles when it replies to initialize or closes. */
+function startServer(argv: string[], cwd: string, env: Record<string, string>) {
+  const child = Bun.spawn(argv, { cwd, env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  const stderr = new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
+  const answered = (async (): Promise<"answered" | "closed"> => {
+    try {
+      (child.stdin as import("bun").FileSink).write(`${INITIALIZE}\n`);
+      await (child.stdin as import("bun").FileSink).flush();
+    } catch {
+      // The server already exited; its exit is reported below.
+    }
+    const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (true) {
+      const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
+      if (done) return "closed";
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      if (lines.some(answersInitialize)) return "answered";
+    }
+  })();
+  return { child, stderr, answered };
+}
+
 /** Starts the server, sends `initialize`, and reports whether it answered before its startup timeout. */
 export async function probeMcpServer(
   server: McpServerSpec,
@@ -67,30 +93,7 @@ export async function probeMcpServer(
   const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutSec * 1_000); });
-  const start = (argv: string[]) => {
-    const child = Bun.spawn(argv, { cwd: options.cwd, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-    const stderr = new Response(child.stderr as ReadableStream<Uint8Array>).text().catch(() => "");
-    const answered = (async (): Promise<"answered" | "closed"> => {
-      try {
-        (child.stdin as import("bun").FileSink).write(`${INITIALIZE}\n`);
-        await (child.stdin as import("bun").FileSink).flush();
-      } catch {
-        // The server already exited; its exit is reported below.
-      }
-      const reader = (child.stdout as ReadableStream<Uint8Array>).getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read().catch(() => ({ value: undefined, done: true as const }));
-        if (done) return "closed";
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        if (lines.some(answersInitialize)) return "answered";
-      }
-    })();
-    return { child, stderr, answered };
-  };
+  const start = (argv: string[]) => startServer(argv, options.cwd, launch.env);
   let argv = launch.argv;
   let run: ReturnType<typeof start>;
   try {
@@ -116,7 +119,11 @@ export async function probeMcpServer(
       const retry = exited !== 0 ? withoutVanishedMask(argv, text) : undefined;
       if (retry) {
         argv = retry;
-        run = start(argv);
+        try {
+          run = start(argv);
+        } catch (error) {
+          return { ok: false, reason: "spawn", detail: error instanceof Error ? error.message : String(error) };
+        }
         continue;
       }
       const shown = tail(text);
