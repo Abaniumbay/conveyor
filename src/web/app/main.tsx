@@ -272,26 +272,33 @@ function syncOutsideItem(selection: BoardSelection): void {
     .catch(() => { /* The board shows without the item; opening it again tries again. */ });
 }
 
+/**
+ * The selection of the current address. The older pages of Settings and About open their dialog over
+ * the board, and so do the Operator's addresses (older links, a form sent without the application) its chat.
+ */
+function currentSelection(): BoardSelection {
+  const from: unknown = history.state?.from;
+  const selection = boardSelectionFromUrl(new URL(location.href), typeof from === "string" ? from : null);
+  if (selection.dialog) openDialog(selection.dialog);
+  else if (selection.operatorChat) openOperatorChat(selection.runId);
+  else return selection;
+  history.replaceState(history.state, "", "/board");
+  return currentSelection();
+}
+
+/** Whether the Operator chat's run could not be read, is still being read, or is shown. */
+function operatorChatStatus(): "failed" | "loading" | null {
+  if (operatorChat.failed) return "failed";
+  return operatorChat.steering === null ? "loading" : null;
+}
+
 function draw(): void {
   frame = null;
   const state = store.state;
   if (!state) return;
   // Rows being dragged or saved are moved by hand; the board redraws once they settle.
   if (view.backlogBusy) return;
-  const from: unknown = history.state?.from;
-  let selection = boardSelectionFromUrl(new URL(location.href), typeof from === "string" ? from : null);
-  // The older pages of Settings and About open their dialog over the board.
-  if (selection.dialog) {
-    openDialog(selection.dialog);
-    history.replaceState(history.state, "", "/board");
-    selection = boardSelectionFromUrl(new URL(location.href));
-  }
-  // The Operator's addresses (older links, a form sent without the application) open its chat over the board.
-  if (selection.operatorChat) {
-    openOperatorChat(selection.runId);
-    history.replaceState(history.state, "", "/board");
-    selection = boardSelectionFromUrl(new URL(location.href));
-  }
+  const selection = currentSelection();
   const operator = state.model.system.steering;
   syncOperatorChat(operator.recent.map((run) => `${run.id}:${run.status}`).join(","), schedule);
   syncRecent(selection.view, state.seq);
@@ -325,7 +332,7 @@ function draw(): void {
   const position = bound && address === drawnAddress ? captureReadingPosition(root!) : null;
   const places = position ? captureCardPlaces(root!) : null;
   drawnAddress = address;
-  const chatStatus = operatorChat.failed ? "failed" : operatorChat.steering === null ? "loading" : null;
+  const chatStatus = operatorChatStatus();
   render(<>
     <LiveDetailsContext.Provider value={liveDetails}><DashboardBody model={model} /></LiveDetailsContext.Provider>
     <OperatorChat summary={model.steering} open={operatorChat.open} steering={operatorChat.steering} status={chatStatus} canSend={state.account.role === "superuser"} csrfToken={state.csrfToken} />

@@ -544,13 +544,18 @@ export function captureReadingPosition(root: ParentNode): ReadingPosition {
   };
 }
 
+/** The item's card that is on the page; the same item can also have a card in a hidden list. */
+function shownIssueCard(root: ParentNode, issueId: string): Element | null {
+  return [...root.querySelectorAll(`article.issue[data-issue-id="${CSS.escape(issueId)}"]`)].find(onPage) ?? null;
+}
+
 /**
  * Undoes only what a redraw moved: a scroller is written only when the reader's card or station
  * shifted, and then by that distance, so a scroll or fling in progress is never reset.
  */
 export function restoreReadingPosition(root: ParentNode, position: ReadingPosition): void {
   const board = root.querySelector<HTMLElement>(".board");
-  const issue = position.issue ? [...root.querySelectorAll(`article.issue[data-issue-id="${CSS.escape(position.issue.id)}"]`)].find(onPage) ?? null : null;
+  const issue = position.issue ? shownIssueCard(root, position.issue.id) : null;
   if (issue && position.issue) {
     const shift = issue.getBoundingClientRect().top - position.issue.top;
     if (Math.abs(shift) >= 1) {
@@ -575,6 +580,13 @@ export function restoreReadingPosition(root: ParentNode, position: ReadingPositi
 const motionAllowed = () => document.body.classList.contains("board-motion") && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 const CARD = "article.issue[data-filter-card]";
+
+// Where each tab key moves among an item's tabs: by one, wrapping around, or to the first or last.
+const TAB_KEYS = new Map<string, (index: number, count: number) => number>([
+  ["ArrowRight", (index, count) => (index + 1) % count], ["ArrowDown", (index, count) => (index + 1) % count],
+  ["ArrowLeft", (index, count) => (index - 1 + count) % count], ["ArrowUp", (index, count) => (index - 1 + count) % count],
+  ["Home", () => 0], ["End", (_index, count) => count - 1],
+]);
 const CARD_MOVE = "card-move";
 
 /** Where each shown board card is, by item. */
@@ -1252,6 +1264,41 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     redraw();
   });
 
+  // Escape inside the Operator chat, or on its button, closes a menu open in it first, then the chat.
+  const escapeOperatorChat = (event: KeyboardEvent): void => {
+    event.preventDefault();
+    const menu = root.querySelector<HTMLDetailsElement>("#operator-chat details[open]");
+    if (menu) {
+      menu.open = false;
+      menu.querySelector("summary")?.focus();
+      return;
+    }
+    closeOperatorChat();
+    redraw();
+    requestAnimationFrame(() => root.querySelector<HTMLElement>("[data-operator-toggle]")?.focus());
+  };
+  // Escape anywhere else: a header list closes first, such as Needs you, unless a dialog opened from it is open.
+  const escapeElsewhere = (event: KeyboardEvent, target: EventTarget | null): void => {
+    const open = document.querySelector("dialog[open]") ? null : root.querySelector(".dashboard-header details[open]");
+    if (open instanceof HTMLDetailsElement) {
+      event.preventDefault();
+      open.open = false;
+      open.querySelector("summary")?.focus();
+      return;
+    }
+    if (!root.querySelector("dialog[open]")) letGoOnEscape(root, target, redraw);
+  };
+  // The arrow keys, Home and End move between an item's tabs.
+  const moveBetweenTabs = (event: KeyboardEvent, tab: Element): void => {
+    const tabs = [...(tab.closest("[role='tablist']")?.querySelectorAll("[data-detail-tab]") ?? [])];
+    const step = TAB_KEYS.get(event.key);
+    const next = step ? tabs[step(tabs.indexOf(tab), tabs.length)] : undefined;
+    if (!(next instanceof HTMLElement)) return;
+    event.preventDefault();
+    view.tab = detailTab(next.getAttribute("data-detail-tab"));
+    redraw();
+    requestAnimationFrame(() => next.focus());
+  };
   root.addEventListener("keydown", (event) => {
     const target = event.target;
     // Ctrl or Command with Enter sends a message to the Operator.
@@ -1260,48 +1307,13 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
       target.form?.requestSubmit();
       return;
     }
-    // Escape closes the Operator chat from inside it or from its button, unless a menu inside it is open.
-    if (event.key === "Escape" && target instanceof Element && target.closest("#operator-chat, [data-operator-toggle]") && operatorChat.open) {
-      const menu = root.querySelector<HTMLDetailsElement>("#operator-chat details[open]");
-      if (menu) {
-        event.preventDefault();
-        menu.open = false;
-        menu.querySelector("summary")?.focus();
-        return;
-      }
-      event.preventDefault();
-      closeOperatorChat();
-      redraw();
-      requestAnimationFrame(() => root.querySelector<HTMLElement>("[data-operator-toggle]")?.focus());
-      return;
-    }
     if (event.key === "Escape") {
-      // A dialog opened from a header list, such as a question's answer from Needs you, closes first.
-      const open = document.querySelector("dialog[open]") ? null : root.querySelector(".dashboard-header details[open]");
-      if (open instanceof HTMLDetailsElement) {
-        event.preventDefault();
-        open.open = false;
-        open.querySelector("summary")?.focus();
-        return;
-      }
-      if (!root.querySelector("dialog[open]")) letGoOnEscape(root, target, redraw);
+      if (operatorChat.open && target instanceof Element && target.closest("#operator-chat, [data-operator-toggle]")) escapeOperatorChat(event);
+      else escapeElsewhere(event, target);
       return;
     }
     const tab = target instanceof Element ? target.closest("[role='tab'][data-detail-tab]") : null;
-    if (!tab) return;
-    const tabs = [...(tab.closest("[role='tablist']")?.querySelectorAll("[data-detail-tab]") ?? [])];
-    const index = tabs.indexOf(tab);
-    const next = event.key === "ArrowRight" || event.key === "ArrowDown" ? tabs[(index + 1) % tabs.length]
-      : event.key === "ArrowLeft" || event.key === "ArrowUp" ? tabs[(index - 1 + tabs.length) % tabs.length]
-      : event.key === "Home" ? tabs[0]
-      : event.key === "End" ? tabs[tabs.length - 1]
-      : undefined;
-    if (next instanceof HTMLElement) {
-      event.preventDefault();
-      view.tab = detailTab(next.getAttribute("data-detail-tab"));
-      redraw();
-      requestAnimationFrame(() => next.focus());
-    }
+    if (tab) moveBetweenTabs(event, tab);
   });
 
   root.addEventListener("pointerleave", (event) => {
@@ -1333,29 +1345,37 @@ export function bindBoardBehaviour(options: { root: HTMLElement; store: LiveStor
     }
     if (input.matches("[data-filter-search]")) writeBoardFilters(root, currentFilters(), redraw);
   });
-  root.addEventListener("change", (event) => {
-    const input = event.target;
-    if (input instanceof HTMLInputElement && input.matches("[data-answer-choice]") && input.checked) {
+  // A change to an answer's choice or to a report or Activity filter; true when that was all the change did.
+  const changeInput = (input: HTMLInputElement): boolean => {
+    if (input.matches("[data-answer-choice]") && input.checked) {
       const form = input.closest<HTMLFormElement>("[data-answer-form]");
       if (form) form.dataset.answerSource = "choice";
     }
-    const reportFilters = input instanceof HTMLInputElement ? input.closest<HTMLFormElement>("[data-report-filters]") : null;
-    if (input instanceof HTMLInputElement && reportFilters) {
+    const reportFilters = input.closest<HTMLFormElement>("[data-report-filters]");
+    if (reportFilters) {
       changeReportFilter(reportFilters, input);
-      return;
+      return true;
     }
-    if (input instanceof HTMLInputElement && input.closest("[data-activity-filters]")) {
-      writeActivityFilters(root, redraw);
-      return;
-    }
-    if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement) || !input.closest("[data-board-filters]")) return;
+    if (!input.closest("[data-activity-filters]")) return false;
+    writeActivityFilters(root, redraw);
+    return true;
+  };
+  // The board filters after a change to one of their fields; null for a field that is none of them.
+  const changedBoardFilters = (input: HTMLInputElement | HTMLSelectElement): BoardFilters | null => {
     const next = currentFilters();
     if (input.matches("[data-filter-repository]")) {
       next.repositories = [...root.querySelectorAll<HTMLInputElement>("[data-filter-repository]:checked")].map((choice) => choice.value);
     } else if (input.matches("[data-filter-state-select]")) next.state = input.value || null;
     else if (input.matches("[data-filter-stage-select]")) next.stage = input.value || null;
-    else return;
-    writeBoardFilters(root, next, redraw);
+    else return null;
+    return next;
+  };
+  root.addEventListener("change", (event) => {
+    const input = event.target;
+    if (input instanceof HTMLInputElement && changeInput(input)) return;
+    if (!(input instanceof HTMLInputElement || input instanceof HTMLSelectElement) || !input.closest("[data-board-filters]")) return;
+    const next = changedBoardFilters(input);
+    if (next) writeBoardFilters(root, next, redraw);
   });
   root.addEventListener("click", (event) => {
     const target = event.target;

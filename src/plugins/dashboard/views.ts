@@ -48,6 +48,20 @@ const ACTIVITY_EVENT_PAGE_SIZE = 5;
 /** How many runs the list of runs shows at once, when their events load only as each is opened. */
 const ACTIVITY_RUN_LIST_SIZE = 20;
 const recentActivityCandidateLimit = 500;
+const ALL_ACTIVITY_TYPES: readonly RecentActivityType[] = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup", "question", "decision", "change", "run", "system"];
+// Roll-up bookkeeping and every agent run are many entries that say little on their own; they are shown when chosen.
+const DEFAULT_ACTIVITY_TYPES = ALL_ACTIVITY_TYPES.filter((type) => type !== "rollup" && type !== "run");
+// The kinds of transition that name their activity type outright; the rest follow the stage order.
+const TRANSITION_KIND_TYPES = new Map<string, RecentActivityType>([
+  ["onboarded", "new"], ["restarted", "resumed"], ["resumed", "resumed"], ["rollup", "rollup"], ["stopped", "stopped"],
+]);
+const STOPPED_RESULTS = new Set(["blocked", "error", "needs-intervention", "rejected"]);
+
+/** Whether an activity entry is of a chosen type and, when repositories are chosen, of one of them; a system entry has none. */
+function activityChosen(entry: RecentActivityEventViewModel, types: ReadonlySet<RecentActivityType>, repositories: ReadonlySet<string>): boolean {
+  if (!types.has(entry.type)) return false;
+  return repositories.size === 0 || (entry.repository !== null && repositories.has(entry.repository));
+}
 
 function itemStageBadge(
   stageId: string | null,
@@ -844,12 +858,9 @@ export class DashboardViews {
     pagination: DashboardPageSelection,
     repositoryColors: ReadonlyMap<string, number>,
   ): RecentActivityViewModel {
-    const allTypes: RecentActivityType[] = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed", "rollup", "question", "decision", "change", "run", "system"];
-    // Roll-up bookkeeping and every agent run are many entries that say little on their own; they are shown when chosen.
-    const defaultTypes = allTypes.filter((type) => type !== "rollup" && type !== "run");
     const types = pagination.recentTypes && pagination.recentTypes.length > 0
       ? [...new Set(pagination.recentTypes)]
-      : defaultTypes;
+      : [...DEFAULT_ACTIVITY_TYPES];
     const selectedTypes = new Set(types);
     const eventTypes = activityEventTypes(selectedTypes);
     const selectedRepositories = new Set(pagination.repositoryIds ?? []);
@@ -884,8 +895,7 @@ export class DashboardViews {
       for (const event of candidates) {
         processed += 1;
         const classified = this.#classifyRecentActivity(event, repositoryColors);
-        if (!classified || !selectedTypes.has(classified.type)) continue;
-        if (selectedRepositories.size > 0 && (classified.repository === null || !selectedRepositories.has(classified.repository))) continue;
+        if (!classified || !activityChosen(classified, selectedTypes, selectedRepositories)) continue;
         events.push(classified);
         if (events.length === 50) break;
       }
@@ -942,18 +952,22 @@ export class DashboardViews {
   /** The kind of a stage move or a completion, from the item's pipeline order. */
   #transitionType(event: ReturnType<DashboardStore["listRecentActivity"]>[number]): RecentActivityType | null {
     if (event.source === "done" || event.source === "done-fallback") return "done";
-    const stopped = new Set(["blocked", "error", "needs-intervention", "rejected"]);
+    const byKind = TRANSITION_KIND_TYPES.get(event.kind);
+    if (byKind) return byKind;
+    if (STOPPED_RESULTS.has(event.resultStatus ?? "")) return "stopped";
+    const direction = this.#stageDirection(event);
+    if (direction < 0) return "sent-back";
+    if (event.kind === "advance" || direction > 0) return "moved-forward";
+    return null;
+  }
+
+  /** Whether a move went back (negative) or forward (positive) in the item's pipeline; 0 when either stage is not in it. */
+  #stageDirection(event: ReturnType<DashboardStore["listRecentActivity"]>[number]): number {
     const pipeline = this.#config.pipelines[this.#config.repositories[event.repositoryId ?? ""]?.pipeline ?? ""];
     const configuredStages = pipeline?.stages ?? [];
     const from = configuredStages.findIndex((stage) => stage.id === event.fromStage);
     const to = configuredStages.findIndex((stage) => stage.id === event.toStage);
-    if (event.kind === "onboarded") return "new";
-    if (event.kind === "restarted" || event.kind === "resumed") return "resumed";
-    if (event.kind === "rollup") return "rollup";
-    if (event.kind === "stopped" || stopped.has(event.resultStatus ?? "")) return "stopped";
-    if (from >= 0 && to >= 0 && to < from) return "sent-back";
-    if (event.kind === "advance" || (from >= 0 && to >= 0 && to > from)) return "moved-forward";
-    return null;
+    return from < 0 || to < 0 ? 0 : Math.sign(to - from);
   }
 
   /** A stage's configured name in the repository's pipeline, or its id made readable. */

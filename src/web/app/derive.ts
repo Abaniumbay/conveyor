@@ -141,18 +141,21 @@ export function viewDataUrl(selection: BoardSelection, search: string): string |
   return `/api/v1/views/${name}${text ? `?${text}` : ""}`;
 }
 
+/** The page an item or repository dialog was opened over, when it is a dashboard page and not another dialog. */
+function overlayBackground(background: string | null): string | null {
+  return background !== null && dashboardPath(background) !== null && !isOverlayPath(background) ? background : null;
+}
+
 /**
  * Reads the selection from a dashboard URL (`/`, `/activity`, `/issues/<repository>/<number>`, …). An
- * item opens over the view it was opened from (`background`), or over the board.
+ * item opens over the view it was opened from (`background`), or over the board; a repository
+ * opened directly has Setup behind it, where repositories are listed.
  */
 export function boardSelectionFromUrl(url: URL, background: string | null = null): BoardSelection {
   const issue = ITEM_PATH.exec(url.pathname);
   const repository = REPOSITORY_PATH.exec(url.pathname);
   const repositoryDialog = repository ? decoded(repository[1]) : null;
-  // A repository opened directly has Setup behind it, where repositories are listed.
-  const viewPath = (issue || repository) && background !== null && dashboardPath(background) !== null && !isOverlayPath(background)
-    ? background
-    : repository ? "/setup" : url.pathname;
+  const viewPath = issue || repository ? overlayBackground(background) ?? (repository ? "/setup" : url.pathname) : url.pathname;
   const doneLimit = Number(url.searchParams.get("doneLimit"));
   const stages = url.searchParams.getAll("stage");
   return {

@@ -1730,7 +1730,7 @@ function Recent({ model }: { model: DashboardViewModel }) {
               </tbody>
             ))}
           </table>
-          {!recent.nextCursor && <p class="recent-empty recent-end" role="status">You've reached the end of the activity feed.</p>}
+          {!recent.nextCursor && <p class="recent-empty recent-end" role="status">{"You've reached the end of the activity feed."}</p>}
         </>}
       {recent.nextCursor && <a class="recent-load-more action-button action-button--secondary" href={recentHref(model, recent.nextCursor)}>Load more</a>}
     </section>
@@ -2019,35 +2019,83 @@ function RepositoryDialog({ model, repositoryId }: { model: DashboardViewModel; 
   );
 }
 
-function RepositoryDetail({ model, repository }: { model: DashboardViewModel; repository: DashboardViewModel["repositories"][number] }) {
+type RepositoryView = DashboardViewModel["repositories"][number];
+
+/** How sure Conveyor is that a repository is public or private, from what GitHub reports. */
+function trustStatusOf(repository: RepositoryView): string {
+  if (repository.trust.visibility === "public") return "GitHub reports this repository is public.";
+  if (repository.trust.visibility === "private") return "GitHub reports this repository is private; the public-source safeguards are not required.";
+  return "Repository visibility is uncertain; public-repository safeguards cannot be confirmed.";
+}
+
+function environmentStatusOf(repository: RepositoryView): string {
+  if (repository.environment?.status === "failed") return "Failing";
+  return repository.environment?.status === "healthy" ? "Healthy" : "Not checked yet";
+}
+
+function RepositoryHeader({ repository }: { repository: RepositoryView }) {
+  const addressUrl = safeUrl(repository.addressUrl);
+  const healthy = repository.health === "healthy";
+  return (
+    <header class={`repository-detail-header repo-color-${repository.color}`}>
+      <p class="repository-detail-kind"><i class="repository-dot" aria-hidden="true" /> Repository</p>
+      <h2 id="repository-dialog-title" autoFocus tabIndex={-1}>{repository.id}</h2>
+      <p class="repository-address">{addressUrl ? <a href={addressUrl}>{repository.address}</a> : repository.address} · <span role="img" aria-label={healthy ? "Healthy" : "Degraded"}>{healthy ? "✓ Healthy" : "! Degraded"}</span></p>
+      {repository.pause && <p class="repository-paused-detail"><strong>Paused</strong> by {repository.pause.actor} <LocalTime value={repository.pause.pausedAt} />{repository.pause.reason && <> · {repository.pause.reason}</>}</p>}
+      {repository.lastReconciledAt && <p class="repository-last-checked">Last checked <RelativeTime value={repository.lastReconciledAt} /></p>}
+      {repository.error && <p class="repository-error">{repository.error}</p>}
+    </header>
+  );
+}
+
+function RepositoryEnvironment({ repository }: { repository: RepositoryView }) {
+  const environment = repository.environment;
+  return <section><h3>Environment</h3><p>{environmentStatusOf(repository)}{environment?.checkedAt && <> · last checked <RelativeTime value={environment.checkedAt} /></>}</p>{environment && environment.problems.length > 0 && <ul class="repository-environment-problems">{environment.problems.map((problem) => <li key={`${problem.prerequisite}:${problem.workerId}`}><strong>{problem.prerequisite}</strong>: {problem.detail}</li>)}</ul>}</section>;
+}
+
+function RepositoryNow({ repository }: { repository: RepositoryView }) {
+  return <section><h3>Now</h3>{repository.items.length > 0 ? <><p>{repository.capacity.busy} of {repository.capacity.slots} run slots busy</p><ol class="repository-items">{repository.items.map((item) => <li key={item.number}><a href={issueHref(repository.id, item.number)}>#{item.number} {item.title}</a><span>{item.stage ?? "Backlog"} · {item.state}</span></li>)}</ol></> : <p class="repository-empty">No work is in progress.</p>}</section>;
+}
+
+function RepositoryDelivered({ repository }: { repository: RepositoryView }) {
+  return <section><h3>Recently delivered</h3>{repository.deliveries.length > 0 ? <ol class="repository-items">{repository.deliveries.map((delivery) => <li key={delivery.number}><a href={issueHref(repository.id, delivery.number)}>#{delivery.number} {delivery.title}</a><time dateTime={delivery.deliveredAt} data-local-time>…</time></li>)}</ol> : <p class="repository-empty">Nothing has been delivered yet.</p>}</section>;
+}
+
+function RepositoryActions({ model, repository }: { model: DashboardViewModel; repository: RepositoryView }) {
+  return <div class="repository-actions"><form class="repository-sync" method="post" action={`${repositoryHref(repository.id)}/sync`} data-repository-sync><input type="hidden" name="csrf" value={model.csrfToken} /><button type="submit" class="action-button action-button--secondary" data-repository-sync-submit>Sync now</button></form>{repository.pause ? <form method="post" action={`${repositoryHref(repository.id)}/resume`}><input type="hidden" name="csrf" value={model.csrfToken} /><button type="submit" class="action-button action-button--secondary">Resume repository</button></form> : <form method="post" action={`${repositoryHref(repository.id)}/pause`}><input type="hidden" name="csrf" value={model.csrfToken} /><label>Pause reason <input name="reason" maxLength={500} /></label><button type="submit" class="action-button action-button--secondary">Pause repository</button></form>}</div>;
+}
+
+function RepositorySetupFacts({ repository, restricted }: { repository: RepositoryView; restricted: DashboardViewModel["restrictedRepositories"][number] | undefined }) {
+  const { setup } = repository;
+  const webhooks = setup.webhooks ? ` (${setup.webhooks === "healthy" ? "deliveries healthy" : "deliveries stopped arriving: check the webhook"})` : "";
+  const calls = setup.githubCalls.bySource.length > 0 ? ` (${setup.githubCalls.bySource.map((entry) => `${entry.source} ${entry.count}`).join(", ")})` : "";
+  return <dl class="repository-facts"><dt>Pipeline</dt><dd>{setup.pipeline}</dd><dt>Base branch</dt><dd>{setup.baseBranch}</dd><dt>Item source</dt><dd>{setup.itemProvider} · {setup.itemSync}{webhooks}</dd><dt>GitHub calls, last hour</dt><dd>{setup.githubCalls.total}{calls}</dd><dt>Slots</dt><dd>{repository.capacity.busy} of {repository.capacity.slots}</dd><dt>CI</dt><dd>{setup.ciProvider ?? "None"} · {setup.ciMode}</dd><dt>System labels</dt><dd>{setup.systemLabels.length > 0 ? setup.systemLabels.join(", ") : "None"}</dd>{restricted && <><dt>Local folder</dt><dd>{restricted.folder}</dd><dt>Agent egress hosts</dt><dd>{restricted.agentEgressHosts.length > 0 ? restricted.agentEgressHosts.join(", ") : "None"}</dd></>}</dl>;
+}
+
+function RepositoryReport({ repository }: { repository: RepositoryView }) {
+  return <section><h3>Last 30 days</h3><a href={`/reports/${encodeURIComponent(repository.id)}?period=30d`}>Full report →</a><dl class="repository-facts"><dt>Delivered</dt><dd>{repository.report30d.delivered}</dd><dt>Tokens</dt><dd>{repository.report30d.inputTokens.toLocaleString()} in · {repository.report30d.outputTokens.toLocaleString()} out</dd><dt>Agent time</dt><dd>{Math.round(repository.report30d.agentMs / 60_000).toLocaleString()} min</dd></dl></section>;
+}
+
+function RepositoryTrust({ repository }: { repository: RepositoryView }) {
+  return <section><h3>Public repository trust</h3><p>{trustStatusOf(repository)}</p><dl class="repository-facts"><dt>Default permission threshold</dt><dd>{repository.trust.permissionThreshold}</dd><dt>Extra trusted logins</dt><dd>{repository.trust.extraTrustedLogins.length > 0 ? repository.trust.extraTrustedLogins.join(", ") : "None"}</dd><dt>Ignored inputs</dt><dd><ul class="repository-trust-list">{repository.trust.ignoredInputCategories.map((category) => <li key={category}>{category}</li>)}</ul></dd></dl>{repository.skippedReviewItems.length > 0 ? <p class="repository-empty">Ignored native reviews: {repository.skippedReviewItems.map((item, index) => <span key={item.number}>{index > 0 && ", "}<a href={issueHref(repository.id, item.number, "journey")}>#{item.number} {item.title} Journey history</a> ({item.count})</span>)}</p> : <p class="repository-empty">No ignored native reviews have been recorded. Their text is never shown here.</p>}{repository.trust.warning && <p class="repository-error">Source checks uncertain: {repository.trust.warning}</p>}</section>;
+}
+
+function RepositoryDetail({ model, repository }: { model: DashboardViewModel; repository: RepositoryView }) {
   const restricted = model.account?.role === "superuser"
     ? model.restrictedRepositories.find((candidate) => candidate.id === repository.id)
     : undefined;
-  const addressUrl = safeUrl(repository.addressUrl);
   const line = [`${repository.backlog} backlog`, ...repository.stages.map((stage) => `${stage.count} ${stage.name}`), `${repository.done} completed all-time`];
-  const trustStatus = repository.trust.visibility === "public"
-    ? "GitHub reports this repository is public."
-    : repository.trust.visibility === "private"
-      ? "GitHub reports this repository is private; the public-source safeguards are not required."
-      : "Repository visibility is uncertain; public-repository safeguards cannot be confirmed.";
   return (
     <article class="repository-detail">
-      <header class={`repository-detail-header repo-color-${repository.color}`}>
-        <p class="repository-detail-kind"><i class="repository-dot" aria-hidden="true" /> Repository</p>
-        <h2 id="repository-dialog-title" autoFocus tabIndex={-1}>{repository.id}</h2>
-        <p class="repository-address">{addressUrl ? <a href={addressUrl}>{repository.address}</a> : repository.address} · <span role="img" aria-label={repository.health === "healthy" ? "Healthy" : "Degraded"}>{repository.health === "healthy" ? "✓ Healthy" : "! Degraded"}</span></p>
-        {repository.pause && <p class="repository-paused-detail"><strong>Paused</strong> by {repository.pause.actor} <LocalTime value={repository.pause.pausedAt} />{repository.pause.reason && <> · {repository.pause.reason}</>}</p>}
-        {repository.lastReconciledAt && <p class="repository-last-checked">Last checked <RelativeTime value={repository.lastReconciledAt} /></p>}
-        {repository.error && <p class="repository-error">{repository.error}</p>}
-      </header>
+      <RepositoryHeader repository={repository} />
       <div class="repository-sections">
-      <section><h3>Environment</h3><p>{repository.environment?.status === "failed" ? "Failing" : repository.environment?.status === "healthy" ? "Healthy" : "Not checked yet"}{repository.environment?.checkedAt && <> · last checked <RelativeTime value={repository.environment.checkedAt} /></>}</p>{repository.environment && repository.environment.problems.length > 0 && <ul class="repository-environment-problems">{repository.environment.problems.map((problem) => <li key={`${problem.prerequisite}:${problem.workerId}`}><strong>{problem.prerequisite}</strong>: {problem.detail}</li>)}</ul>}</section>
+      <RepositoryEnvironment repository={repository} />
       <section><h3>Line</h3><p>{line.join(" · ")}</p><p class="repository-empty">Completed all-time includes completed roll-up parents; Last 30 days counts deliveries only.</p></section>
-      <section><h3>Now</h3>{repository.items.length > 0 ? <><p>{repository.capacity.busy} of {repository.capacity.slots} run slots busy</p><ol class="repository-items">{repository.items.map((item) => <li key={item.number}><a href={issueHref(repository.id, item.number)}>#{item.number} {item.title}</a><span>{item.stage ?? "Backlog"} · {item.state}</span></li>)}</ol></> : <p class="repository-empty">No work is in progress.</p>}</section>
-      <section><h3>Recently delivered</h3>{repository.deliveries.length > 0 ? <ol class="repository-items">{repository.deliveries.map((delivery) => <li key={delivery.number}><a href={issueHref(repository.id, delivery.number)}>#{delivery.number} {delivery.title}</a><time dateTime={delivery.deliveredAt} data-local-time>…</time></li>)}</ol> : <p class="repository-empty">Nothing has been delivered yet.</p>}</section>
-      <section><div class="repository-section-heading"><h3>Setup</h3>{canManageDashboard(model) && <div class="repository-actions"><form class="repository-sync" method="post" action={`${repositoryHref(repository.id)}/sync`} data-repository-sync><input type="hidden" name="csrf" value={model.csrfToken} /><button type="submit" class="action-button action-button--secondary" data-repository-sync-submit>Sync now</button></form>{repository.pause ? <form method="post" action={`${repositoryHref(repository.id)}/resume`}><input type="hidden" name="csrf" value={model.csrfToken} /><button type="submit" class="action-button action-button--secondary">Resume repository</button></form> : <form method="post" action={`${repositoryHref(repository.id)}/pause`}><input type="hidden" name="csrf" value={model.csrfToken} /><label>Pause reason <input name="reason" maxLength={500} /></label><button type="submit" class="action-button action-button--secondary">Pause repository</button></form>}</div>}</div>{canManageDashboard(model) && <p class="repository-sync-status" role="status" data-repository-sync-status>Sync now reads every issue, permission, relationship and pull request again, for changes GitHub sends no webhook for.</p>}<dl class="repository-facts"><dt>Pipeline</dt><dd>{repository.setup.pipeline}</dd><dt>Base branch</dt><dd>{repository.setup.baseBranch}</dd><dt>Item source</dt><dd>{repository.setup.itemProvider} · {repository.setup.itemSync}{repository.setup.webhooks ? ` (${repository.setup.webhooks === "healthy" ? "deliveries healthy" : "deliveries stopped arriving: check the webhook"})` : ""}</dd><dt>GitHub calls, last hour</dt><dd>{repository.setup.githubCalls.total}{repository.setup.githubCalls.bySource.length > 0 ? ` (${repository.setup.githubCalls.bySource.map((entry) => `${entry.source} ${entry.count}`).join(", ")})` : ""}</dd><dt>Slots</dt><dd>{repository.capacity.busy} of {repository.capacity.slots}</dd><dt>CI</dt><dd>{repository.setup.ciProvider ?? "None"} · {repository.setup.ciMode}</dd><dt>System labels</dt><dd>{repository.setup.systemLabels.length > 0 ? repository.setup.systemLabels.join(", ") : "None"}</dd>{restricted && <><dt>Local folder</dt><dd>{restricted.folder}</dd><dt>Agent egress hosts</dt><dd>{restricted.agentEgressHosts.length > 0 ? restricted.agentEgressHosts.join(", ") : "None"}</dd></>}</dl></section>
-      <section><h3>Last 30 days</h3><a href={`/reports/${encodeURIComponent(repository.id)}?period=30d`}>Full report →</a><dl class="repository-facts"><dt>Delivered</dt><dd>{repository.report30d.delivered}</dd><dt>Tokens</dt><dd>{repository.report30d.inputTokens.toLocaleString()} in · {repository.report30d.outputTokens.toLocaleString()} out</dd><dt>Agent time</dt><dd>{Math.round(repository.report30d.agentMs / 60_000).toLocaleString()} min</dd></dl></section>
-      <section><h3>Public repository trust</h3><p>{trustStatus}</p><dl class="repository-facts"><dt>Default permission threshold</dt><dd>{repository.trust.permissionThreshold}</dd><dt>Extra trusted logins</dt><dd>{repository.trust.extraTrustedLogins.length > 0 ? repository.trust.extraTrustedLogins.join(", ") : "None"}</dd><dt>Ignored inputs</dt><dd><ul class="repository-trust-list">{repository.trust.ignoredInputCategories.map((category) => <li key={category}>{category}</li>)}</ul></dd></dl>{repository.skippedReviewItems.length > 0 ? <p class="repository-empty">Ignored native reviews: {repository.skippedReviewItems.map((item, index) => <span key={item.number}>{index > 0 && ", "}<a href={issueHref(repository.id, item.number, "journey")}>#{item.number} {item.title} Journey history</a> ({item.count})</span>)}</p> : <p class="repository-empty">No ignored native reviews have been recorded. Their text is never shown here.</p>}{repository.trust.warning && <p class="repository-error">Source checks uncertain: {repository.trust.warning}</p>}</section>
+      <RepositoryNow repository={repository} />
+      <RepositoryDelivered repository={repository} />
+      <section><div class="repository-section-heading"><h3>Setup</h3>{canManageDashboard(model) && <RepositoryActions model={model} repository={repository} />}</div>{canManageDashboard(model) && <p class="repository-sync-status" role="status" data-repository-sync-status>Sync now reads every issue, permission, relationship and pull request again, for changes GitHub sends no webhook for.</p>}<RepositorySetupFacts repository={repository} restricted={restricted} /></section>
+      <RepositoryReport repository={repository} />
+      <RepositoryTrust repository={repository} />
       </div>
     </article>
   );
@@ -2066,60 +2114,93 @@ export interface OperatorChatProps {
   csrfToken: string;
 }
 
-/** The floating button that opens a chat with the Operator over any view, and the chat itself. */
-export function OperatorChat({ summary, open, steering, status, canSend, csrfToken }: OperatorChatProps) {
-  if (!summary.enabled && summary.recent.length === 0) return null;
-  const running = summary.recent[0]?.status === "running";
-  const shown = steering ?? summary;
-  const selected = steering?.selected ?? null;
+type SteeringView = DashboardViewModel["steering"];
+type SteeringRunView = NonNullable<SteeringView["selected"]>;
+
+const OPERATOR_EVENT_ROLES: Record<string, string> = { user: "You", report: "Report" };
+
+function OperatorChatHeader({ shown, selected, unusable }: { shown: SteeringView; selected: SteeringRunView | null; unusable: boolean }) {
+  const connection = unusable ? "Cannot work" : shown.enabled ? `Connected to ${shown.agent}` : "No operator is configured";
+  return (
+    <header class="operator-chat-header">
+      <div class="operator-chat-name">
+        <h2 id="operator-chat-title">Operator</h2>
+        <small>{connection}</small>
+      </div>
+      {shown.recent.length > 0 && (
+        <details class="operator-chat-history">
+          <summary>Earlier{chevronIcon}</summary>
+          <ol>{shown.recent.map((run) => (
+            <li key={run.id}><button type="button" data-operator-run={run.id} aria-current={selected?.id === run.id ? "true" : undefined}><LocalTime value={run.startedAt} /><small>{run.status}</small></button></li>
+          ))}</ol>
+        </details>
+      )}
+      <button type="button" class="operator-chat-close" data-operator-close aria-label="Close the Operator chat">{closeIcon}</button>
+    </header>
+  );
+}
+
+function OperatorEvents({ selected }: { selected: SteeringRunView | null }) {
+  return (
+    <ol class="agent-events" id="steering-events" data-next-sequence={(selected?.events.at(-1)?.sequence ?? 0) + 1} aria-live="polite">
+      {selected?.events.map((event) => (
+        <li class={`agent-event agent-event--${event.type}`} data-sequence={event.sequence} key={event.sequence}>
+          <span class="agent-event-role">{OPERATOR_EVENT_ROLES[event.type] ?? "Operator"}</span>
+          <Markdown text={event.text} />
+          <LocalTime value={event.createdAt} />
+        </li>
+      ))}
+      {selected?.status === "running" && <li class="operator-chat-working" role="status">The Operator is working…</li>}
+    </ol>
+  );
+}
+
+/** What the chat says in place of a conversation: that it is loading, could not be loaded, or has none yet. */
+function OperatorChatEmpty({ status, selected }: { status: OperatorChatProps["status"]; selected: SteeringRunView | null }) {
+  if (status === "failed") return <p class="agent-empty" role="alert">The conversation could not be loaded.</p>;
+  if (selected) return null;
+  return status === "loading"
+    ? <p class="agent-empty" role="status">Loading the conversation…</p>
+    : <p class="agent-empty">No conversation yet. Ask the Operator to inspect or change the system.</p>;
+}
+
+function OperatorCompose({ csrfToken, sendable, waiting }: { csrfToken: string; sendable: boolean; waiting: boolean }) {
+  return (
+    <form class="agent-compose" method="post" action="/steering">
+      <input type="hidden" name="csrf" value={csrfToken} />
+      <label for="steering-prompt" class="sr-only">Message to the Operator</label>
+      <textarea id="steering-prompt" name="prompt" maxLength={12000} rows={2} required disabled={!sendable} placeholder="Ask the Operator, for example: why is #152 blocked?" />
+      <div class="compose-actions">
+        <span>{waiting ? "Wait for the current request to finish." : "Each message starts a new request."}</span>
+        <button type="submit" class="action-button action-button--primary" disabled={!sendable}>Send</button>
+      </div>
+    </form>
+  );
+}
+
+function OperatorChatPanel({ shown, selected, status, canSend, csrfToken }: { shown: SteeringView; selected: SteeringRunView | null } & Pick<OperatorChatProps, "status" | "canSend" | "csrfToken">) {
   const selectedRunning = selected?.status === "running";
   const unusable = shown.enabled && Boolean(shown.problem);
   const sendable = shown.enabled && !unusable && !selectedRunning;
   return (
+    <section id="operator-chat" class="operator-chat" role="dialog" aria-labelledby="operator-chat-title" data-steering-run={selectedRunning ? selected.id : undefined}>
+      <OperatorChatHeader shown={shown} selected={selected} unusable={unusable} />
+      {unusable && <p class="agent-problem" role="alert"><strong>The Operator cannot work.</strong> {shown.problem}. Point web.steering.agent at an agent on a Codex or Claude Code runner.</p>}
+      {shown.latestFailure && <p class="agent-failure" role="status"><strong>The latest Operator run failed:</strong> {shown.latestFailure}</p>}
+      <OperatorEvents selected={selected} />
+      <OperatorChatEmpty status={status} selected={selected} />
+      {canSend && <OperatorCompose csrfToken={csrfToken} sendable={sendable} waiting={selectedRunning} />}
+    </section>
+  );
+}
+
+/** The floating button that opens a chat with the Operator over any view, and the chat itself. */
+export function OperatorChat({ summary, open, steering, status, canSend, csrfToken }: OperatorChatProps) {
+  if (!summary.enabled && summary.recent.length === 0) return null;
+  const running = summary.recent[0]?.status === "running";
+  return (
     <div class="operator-chat-root">
-      {open && (
-        <section id="operator-chat" class="operator-chat" role="dialog" aria-labelledby="operator-chat-title" data-steering-run={selectedRunning ? selected.id : undefined}>
-          <header class="operator-chat-header">
-            <div class="operator-chat-name">
-              <h2 id="operator-chat-title">Operator</h2>
-              <small>{unusable ? "Cannot work" : shown.enabled ? `Connected to ${shown.agent}` : "No operator is configured"}</small>
-            </div>
-            {shown.recent.length > 0 && (
-              <details class="operator-chat-history">
-                <summary>Earlier{chevronIcon}</summary>
-                <ol>{shown.recent.map((run) => (
-                  <li key={run.id}><button type="button" data-operator-run={run.id} aria-current={selected?.id === run.id ? "true" : undefined}><LocalTime value={run.startedAt} /><small>{run.status}</small></button></li>
-                ))}</ol>
-              </details>
-            )}
-            <button type="button" class="operator-chat-close" data-operator-close aria-label="Close the Operator chat">{closeIcon}</button>
-          </header>
-          {unusable && <p class="agent-problem" role="alert"><strong>The Operator cannot work.</strong> {shown.problem}. Point web.steering.agent at an agent on a Codex or Claude Code runner.</p>}
-          {shown.latestFailure && <p class="agent-failure" role="status"><strong>The latest Operator run failed:</strong> {shown.latestFailure}</p>}
-          <ol class="agent-events" id="steering-events" data-next-sequence={(selected?.events.at(-1)?.sequence ?? 0) + 1} aria-live="polite">
-            {selected?.events.map((event) => (
-              <li class={`agent-event agent-event--${event.type}`} data-sequence={event.sequence} key={event.sequence}>
-                <span class="agent-event-role">{event.type === "user" ? "You" : event.type === "report" ? "Report" : "Operator"}</span>
-                <Markdown text={event.text} />
-                <LocalTime value={event.createdAt} />
-              </li>
-            ))}
-            {selectedRunning && <li class="operator-chat-working" role="status">The Operator is working…</li>}
-          </ol>
-          {status === "loading" && !selected && <p class="agent-empty" role="status">Loading the conversation…</p>}
-          {status === "failed" && <p class="agent-empty" role="alert">The conversation could not be loaded.</p>}
-          {status === null && !selected && <p class="agent-empty">No conversation yet. Ask the Operator to inspect or change the system.</p>}
-          {canSend && <form class="agent-compose" method="post" action="/steering">
-            <input type="hidden" name="csrf" value={csrfToken} />
-            <label for="steering-prompt" class="sr-only">Message to the Operator</label>
-            <textarea id="steering-prompt" name="prompt" maxLength={12000} rows={2} required disabled={!sendable} placeholder="Ask the Operator, for example: why is #152 blocked?" />
-            <div class="compose-actions">
-              <span>{selectedRunning ? "Wait for the current request to finish." : "Each message starts a new request."}</span>
-              <button type="submit" class="action-button action-button--primary" disabled={!sendable}>Send</button>
-            </div>
-          </form>}
-        </section>
-      )}
+      {open && <OperatorChatPanel shown={steering ?? summary} selected={steering?.selected ?? null} status={status} canSend={canSend} csrfToken={csrfToken} />}
       <button type="button" class="operator-fab" data-operator-toggle aria-expanded={open ? "true" : "false"} aria-controls="operator-chat" aria-label={open ? "Close the Operator chat" : "Chat with the Operator"} title="Operator">
         {open ? closeIcon : chatIcon}
         {running && !open && <i class="operator-fab-running" aria-hidden="true" />}
@@ -2317,19 +2398,30 @@ function DrainingNotice({ draining }: { draining: DashboardViewModel["draining"]
 }
 
 /** Everything inside the page body, as the dashboard application renders it. */
-export function DashboardBody({ model }: { model: DashboardViewModel }) {
-  let content: ComponentChildren;
-  // A view that loads its own data shows that it is loading, never another view in the meantime.
-  if (model.viewStatus === "loading") content = <p class="details-empty status--loading" role="status" aria-live="polite">Loading {viewTitle(model)}…</p>;
-  else if (model.viewStatus === "failed") content = <p class="details-empty" role="alert">{viewTitle(model)} could not be loaded. Trying again…</p>;
-  else if (model.view === "recent" && model.recent) content = <Recent model={model} />;
+const setupPage = (model: DashboardViewModel) => <Setup model={model} />;
+// Each view's page; a view without its data yet, and any other, shows the board's columns.
+const VIEW_PAGES: Partial<Record<DashboardViewModel["view"], (model: DashboardViewModel) => ComponentChildren>> = {
   // The browser application loads Recent's page after the view appears.
-  else if (model.view === "recent") content = <p class="details-empty status--loading" role="status" aria-live="polite">Loading activity…</p>;
-  else if (model.view === "setup" || model.view === "team" || model.view === "repositories") content = <Setup model={model} />;
-  else if (model.view === "reports" && model.report) content = <Reports report={model.report} repositories={model.repositories} />;
-  else if (model.view === "worker" && model.workerPage) content = <WorkerPage page={model.workerPage} clock={model.now} />;
-  else if (model.view === "status") content = <StatusPage model={model} />;
-  else content = model.view === "board" ? <BoardSection model={model} /> : <Board model={model} />;
+  recent: (model) => model.recent ? <Recent model={model} /> : <p class="details-empty status--loading" role="status" aria-live="polite">Loading activity…</p>,
+  setup: setupPage,
+  team: setupPage,
+  repositories: setupPage,
+  reports: (model) => model.report ? <Reports report={model.report} repositories={model.repositories} /> : <Board model={model} />,
+  worker: (model) => model.workerPage ? <WorkerPage page={model.workerPage} clock={model.now} /> : <Board model={model} />,
+  status: (model) => <StatusPage model={model} />,
+  board: (model) => <BoardSection model={model} />,
+};
+
+/** The page of the current view; a view that loads its own data shows that it is loading, never another view in the meantime. */
+function viewContent(model: DashboardViewModel): ComponentChildren {
+  if (model.viewStatus === "loading") return <p class="details-empty status--loading" role="status" aria-live="polite">Loading {viewTitle(model)}…</p>;
+  if (model.viewStatus === "failed") return <p class="details-empty" role="alert">{viewTitle(model)} could not be loaded. Trying again…</p>;
+  const page = VIEW_PAGES[model.view];
+  return page ? page(model) : <Board model={model} />;
+}
+
+export function DashboardBody({ model }: { model: DashboardViewModel }) {
+  const content = viewContent(model);
   return (
     <>
     <a class="skip-link" href="#content">Skip to content</a>

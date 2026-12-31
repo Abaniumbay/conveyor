@@ -97,6 +97,13 @@ function dashboardResumeConfig(root: string): ConveyorConfig {
   } satisfies ConveyorConfig;
 }
 
+/** The Needs you entry of an item, as the header's menu shows it. */
+function needsYouEntry(html: string, number: number): string {
+  const menu = html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
+  const at = menu.indexOf(`data-number="${number}"`);
+  return at < 0 ? "" : menu.slice(menu.lastIndexOf("<li", at), menu.indexOf("</li>", at));
+}
+
 describe("ConveyorService dashboard", () => {
   test("exposes an ordinary drain and a typed upgrade target, then clears them when admission resumes", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-drain-"));
@@ -471,9 +478,7 @@ describe("ConveyorService dashboard", () => {
     expect(refinementDetails).toMatchObject({ retryable: true, resumableRollup: false });
     const refinementHtml = renderDashboard({ ...dashboard, selectedIssue: refinementDetails });
     // The stop card offers the retry as its Retry now option; a roll-up that cannot resume offers no resume.
-    const stopCard = refinementHtml.slice(refinementHtml.indexOf("data-blocking-reason"));
-    expect(stopCard).toContain("<strong>Retry now</strong>");
-    expect(stopCard).toContain("data-choose-form");
+    expect(refinementHtml.slice(refinementHtml.indexOf("data-blocking-reason"))).toMatch(/<strong>Retry now<\/strong>[\s\S]*data-choose-form|data-choose-form[\s\S]*<strong>Retry now<\/strong>/);
     expect(refinementHtml).not.toContain("data-resume-rollup-form");
 
     const rejectedIds = ["active", "needs-input", "rejected", "closed", "unenrolled", "running", "rollup", "review-rollup", "unlisted", "stale-state", "stale-stage"];
@@ -2833,48 +2838,25 @@ describe("ConveyorService dashboard", () => {
       repository: "repo",
       repositoryColor: 2,
     });
-    expect(dashboardViews(service).issueActivity("github:owner/repo#27")).toMatchObject({
-      issueId: "github:owner/repo#27",
-      runs: [{ id: "active-run" }],
-      nextRunBefore: "active-run",
-    });
-    expect(dashboardViews(service).issueActivity("github:owner/repo#27")?.runs).toHaveLength(1);
-    expect(dashboardViews(service).issueActivity("github:owner/repo#27")?.runs[0]?.events).toHaveLength(5);
-    expect(dashboardViews(service).issueActivity("github:owner/repo#27")?.runs[0]?.events[0]).toMatchObject({
-      type: "progress",
-      payload: { message: "Step 7" },
-    });
+    const activity = dashboardViews(service).issueActivity("github:owner/repo#27");
+    expect(activity).toMatchObject({ issueId: "github:owner/repo#27", runs: [{ id: "active-run" }], nextRunBefore: "active-run" });
+    expect(activity?.runs).toHaveLength(1);
+    expect(activity?.runs[0]?.events).toHaveLength(5);
+    expect(activity?.runs[0]?.events[0]).toMatchObject({ type: "progress", payload: { message: "Step 7" } });
     // The Technical logs load the list first: more runs to a page, and no events until a run is opened.
     const list = dashboardViews(service).issueActivity("github:owner/repo#27", undefined, { runsOnly: true })!;
-    expect(list.runs[0]?.id).toBe("active-run");
-    expect(list.runs.length).toBeGreaterThan(1);
-    expect(list.runs.flatMap((run) => run.events)).toEqual([]);
+    expect({ first: list.runs[0]?.id, several: list.runs.length > 1, events: list.runs.flatMap((run) => run.events) }).toEqual({ first: "active-run", several: true, events: [] });
     expect(dashboard.backlog.map((issue) => issue.number)).toEqual([26]);
     expect(dashboard.done).toMatchObject({ totalIssues: 25 });
     expect(dashboard.done.issues).toHaveLength(20);
-    expect(dashboard.done.issues[0]).toMatchObject({
-      number: 25,
-      state: "completed",
-      tone: "success",
-      inconsistent: false,
-      noSplit: false,
-    });
+    expect(dashboard.done.issues[0]).toMatchObject({ number: 25, state: "completed", tone: "success", inconsistent: false, noSplit: false });
     expect(dashboard.done.issues.some((issue) => issue.number === 30)).toBe(false);
     expect(dashboard.attention).toMatchObject({ name: "Label problems", totalIssues: 1 });
-    expect(dashboard.attention.issues[0]).toMatchObject({
-      number: 28,
-      reason: "No valid configured stage label is present.",
-    });
+    expect(dashboard.attention.issues[0]).toMatchObject({ number: 28, reason: "No valid configured stage label is present." });
     expect(dashboard.counts).toEqual({ board: 5, attention: 1 });
     // An issue whose stage labels cannot be read needs a person: Needs you lists it as blocked, with the label problem as its reason.
-    expect(dashboard.needsYou.filter((issue) => issue.number === 28)).toEqual([
-      expect.objectContaining({ number: 28, reason: "No valid configured stage label is present." }),
-    ]);
-    const html = renderDashboard(dashboard);
-    const menu = html.slice(html.indexOf('class="needs-you-menu'), html.indexOf("</details>", html.indexOf('class="needs-you-menu')));
-    const entry = menu.slice(menu.lastIndexOf("<li", menu.indexOf('data-number="28"')), menu.indexOf("</li>", menu.indexOf('data-number="28"')));
-    expect(entry).toContain('needs-you-kind--blocked">Blocked<');
-    expect(entry).toContain("No valid configured stage label is present.");
+    expect(dashboard.needsYou.filter((issue) => issue.number === 28)).toEqual([expect.objectContaining({ number: 28, reason: "No valid configured stage label is present." })]);
+    expect(needsYouEntry(renderDashboard(dashboard), 28)).toMatch(/needs-you-kind--blocked">Blocked<[\s\S]*No valid configured stage label is present\./);
 
     const expanded = dashboardViews(service).dashboard("csrf", {
       view: "board",

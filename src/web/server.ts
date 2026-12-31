@@ -399,6 +399,14 @@ function reportRange(params: URLSearchParams): { from: string; to: string } | st
   return { from, to };
 }
 
+// Addresses of views that were removed. Label problems became part of Needs you, which the board's header
+// opens; Recent became Activity and keeps its filters; the Graph view's relationships are on the board.
+const REMOVED_VIEWS = new Map<string, (url: URL) => string>([
+  ["/attention", () => "/board"],
+  ["/recent", (url) => `/activity${url.search}`],
+  ["/graph", () => "/board"],
+]);
+
 const DASHBOARD_PATHS = new Set(["/", "/board", "/activity", "/setup", "/repositories", "/team", "/reports", "/operator", "/accounts", "/profile", "/settings/notifications", "/about", "/status"]);
 
 /** Whether the path is one of the dashboard's addresses: a view, a profile, a report, a run, a repository or an item. */
@@ -662,6 +670,38 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     const drilldown = await dependencies.getReportDrilldown({ ...scope, figure, value: url.searchParams.get("value") });
     if (drilldown === null) return json({ error: scope.repository !== null && figure ? "Repository or figure not found" : "Figure not found" }, 404);
     return response(JSON.stringify({ drilldown }), 200, "application/json; charset=utf-8", { "cache-control": "no-store" });
+  }
+
+  /**
+   * A signed-in read of one part of an item (`/api/issues/<id>/<part>`): the item id is checked, then
+   * the part is read. A part the read refuses is its response; an unknown item is 404 and a failed read 503.
+   */
+  async function issuePart(request: Request, encodedId: string, part: string, read: (issueId: string) => unknown): Promise<Response> {
+    const methodError = requireMethod(request, "GET");
+    if (methodError) return methodError;
+    if (!session(request)) return json({ error: "unauthorized" }, 401);
+    let issueId: string;
+    try {
+      issueId = decodeURIComponent(encodedId);
+    } catch {
+      return text("Invalid issue id", 400);
+    }
+    if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
+    try {
+      const found = await read(issueId);
+      if (found instanceof Response) return found;
+      return found ? json(found) : text("Issue not found", 404);
+    } catch {
+      return json({ error: `${part} unavailable` }, 503);
+    }
+  }
+
+  /** An item's runs from the cursor in the address; with `runs=only`, without their events. */
+  async function issueActivityOf(issueId: string, url: URL): Promise<IssueActivityViewModel | Response | null> {
+    const before = url.searchParams.get("before");
+    if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) return text("Invalid run cursor", 400);
+    const runsOnly = url.searchParams.get("runs") === "only";
+    return dependencies.getIssueActivity(issueId, before ?? undefined, runsOnly ? { runsOnly } : undefined);
   }
 
   /**
@@ -1053,26 +1093,8 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
-    // Label problems became part of Needs you, which the board's header opens; the old address leads to the board.
-    if (path === "/attention" || path === "/attention/") {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      return permanentRedirect("/board");
-    }
-
-    // Recent became Activity; its old address keeps its filters.
-    if (path === "/recent" || path === "/recent/") {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      return permanentRedirect(`/activity${url.search}`);
-    }
-
-    // The Graph view was removed; its address leads to the board, which shows the same relationships.
-    if (path === "/graph" || path === "/graph/") {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      return permanentRedirect("/board");
-    }
+    const removedView = REMOVED_VIEWS.get(path.replace(/(.)\/$/, "$1"));
+    if (removedView) return requireMethod(request, "GET") ?? permanentRedirect(removedView(url));
 
     // The addresses the application had while it was previewed beside the server-rendered dashboard.
     if (path === "/app" || path.startsWith("/app/")) {
@@ -1251,42 +1273,10 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     }
 
     const issueJourney = /^\/api\/issues\/([^/]{1,1000})\/journey$/.exec(path);
-    if (issueJourney) {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      let issueId: string;
-      try {
-        issueId = decodeURIComponent(issueJourney[1]!);
-      } catch {
-        return text("Invalid issue id", 400);
-      }
-      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
-      try {
-        const journey = await dependencies.getIssueJourney(issueId);
-        return journey ? json(journey) : text("Issue not found", 404);
-      } catch {
-        return json({ error: "journey unavailable" }, 503);
-      }
-    }
+    if (issueJourney) return issuePart(request, issueJourney[1]!, "journey", (issueId) => dependencies.getIssueJourney(issueId));
 
     const issueDescription = request.method === "GET" ? /^\/api\/issues\/([^/]{1,1000})\/description$/.exec(path) : null;
-    if (issueDescription) {
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      let issueId: string;
-      try {
-        issueId = decodeURIComponent(issueDescription[1]!);
-      } catch {
-        return text("Invalid issue id", 400);
-      }
-      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
-      try {
-        const description = await dependencies.getIssueDescription?.(issueId);
-        return description ? json(description) : text("Issue not found", 404);
-      } catch {
-        return json({ error: "description unavailable" }, 503);
-      }
-    }
+    if (issueDescription) return issuePart(request, issueDescription[1]!, "description", async (issueId) => await dependencies.getIssueDescription?.(issueId) ?? null);
 
     const issueConversation = /^\/api\/issues\/([^/]{1,1000})\/conversation$/.exec(path);
     if (issueConversation) {
@@ -1445,27 +1435,7 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
     }
 
     const issueActivity = /^\/api\/issues\/([^/]{1,1000})\/activity$/.exec(path);
-    if (issueActivity) {
-      const methodError = requireMethod(request, "GET");
-      if (methodError) return methodError;
-      if (!session(request)) return json({ error: "unauthorized" }, 401);
-      let issueId: string;
-      try {
-        issueId = decodeURIComponent(issueActivity[1]!);
-      } catch {
-        return text("Invalid issue id", 400);
-      }
-      if (!issueId || issueId.length > 500) return text("Invalid issue id", 400);
-      const before = url.searchParams.get("before");
-      if (before !== null && !/^[A-Za-z0-9-]{1,100}$/.test(before)) return text("Invalid run cursor", 400);
-      try {
-        const runsOnly = url.searchParams.get("runs") === "only";
-        const activity = await dependencies.getIssueActivity(issueId, before ?? undefined, runsOnly ? { runsOnly } : undefined);
-        return activity ? json(activity) : text("Issue not found", 404);
-      } catch {
-        return json({ error: "activity unavailable" }, 503);
-      }
-    }
+    if (issueActivity) return issuePart(request, issueActivity[1]!, "activity", (issueId) => issueActivityOf(issueId, url));
 
     const workerPage = /^\/api\/v1\/workers\/([a-z0-9-]{1,63})$/.exec(path);
     if (workerPage) {

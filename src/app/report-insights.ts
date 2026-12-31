@@ -106,47 +106,57 @@ interface TrendInput {
   taskOf: (stage: string, instance: string) => string;
 }
 
-function emptyPoint(start: number): ReportTrendPoint & { leads: number[] } {
+type TrendPoint = ReportTrendPoint & { leads: number[] };
+
+function emptyPoint(start: number): TrendPoint {
   return {
     start: new Date(start).toISOString().slice(0, 10),
     moved: 0, delivered: 0, returns: 0, stops: 0, questions: 0, tokens: 0, ciWaitMs: 0, otherWaitMs: 0, agentMs: 0, avgLeadMs: null, leads: [],
   };
 }
 
+/** Counts one transition in its step: a forward move, a return or a stop. */
+function addTransition(point: TrendPoint, transition: ItemFacts["transitions"][number]) {
+  if (transition.kind === "advance" && transition.from_stage !== null && !isDelivery(transition)) point.moved += 1;
+  else if (transition.kind === "correction") point.returns += 1;
+  else if (transition.kind === "stopped") point.stops += 1;
+}
+
+/** Adds one wait to its step, as CI's or as another's. */
+function addWait(point: TrendPoint, wait: ItemFacts["waits"][number], input: TrendInput) {
+  const waited = Math.max(0, ms(wait.updated_at) - ms(wait.pending_since));
+  if (input.taskOf(wait.stage, wait.task_instance_id).startsWith("ci.")) point.ciWaitMs += waited;
+  else point.otherWaitMs += waited;
+}
+
 /** Adds one item's events of the period to the steps they happened in. */
-function addItem(points: Array<ReportTrendPoint & { leads: number[] }>, item: ItemFacts, input: TrendInput) {
-  const at = (iso: string) => {
+function addItem(points: TrendPoint[], item: ItemFacts, input: TrendInput) {
+  const pointAt = (iso: string): TrendPoint | undefined => {
     const time = ms(iso);
-    return time < input.since ? -1 : stepOf(input.starts, time);
+    return time < input.since ? undefined : points[stepOf(input.starts, time)];
   };
   for (const transition of item.transitions) {
-    const point = points[at(transition.created_at)];
-    if (!point) continue;
-    if (transition.kind === "advance" && transition.from_stage !== null && !isDelivery(transition)) point.moved += 1;
-    else if (transition.kind === "correction") point.returns += 1;
-    else if (transition.kind === "stopped") point.stops += 1;
+    const point = pointAt(transition.created_at);
+    if (point) addTransition(point, transition);
   }
-  const delivered = item.finishedAt ? points[at(item.finishedAt)] : undefined;
+  const delivered = item.finishedAt ? pointAt(item.finishedAt) : undefined;
   if (delivered) {
     delivered.delivered += 1;
     delivered.leads.push(leadOf(item) ?? 0);
   }
   for (const question of item.questions) {
-    const point = points[at(question.created_at)];
+    const point = pointAt(question.created_at);
     if (point) point.questions += 1;
   }
   for (const run of item.runs) {
-    const point = points[at(run.started_at)];
+    const point = pointAt(run.started_at);
     if (!point) continue;
     point.tokens += tokensOf(run);
     point.agentMs += runMs(run, input.now);
   }
   for (const wait of item.waits) {
-    const point = points[at(wait.pending_since)];
-    if (!point) continue;
-    const waited = Math.max(0, ms(wait.updated_at) - ms(wait.pending_since));
-    if (input.taskOf(wait.stage, wait.task_instance_id).startsWith("ci.")) point.ciWaitMs += waited;
-    else point.otherWaitMs += waited;
+    const point = pointAt(wait.pending_since);
+    if (point) addWait(point, wait, input);
   }
 }
 

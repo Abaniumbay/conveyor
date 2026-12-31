@@ -52,9 +52,35 @@ function Running({ runs }: { runs: readonly ActiveRunViewModel[] }) {
 
 const presenceLabel = { connected: "Connected", draining: "Draining", lost: "Not connected" } as const;
 
+/** The coordinator's load and storage as meters; a filesystem shared with the artifacts' is not repeated. */
+function CoordinatorMeters({ status }: { status: NonNullable<DashboardViewModel["status"]> }) {
+  const { temporaryDirectory, workspaceScratch } = status.storage;
+  const cpuShare = typeof status.cpuLoad === "number" ? shareOf(status.cpuLoad, 1) : null;
+  return (
+    <div class="status-meters">
+      <Meter label="CPU" value={formatCpuLoad(status.cpuLoad) ?? "unknown"} share={cpuShare} />
+      <Meter label="Memory" value={`${formatBytes(status.memory.usedBytes)} of ${formatBytes(status.memory.totalBytes)}`} share={shareOf(status.memory.usedBytes, status.memory.totalBytes)} />
+      {filesystemMeter("Disk", status.disk)}
+      {filesystemMeter("Artifacts", status.storage.artifacts)}
+      {!temporaryDirectory.sharesFilesystemWithArtifacts && filesystemMeter("Temporary files", temporaryDirectory)}
+      {!workspaceScratch.sharesFilesystemWithArtifacts && filesystemMeter("Agent scratch", workspaceScratch)}
+    </div>
+  );
+}
+
+/** The coordinator's release and build, and how long it has been up, when they are known. */
+function coordinatorFacts(model: DashboardViewModel): (readonly [string, ComponentChildren] | null)[] {
+  const { build, status } = model;
+  const commit = build?.commit === "development" ? "development" : build?.commit.slice(0, 12);
+  return [
+    ...(build ? [["Release", build.version], ["Build", commit], ["Bun", build.runtime]] as const : []),
+    ...(status ? [["Up", formatElapsed(status.uptimeSeconds)], ["Conveyor uses", formatBytes(status.memory.processBytes)]] as const : []),
+    ["Runners", `${model.activeWork.runnerCount} of ${model.activeWork.runnerCapacity} in use`],
+  ];
+}
+
 function Coordinator({ model, runs }: { model: DashboardViewModel; runs: readonly ActiveRunViewModel[] }) {
   const status = model.status;
-  const build = model.build;
   const pressure = status ? serverStatusHasPressure(status) : false;
   return (
     <article class="report-provider status-machine" aria-labelledby="status-coordinator">
@@ -62,28 +88,31 @@ function Coordinator({ model, runs }: { model: DashboardViewModel; runs: readonl
         <h3 id="status-coordinator">Coordinator</h3>
         <span class={`status-chip status-chip--${pressure ? "warn" : "ok"}`}>{pressure ? "Storage running short" : "Running"}</span>
       </header>
-      {status ? (
-        <div class="status-meters">
-          <Meter label="CPU" value={formatCpuLoad(status.cpuLoad) ?? "unknown"} share={typeof status.cpuLoad === "number" ? shareOf(status.cpuLoad, 1) : null} />
-          <Meter label="Memory" value={`${formatBytes(status.memory.usedBytes)} of ${formatBytes(status.memory.totalBytes)}`} share={shareOf(status.memory.usedBytes, status.memory.totalBytes)} />
-          {filesystemMeter("Disk", status.disk)}
-          {filesystemMeter("Artifacts", status.storage.artifacts)}
-          {!status.storage.temporaryDirectory.sharesFilesystemWithArtifacts && filesystemMeter("Temporary files", status.storage.temporaryDirectory)}
-          {!status.storage.workspaceScratch.sharesFilesystemWithArtifacts && filesystemMeter("Agent scratch", status.storage.workspaceScratch)}
-        </div>
-      ) : <p class="load-none">Waiting for the server's figures…</p>}
+      {status ? <CoordinatorMeters status={status} /> : <p class="load-none">{"Waiting for the server's figures…"}</p>}
       <Problems problems={coordinatorProblems(status)} />
-      <Facts facts={[
-        build ? ["Release", build.version] : null,
-        build ? ["Build", build.commit === "development" ? "development" : build.commit.slice(0, 12)] : null,
-        build ? ["Bun", build.runtime] : null,
-        status ? ["Up", formatElapsed(status.uptimeSeconds)] : null,
-        status ? ["Conveyor uses", formatBytes(status.memory.processBytes)] : null,
-        ["Runners", `${model.activeWork.runnerCount} of ${model.activeWork.runnerCapacity} in use`],
-      ]} />
+      <Facts facts={coordinatorFacts(model)} />
       <Running runs={runs} />
     </article>
   );
+}
+
+/** A worker's chip colour: lost stops, draining or taking no new jobs warns. */
+function workerTone(worker: WorkerViewModel): "stop" | "warn" | "ok" {
+  if (worker.presence === "lost") return "stop";
+  return worker.presence === "draining" || worker.drained ? "warn" : "ok";
+}
+
+/** What is known of a worker: since when it is connected or lost, its release, machine, containers and jobs. */
+function workerFacts(worker: WorkerViewModel, now: string): (readonly [string, ComponentChildren] | null)[] {
+  const load = worker.load;
+  return [
+    [worker.presence === "lost" ? "Lost" : "Connected", <time dateTime={worker.since} data-ago>{formatAge(worker.since, now)}</time>],
+    worker.release ? ["Release", worker.release] : null,
+    worker.architecture ? ["Architecture", worker.architecture] : null,
+    worker.engine !== undefined ? ["Containers", worker.engine ?? "none"] : null,
+    worker.slots !== null ? ["Jobs", `${worker.leases} of ${worker.slots}`] : null,
+    load ? ["Reported", formatAge(load.at, now)] : null,
+  ];
 }
 
 function Worker({ worker, runs, now }: { worker: WorkerViewModel; runs: readonly ActiveRunViewModel[]; now: string | undefined }) {
@@ -94,7 +123,7 @@ function Worker({ worker, runs, now }: { worker: WorkerViewModel; runs: readonly
     <article class={`report-provider status-machine status-machine--${worker.presence}`} aria-labelledby={`status-worker-${worker.id}`}>
       <header>
         <h3 id={`status-worker-${worker.id}`}><a href={workerHref(worker.name)}>{worker.name}</a></h3>
-        <span class={`status-chip status-chip--${worker.presence === "lost" ? "stop" : worker.presence === "draining" || worker.drained ? "warn" : "ok"}`}>{state}</span>
+        <span class={`status-chip status-chip--${workerTone(worker)}`}>{state}</span>
       </header>
       {load ? (
         <div class="status-meters">
@@ -103,14 +132,7 @@ function Worker({ worker, runs, now }: { worker: WorkerViewModel; runs: readonly
           <Meter label="Disk" value={`${formatBytes(load.diskTotalBytes - load.diskFreeBytes)} of ${formatBytes(load.diskTotalBytes)}`} share={shareOf(load.diskTotalBytes - load.diskFreeBytes, load.diskTotalBytes)} />
         </div>
       ) : <p class="load-none">It has not reported its load.</p>}
-      <Facts facts={[
-        [worker.presence === "lost" ? "Lost" : "Connected", <time dateTime={worker.since} data-ago>{formatAge(worker.since, now ?? new Date().toISOString())}</time>],
-        worker.release ? ["Release", worker.release] : null,
-        worker.architecture ? ["Architecture", worker.architecture] : null,
-        worker.engine !== undefined ? ["Containers", worker.engine ?? "none"] : null,
-        worker.slots !== null ? ["Jobs", `${worker.leases} of ${worker.slots}`] : null,
-        load ? ["Reported", formatAge(load.at, now ?? new Date().toISOString())] : null,
-      ]} />
+      <Facts facts={workerFacts(worker, now ?? new Date().toISOString())} />
       {harnesses.length > 0 && <p class="status-versions">{harnesses.map(([type, version]) => <span key={type}><b>{type}</b> {version}</span>)}</p>}
       <Problems problems={worker.problems} />
       <Running runs={runs} />

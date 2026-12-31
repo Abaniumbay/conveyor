@@ -280,7 +280,7 @@ function StageTime({ report }: { report: ReportViewModel }) {
                 </li>
               ))}
             </ol>
-            <p class="report-notes">The average time an item spent in each stage, from arriving until it moved on; the darker part is the agents' run time in it.</p>
+            <p class="report-notes">{"The average time an item spent in each stage, from arriving until it moved on; the darker part is the agents' run time in it."}</p>
           </>
         )}
     </Panel>
@@ -431,7 +431,7 @@ export function Reports({ report, repositories = [] }: { report: ReportViewModel
       {report.selected.length > 1 && <Repositories report={report} />}
       <Machines report={report} />
       <p class="report-notes">
-        An item counts as delivered when it finishes its last stage; per-item figures cover its whole life. Agent time is the wall time of runs. Waiting on CI is time a stage spent parked on a CI task; other waits are the rest of the parked time (deploys, scripts, other items). Stops and questions count the stops that began and the questions agents asked in each step; merged without a stop is the share of the period's merged items that reached their merge with no stop since they were enrolled. A machine's steps are the agent runs and script steps that started on it in the period.
+        {"An item counts as delivered when it finishes its last stage; per-item figures cover its whole life. Agent time is the wall time of runs. Waiting on CI is time a stage spent parked on a CI task; other waits are the rest of the parked time (deploys, scripts, other items). Stops and questions count the stops that began and the questions agents asked in each step; merged without a stop is the share of the period's merged items that reached their merge with no stop since they were enrolled. A machine's steps are the agent runs and script steps that started on it in the period."}
         {report.importedWithoutHistory > 0 && ` ${report.importedWithoutHistory} items imported as done without a recorded delivery are left out.`}
       </p>
     </section>

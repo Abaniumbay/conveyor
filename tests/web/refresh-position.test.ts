@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 import { DashboardFeed } from "../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../src/web/auth";
 import { normalizeDashboard } from "../../src/web/model";
@@ -319,6 +319,11 @@ afterEach(async () => {
   await browser?.close();
   browser = null;
 });
+
+/** Whether each of the given items' board cards is shown, by item id. */
+async function shownCards(page: Page, ...ids: string[]): Promise<Record<string, boolean>> {
+  return Object.fromEntries(await Promise.all(ids.map(async (id) => [id, await page.locator(`.board article.issue[data-issue-id="${id}"]`).isVisible()] as const)));
+}
 
 describe("dashboard live refresh position", () => {
 
@@ -841,8 +846,7 @@ describe("dashboard live refresh position", () => {
       await page.waitForFunction(() => location.search === "?repo=alpha");
       await initialDoneResponse;
       doneQueries.length = 0;
-      expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await shownCards(page, "alpha-card", "beta-card")).toEqual({ "alpha-card": true, "beta-card": false });
       expect(await page.locator('[data-board-filters] a[href^="/repositories/"]').count()).toBe(0);
 
       await page.locator('[data-filter-clear]').click();
@@ -859,8 +863,7 @@ describe("dashboard live refresh position", () => {
       await page.locator('[data-filter-search]').fill("#245");
       await doneResponse;
       expect(doneQueries).toEqual(["Find", "#245"]);
-      expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await shownCards(page, "alpha-card", "beta-card")).toEqual({ "alpha-card": true, "beta-card": false });
       expect(await page.locator('[data-board-station-count="stage:reader"]').first().textContent()).toBe("1 of 3");
       expect(await page.locator('[data-board-line-count="stage:reader"]').first().textContent()).toBe("1 of 3");
       expect(await page.locator('[data-board-station-count="done"]').first().textContent()).toBe("0 of 2");
@@ -874,8 +877,7 @@ describe("dashboard live refresh position", () => {
       expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isVisible()).toBe(true);
 
       await page.locator('[data-filter-search]').fill("BACKEND Feature Large Ada");
-      expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await shownCards(page, "alpha-card", "beta-card")).toEqual({ "alpha-card": true, "beta-card": false });
       await page.locator('[data-filter-search]').fill("Private criterion");
       expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isHidden()).toBe(true);
       expect(await page.locator('[data-filter-summary]').textContent()).toContain("Showing 0 of 5 active board items");
@@ -892,17 +894,14 @@ describe("dashboard live refresh position", () => {
 
       await page.locator("[data-filter-state-select]").selectOption("attention");
       await page.waitForFunction(() => location.search === "?state=attention");
-      expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect(await shownCards(page, "alpha-card", "beta-card")).toEqual({ "alpha-card": true, "beta-card": false });
       expect(await page.locator('[data-family-row="family-card"] .family-head').isHidden()).toBe(true);
       expect(await page.locator('[data-family-row="family-card"] .issue--compact').isHidden()).toBe(true);
       expect(await page.locator('[data-board-station-count="done"]').first().textContent()).toBe("0 of 2");
       await armReplacement(page);
       revision = "filters-2";
       await waitForArmedReplacement(page, { id: "later-card", present: true });
-      expect(await page.locator('.board article.issue[data-issue-id="alpha-card"]').isVisible()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
-      expect(await page.locator('.board article.issue[data-issue-id="later-card"]').isHidden()).toBe(true);
+      expect(await shownCards(page, "alpha-card", "beta-card", "later-card")).toEqual({ "alpha-card": true, "beta-card": false, "later-card": false });
 
       await page.locator('[data-filter-clear]').click();
       await page.locator('[data-filter-search]').fill("Running family");
@@ -916,12 +915,10 @@ describe("dashboard live refresh position", () => {
       await alphaBadge.click();
       await page.waitForFunction(() => location.search === "?repo=alpha");
       expect(new URL(page.url()).pathname).toBe("/board");
-      expect(await alphaBadge.getAttribute("data-filter-chosen")).toBe("");
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isHidden()).toBe(true);
+      expect({ chosen: await alphaBadge.getAttribute("data-filter-chosen"), shown: await shownCards(page, "beta-card") }).toEqual({ chosen: "", shown: { "beta-card": false } });
       await alphaBadge.click();
       await page.waitForFunction(() => location.search === "");
-      expect(await alphaBadge.getAttribute("data-filter-chosen")).toBeNull();
-      expect(await page.locator('.board article.issue[data-issue-id="beta-card"]').isVisible()).toBe(true);
+      expect({ chosen: await alphaBadge.getAttribute("data-filter-chosen"), shown: await shownCards(page, "beta-card") }).toEqual({ chosen: null, shown: { "beta-card": true } });
 
       const phone = await browser.newPage({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
       await signIn(phone, server.port);

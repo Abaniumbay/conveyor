@@ -524,31 +524,38 @@ function reportOf(scope: ReportScope): ReportViewModel | null {
   };
 }
 
+type DrilldownSource = ReturnType<typeof scoped>;
+const byDeliveryTime = (a: DeliveryEntry, b: DeliveryEntry) => b.at.localeCompare(a.at) || a.number - b.number;
+const itemEntry = (item: Delivered, period?: "selected" | "preceding"): DeliveryEntry => ({ repository: item.repository, number: item.number, title: item.title, at: new Date(item.mergedAt).toISOString(), ...(period ? { period } : {}) });
+const stopEntry = (stop: HistoryStop): DeliveryEntry => ({
+  repository: stop.repository, number: stop.number, title: stop.title, at: new Date(stop.at).toISOString(), issueId: stop.issueId, stopId: stop.id, cause: stop.cause,
+  open: stop.clearedAt === null, clearedAt: stop.clearedAt === null ? null : new Date(stop.clearedAt).toISOString(), clearedBy: stop.clearedBy,
+});
+/** The latest stop of each item among the given stops. */
+function latestStops(stops: readonly HistoryStop[]): HistoryStop[] {
+  const latest = new Map<string, HistoryStop>();
+  for (const stop of stops) if ((latest.get(stop.issueId)?.at ?? -1) < stop.at) latest.set(stop.issueId, stop);
+  return [...latest.values()];
+}
+// Each figure's title and entries; a figure that needs a value gets one.
+const DRILLDOWNS: Record<string, (source: DrilldownSource, value: string) => { title: string; entries: DeliveryEntry[] }> = {
+  cohort: ({ selected }) => ({ title: "Merged items", entries: selected.map((item) => itemEntry(item)) }),
+  "stop-free": ({ selected }) => ({ title: "Merged without a stop", entries: selected.filter((item) => item.stops.length === 0).map((item) => itemEntry(item)) }),
+  "without-person": ({ selected }) => ({ title: "Merged without a person", entries: selected.filter((item) => item.withoutPerson).map((item) => itemEntry(item)) }),
+  comparison: ({ selected, previous }) => ({ title: "Merges of this and the preceding period", entries: [...selected.map((item) => itemEntry(item, "selected")), ...(previous ?? []).map((item) => itemEntry(item, "preceding"))] }),
+  "cause-stops": ({ stops }, value) => ({ title: `Stops: ${value}`, entries: stops.filter((stop) => stop.cause === value).map(stopEntry) }),
+  "cause-items": ({ stops }, value) => ({ title: `Items stopped: ${value}`, entries: latestStops(stops.filter((stop) => stop.cause === value)).map(stopEntry) }),
+  "actor-stops": ({ stops }, value) => ({ title: `Stops cleared by ${value}`, entries: stops.filter((stop) => stop.clearedBy === value).map(stopEntry) }),
+};
+const VALUELESS_FIGURES = new Set(["cohort", "stop-free", "without-person", "comparison"]);
+
 function drilldownOf(scope: ReportScope & { figure: string; value: string | null }): DeliveryDrilldown | null {
   if (scope.repository !== null && !REPOSITORIES.some((entry) => entry.id === scope.repository)) return null;
-  const { selected, previous, stops } = scoped(scope);
-  const byTime = (a: DeliveryEntry, b: DeliveryEntry) => b.at.localeCompare(a.at) || a.number - b.number;
-  const itemEntry = (item: Delivered, period?: "selected" | "preceding"): DeliveryEntry => ({ repository: item.repository, number: item.number, title: item.title, at: new Date(item.mergedAt).toISOString(), ...(period ? { period } : {}) });
-  const stopEntry = (stop: HistoryStop): DeliveryEntry => ({
-    repository: stop.repository, number: stop.number, title: stop.title, at: new Date(stop.at).toISOString(), issueId: stop.issueId, stopId: stop.id, cause: stop.cause,
-    open: stop.clearedAt === null, clearedAt: stop.clearedAt === null ? null : new Date(stop.clearedAt).toISOString(), clearedBy: stop.clearedBy,
-  });
   const { figure, value } = scope;
-  switch (figure) {
-    case "cohort": return { figure, title: "Merged items", entries: selected.map((item) => itemEntry(item)).sort(byTime) };
-    case "stop-free": return { figure, title: "Merged without a stop", entries: selected.filter((item) => item.stops.length === 0).map((item) => itemEntry(item)).sort(byTime) };
-    case "without-person": return { figure, title: "Merged without a person", entries: selected.filter((item) => item.withoutPerson).map((item) => itemEntry(item)).sort(byTime) };
-    case "comparison": return { figure, title: "Merges of this and the preceding period", entries: [...selected.map((item) => itemEntry(item, "selected")), ...(previous ?? []).map((item) => itemEntry(item, "preceding"))].sort(byTime) };
-    case "cause-stops": return value === null ? null : { figure, title: `Stops: ${value}`, entries: stops.filter((stop) => stop.cause === value).map(stopEntry).sort(byTime) };
-    case "cause-items": {
-      if (value === null) return null;
-      const latest = new Map<string, HistoryStop>();
-      for (const stop of stops.filter((entry) => entry.cause === value)) if ((latest.get(stop.issueId)?.at ?? -1) < stop.at) latest.set(stop.issueId, stop);
-      return { figure, title: `Items stopped: ${value}`, entries: [...latest.values()].map(stopEntry).sort(byTime) };
-    }
-    case "actor-stops": return value === null ? null : { figure, title: `Stops cleared by ${value}`, entries: stops.filter((stop) => stop.clearedBy === value).map(stopEntry).sort(byTime) };
-    default: return null;
-  }
+  const build = DRILLDOWNS[figure];
+  if (!build || (value === null && !VALUELESS_FIGURES.has(figure))) return null;
+  const { title, entries } = build(scoped(scope), value ?? "");
+  return { figure, title, entries: entries.sort(byDeliveryTime) };
 }
 
 /** A delivered item of the history as the item details show it. */
@@ -750,27 +757,41 @@ function activityOf(item: IssueCardViewModel): IssueActivityViewModel {
   const finished = item.state === "done";
   // A finished item went through every stage; any other through the stages up to its own.
   const reached = finished ? STAGES : STAGES.slice(0, Math.max(1, STAGES.findIndex((stage) => stage.id === item.stage) + 1));
-  const runs: IssueRunViewModel[] = reached.map((stage, index) => {
-    const last = index === reached.length - 1 && !finished;
-    const agentStage = AGENT_STAGES.has(stage.id);
-    // A finished item's runs end at its delivery; a live item's lead up to now.
-    const startedAt = last ? item.stateChangedAt ?? ago(5)
-      : finished ? new Date(Date.parse(item.stateChangedAt ?? ago(0)) - (reached.length - index) * 40 * MINUTE).toISOString() : ago(400 - index * 40);
-    const failed = last && item.state === "needs-intervention";
-    const status = last ? (item.working ? "running" : failed ? "failed" : "succeeded") : "succeeded";
-    const machine: RunMachineViewModel = machineOf(item) === "coordinator" || !agentStage ? { kind: "coordinator" } : { kind: "worker", name: machineOf(item) };
-    const actor = stage.actors[0]?.name ?? "Conveyor";
-    return {
-      id: `run-${item.number}-${stage.id}`, stageId: stage.id, stepId: agentStage ? null : stage.actors[0]?.name ?? stage.id, attempt: 1, kind: agentStage ? "producer" : "script", status, machine,
-      outcome: status === "running" ? null : failed ? "failed" : "done",
-      startedAt, finishedAt: status === "running" ? null : new Date(Date.parse(startedAt) + 12 * MINUTE).toISOString(),
-      result: status === "running" ? null : agentStage
-        ? { status: failed ? "failed" : "completed", summary: failed ? item.reason : `${actor} finished ${stage.name.toLowerCase()} for #${item.number}.` }
-        : { exitCode: failed ? 1 : 0, output: failed ? item.reason : `${stage.name} passed.` },
-      events: agentStage ? runEvents(item, stage.id, startedAt, 0) : [], nextEventBefore: agentStage ? 3 : null, reusedFrom: null,
-    };
-  });
+  const runs = reached.map((stage, index) => runOf(item, stage, index, reached.length));
   return { issueId: item.id, runs: runs.reverse(), nextRunBefore: null };
+}
+type PreviewStage = (typeof STAGES)[number];
+/** When an item's run of a stage started: a finished item's runs end at its delivery; a live item's lead up to now. */
+function runStartedAt(item: IssueCardViewModel, index: number, count: number, last: boolean): string {
+  if (last) return item.stateChangedAt ?? ago(5);
+  if (item.state === "done") return new Date(Date.parse(item.stateChangedAt ?? ago(0)) - (count - index) * 40 * MINUTE).toISOString();
+  return ago(400 - index * 40);
+}
+function runResult(item: IssueCardViewModel, stage: PreviewStage, failed: boolean): IssueRunViewModel["result"] {
+  if (!AGENT_STAGES.has(stage.id)) return { exitCode: failed ? 1 : 0, output: failed ? item.reason : `${stage.name} passed.` };
+  const actor = stage.actors[0]?.name ?? "Conveyor";
+  return { status: failed ? "failed" : "completed", summary: failed ? item.reason : `${actor} finished ${stage.name.toLowerCase()} for #${item.number}.` };
+}
+function runStatus(item: IssueCardViewModel, last: boolean): IssueRunViewModel["status"] {
+  if (!last) return "succeeded";
+  if (item.working) return "running";
+  return item.state === "needs-intervention" ? "failed" : "succeeded";
+}
+function runOf(item: IssueCardViewModel, stage: PreviewStage, index: number, count: number): IssueRunViewModel {
+  const last = index === count - 1 && item.state !== "done";
+  const agentStage = AGENT_STAGES.has(stage.id);
+  const startedAt = runStartedAt(item, index, count, last);
+  const status = runStatus(item, last);
+  const failed = status === "failed";
+  const running = status === "running";
+  const machine: RunMachineViewModel = machineOf(item) === "coordinator" || !agentStage ? { kind: "coordinator" } : { kind: "worker", name: machineOf(item) };
+  return {
+    id: `run-${item.number}-${stage.id}`, stageId: stage.id, stepId: agentStage ? null : stage.actors[0]?.name ?? stage.id, attempt: 1, kind: agentStage ? "producer" : "script", status, machine,
+    outcome: running ? null : failed ? "failed" : "done",
+    startedAt, finishedAt: running ? null : new Date(Date.parse(startedAt) + 12 * MINUTE).toISOString(),
+    result: running ? null : runResult(item, stage, failed),
+    events: agentStage ? runEvents(item, stage.id, startedAt, 0) : [], nextEventBefore: agentStage ? 3 : null, reusedFrom: null,
+  };
 }
 function runEvents(item: IssueCardViewModel, stage: string, startedAt: string, page: number): IssueRunEventViewModel[] {
   const start = Date.parse(startedAt);
@@ -867,20 +888,25 @@ function recentActivity(selection: DashboardPageSelection): RecentActivityViewMo
   const repositoryIds = selection.repositoryIds ?? [];
   const events: RecentActivityEventViewModel[] = RECENT.flatMap((seed, index) => {
     const item = seed.title === null ? null : items.find((entry) => entry.title === seed.title) ?? null;
-    if (seed.title !== null && !item) return [];
-    if (!types.includes(seed.type)) return [];
-    if (repositoryIds.length > 0 && (!item || !repositoryIds.includes(item.repository))) return [];
-    const move = ["done", "stopped", "sent-back", "moved-forward", "new", "resumed"].includes(seed.type);
-    return [{
-      id: `activity-${index}`, occurredAt: ago(seed.minutes), type: seed.type,
-      repository: item?.repository ?? null, repositoryColor: item?.repositoryColor ?? 0, issueNumber: item?.number ?? null, issueTitle: item?.title ?? null,
-      issueUrl: item ? `/issues/${item.repository}/${item.number}` : null,
-      fromStage: move ? seed.from ?? null : null, toStage: move ? seed.to ?? null : null, reason: seed.reason ?? null,
-      summary: move ? null : seed.summary ?? null, actor: seed.actor ?? null,
-    }];
+    const shown = (seed.title === null || item !== null) && types.includes(seed.type)
+      && (repositoryIds.length === 0 || (item !== null && repositoryIds.includes(item.repository)));
+    return shown ? [recentEvent(seed, index, item)] : [];
   });
   events.sort((left, right) => right.occurredAt.localeCompare(left.occurredAt));
   return { types, repositoryIds, events, nextCursor: null, rangeStartedAt: ago(24 * 60) };
+}
+
+const MOVE_TYPES: ReadonlySet<RecentActivityType> = new Set(["done", "stopped", "sent-back", "moved-forward", "new", "resumed"]);
+function recentEvent(seed: RecentSeed, index: number, item: IssueCardViewModel | null): RecentActivityEventViewModel {
+  const move = MOVE_TYPES.has(seed.type);
+  const issue = item
+    ? { repository: item.repository, repositoryColor: item.repositoryColor, issueNumber: item.number, issueTitle: item.title, issueUrl: `/issues/${item.repository}/${item.number}` }
+    : { repository: null, repositoryColor: 0, issueNumber: null, issueTitle: null, issueUrl: null };
+  return {
+    id: `activity-${index}`, occurredAt: ago(seed.minutes), type: seed.type, ...issue,
+    fromStage: move ? seed.from ?? null : null, toStage: move ? seed.to ?? null : null, reason: seed.reason ?? null,
+    summary: move ? null : seed.summary ?? null, actor: seed.actor ?? null,
+  };
 }
 
 function column(id: string, name: string, issues: IssueCardViewModel[], extra: Partial<StageColumnViewModel> = {}): StageColumnViewModel {
