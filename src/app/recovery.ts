@@ -13,7 +13,8 @@ import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, ItemStore, JournalStore, RecoveryStore, RunLogStore, AccountStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import { withEventContext } from "../events/context";
-import { log } from "../log/logger";
+import { log, Redactor } from "../log/logger";
+import { LinkedLogError, readLinkedLogs } from "./ci-linked-log";
 import { scheduledQuestionAnswerEvidence } from "../questions";
 import type { ItemReader } from "../source/types";
 import { criteriaOf } from "../tasks/item";
@@ -66,7 +67,7 @@ interface Scope {
   rerunRefusal: string | null;
 }
 
-type LogRequest = { checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined };
+type LogRequest = { checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined; job?: string | undefined; find?: string | undefined };
 type LogResult = { status: "available"; complete: boolean; content: string; source: string } | { status: "unavailable"; reason: string };
 
 /** The mutable course of the runs that recover one stop. */
@@ -699,11 +700,31 @@ export class Recovery {
 
   async #readLog(scope: Scope, issue: StoredIssue, input: LogRequest): Promise<LogResult> {
     const unavailable = (reason: string): LogResult => { scope.unavailable.push(reason); return { status: "unavailable", reason }; };
+    if (input.job !== undefined) return this.#readLinkedLog(scope, issue, input.job, input, unavailable);
     if (input.stepId !== undefined || (input.checkName === undefined && input.checkRunId === undefined)) {
       const script = await this.#readScriptLog(scope, issue, input.stepId);
       if (script) return "reason" in script ? unavailable(script.reason) : script;
     }
     return this.#readCiLog(scope, issue, input, unavailable);
+  }
+
+  /** A job or run of the item's repository that the request links to, whichever change or head it belongs to. */
+  async #readLinkedLog(scope: Scope, issue: StoredIssue, job: string, input: LogRequest, unavailable: (reason: string) => LogResult): Promise<LogResult> {
+    const ci = await this.#deps.ci(issue).catch(() => null);
+    if (!ci) return unavailable("the item has no change request");
+    let checks;
+    try { checks = await readLinkedLogs(ci.provider, ci.change.repository, { job, checkName: input.checkName, find: input.find }, (text) => new Redactor().text(text)); }
+    catch (error) {
+      if (error instanceof LinkedLogError) return unavailable(error.message);
+      throw error;
+    }
+    if (checks.length === 0) return unavailable(`${job} has no failed job${input.checkName ? ` named ${input.checkName}` : ""} to read`);
+    const content = checks.map((check) => [
+      `== ${check.name} (job ${check.id}, attempt ${check.attempt ?? "unknown"}, commit ${check.commit ?? "unknown"}, result ${check.result}) ==`,
+      check.log ?? `(the provider has no log for ${check.name})`, ...(check.note ? [`(${check.note})`] : []),
+    ].join("\n")).join("\n");
+    scope.logs.push(content);
+    return { status: "available", complete: checks.every((check) => check.complete), content, source: checks.length === 1 ? `ci:${checks[0]!.name}` : `ci-run:${job}` };
   }
 
   /** The stopped attempt's script log; null when none was captured and the request did not insist on a script step. */

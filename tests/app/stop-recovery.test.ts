@@ -1,6 +1,7 @@
 import { WORKER_FACTS } from "../support/worker-world";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
+import type { CiLinkedTarget, CiRun } from "../../src/app/ci-provider";
 import { ConveyorStore } from "../../src/db/store";
 import { deliverPushEvents } from "../../src/web/push";
 import { causeKey, externalCauseKey } from "../../src/app/recovery";
@@ -481,6 +482,73 @@ describe("scope and fences of a recovery run", () => {
     expect(results.wrongHead!.ok).toBe(false);
     expect(results.own).toMatchObject({ ok: true, value: { status: "available" } });
     expect(w.ci.reads).toEqual(["full id-build"]);
+  });
+});
+
+describe("operator.getFailureLog of a linked job or run", () => {
+  const job = (id: string, attempt: string, state: CiRun["state"]): CiLinkedTarget["jobs"][number] => ({
+    id, name: "unit", state, url: `https://github.com/owner/my-app/actions/runs/5/job/${id}`, canRerun: false, hasLog: true, attempt, commit: "commit-other",
+  });
+  const setup = async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.seed("other", 2);
+    w.withChange("item");
+    w.ci.runs = [ciRun("build", "failed")];
+    w.ci.fullLogs["id-build"] = "own log";
+    const long = Array.from({ length: 500 }, (_, index) => index === 99 ? "it parses the string" : `row ${index + 1}`).join("\n");
+    w.ci.fullLogs["j1"] = long;
+    w.ci.fullLogs["j2"] = "later attempt passed";
+    w.ci.targets.push(
+      { repository: "owner/my-app", references: ["j1", "https://github.com/owner/my-app/actions/runs/5/job/j1"], target: { kind: "job", jobs: [job("j1", "1", "failed")] } },
+      { repository: "owner/my-app", references: ["j2"], target: { kind: "job", jobs: [job("j2", "2", "passed")] } },
+      { repository: "other/repo", references: ["foreign-1"], target: { kind: "job", jobs: [job("foreign-1", "1", "failed")] } },
+    );
+    w.ci.fullLogs["foreign-1"] = "secret of other/repo";
+    return w;
+  };
+
+  test("AC-6.1 reads the linked attempt, the part around a text, and works as before without a link", async () => {
+    const w = await setup();
+    const results: Record<string, Attempted> = {};
+    w.setBody(async ({ attempt }) => {
+      results.linked = await attempt("operator.getFailureLog", { itemId: "item", job: "https://github.com/owner/my-app/actions/runs/5/job/j1" });
+      results.found = await attempt("operator.getFailureLog", { itemId: "item", job: "j1", find: "parses the string" });
+      results.later = await attempt("operator.getFailureLog", { itemId: "item", job: "j2" });
+      results.plain = await attempt("operator.getFailureLog", { itemId: "item", checkName: "build" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    const linked = (results.linked as { ok: true; value: { status: string; complete: boolean; content: string } }).value;
+    expect(linked.status).toBe("available");
+    expect(linked.content).toContain("attempt 1, commit commit-other, result failed");
+    expect(linked.content).toContain("row 500");
+    expect(linked.content).not.toContain("later attempt passed");
+    const found = (results.found as { ok: true; value: { complete: boolean; content: string } }).value;
+    expect(found.content).toContain("it parses the string");
+    expect(found.content).not.toContain("row 500");
+    expect(found.complete).toBe(false);
+    expect((results.later as { ok: true; value: { content: string } }).value.content).toContain("attempt 2, commit commit-other, result passed");
+    expect(results.plain).toMatchObject({ ok: true, value: { status: "available", complete: true, content: "own log", source: "ci:build" } });
+  });
+
+  test("AC-6.2 refuses another repository's job without reading it, and still enforces the granted item", async () => {
+    const w = await setup();
+    const results: Record<string, Attempted> = {};
+    w.setBody(async ({ attempt }) => {
+      results.url = await attempt("operator.getFailureLog", { itemId: "item", job: "https://github.com/other/repo/actions/runs/5/job/99" });
+      results.id = await attempt("operator.getFailureLog", { itemId: "item", job: "foreign-1" });
+      results.other = await attempt("operator.getFailureLog", { itemId: "other", job: "j1" });
+    });
+    w.stop("stop-1", "item");
+    await w.settle();
+    for (const key of ["url", "id"]) {
+      expect(results[key]).toMatchObject({ ok: true, value: { status: "unavailable" } });
+      expect(JSON.stringify(results[key])).toContain("owner/my-app");
+      expect(JSON.stringify(results[key])).not.toContain("secret of other/repo");
+    }
+    expect(results.other!.ok).toBe(false);
+    expect(w.ci.reads.filter((read) => read.startsWith("full") || read.startsWith("log"))).toEqual([]);
   });
 });
 

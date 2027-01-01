@@ -103,7 +103,7 @@ export interface TaskDeps {
     moveBacklog: (input: { itemId: string; position: "up" | "down" | "before" | "end"; beforeItemId?: string }) => unknown;
     /** Set only for an autonomous stop-recovery run: its scoped recovery actions. */
     recovery?: {
-      getFailureLog: (input: { itemId: string; checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined }) => Promise<
+      getFailureLog: (input: { itemId: string; checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined; job?: string | undefined; find?: string | undefined }) => Promise<
         { status: "available"; complete: boolean; content: string; source: string } | { status: "unavailable"; reason: string }>;
       requestCiRerun: (input: { itemId: string; checkName: string; headSha: string }) => Promise<{ status: string; reason?: string }>;
       returnToStage: (input: { itemId: string; stage: string; evidence: string; note?: string | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
