@@ -5,6 +5,7 @@ import { isNativeStage } from "../config/schema";
 import type { PipelineDependencies, StageExecutionResult } from "../core/pipeline";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { testPlanIdentity } from "../source/managed-sections";
+import { hasRole } from "../config/stage-roles";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
 import type { ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
@@ -247,6 +248,7 @@ export class IssueExecutor {
         entryHeads: await this.#enteredHeads(issue, runtimeRepository, plan, result),
         issue,
         stages: pipeline.stages.map((candidate) => candidate.id),
+        implementationStages: pipeline.stages.filter((candidate) => hasRole(candidate, "implementation")).map((candidate) => candidate.id),
         labels: config.labels,
         result,
         actor: (() => {

@@ -147,6 +147,21 @@ describe("handover", () => {
     expect(w.requestedHeads).toEqual(["head-2"]);
   });
 
+  test("the todo part counts the current round only and its note follows the round rule", async () => {
+    const w = await setup({ changeHead: "head-2" });
+    const todos = new ItemTodos(w.store.sqlite());
+    todos.set("i1", [{ id: "t1", text: "Do A", status: "done" }, { id: "t2", text: "Do B", status: "done" }], null, "2026-01-01T00:00:00Z");
+    todos.startRound("i1");
+    const empty = (await w.build()).todos as { present: boolean; items: unknown[]; progress: unknown; note: string };
+    expect(empty).toMatchObject({ present: false, items: [], progress: null });
+    expect(empty.note).toContain("write one for this round's work only");
+    todos.set("i1", [{ id: "n1", text: "New A", status: "done" }, { id: "n2", text: "New B", status: "in_progress" }], null, "2026-01-02T00:00:00Z");
+    const current = (await w.build()).todos as { items: Array<{ id: string }>; progress: string; note: string };
+    expect(current.progress).toBe("1/2 finished");
+    expect(current.items.map((item) => item.id)).toEqual(["n1", "n2"]);
+    expect(current.note).toContain("continue it");
+  });
+
   test("refreshes native review findings before listing, and leaves out ignored checks", async () => {
     const w = await setup({ changeHead: "head-2", ignoreChecks: ["Flaky"] });
     w.artifacts.push({ providerKey: "thread:1", author: "bot", trusted: true, body: "Fresh native", url: "u", path: "a.ts", line: 2, resolved: false });

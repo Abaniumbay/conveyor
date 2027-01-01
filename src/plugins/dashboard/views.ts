@@ -1166,6 +1166,7 @@ export class DashboardViews {
     };
     const cursor = this.#store.executions().getCursor(issue.id);
     const todos = this.#store.todos();
+    const todoRounds = todos.rounds(issue.id).map((round) => ({ items: round.items }));
     const tone = (itemState: string): IssueTone => {
       if (itemState === "done" || itemState === "completed") return "success";
       if (["blocked", "error", "rejected", "needs-intervention", "inconsistent"].includes(itemState)) return "danger";
@@ -1189,6 +1190,7 @@ export class DashboardViews {
       manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken, notes: this.#store.notes().list(issue.id),
       ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
+      ...(todoRounds.length > 0 ? { todoRounds } : {}),
       stage: issue.projectedStage,
       stageBadge,
       searchActors: issue.projectedStage ? actorsForStage(issue.projectedStage) : [],

@@ -11,6 +11,8 @@ export interface ReconcileRepositoryInput {
   configHash: string;
   repository: Omit<RepositoryRecord, "configHash">;
   stages: readonly string[];
+  /** The ids of the pipeline's implementation stages (found by role); an item that enters one from another stage starts a new todo round. */
+  implementationStages?: readonly string[];
   labels: LabelConfiguration;
   source: Pick<IssueSourceAdapter, "listIssues" | "getIssueProvenance"> & Partial<Pick<IssueSourceAdapter, "getIssue">>;
   trust: ActorTrust;
@@ -479,6 +481,15 @@ export async function reconcileRepository(
     // Reconciliation observes that durable source checkpoint and completes the idempotent closeout.
     if (eligible && movedForward(input.stages, current?.projectedStage ?? null, projected.stage, projected.state)) {
       input.store.todos().closeOut(issueId);
+    }
+
+    // A person's return (or any label move) into the implementation stage starts a new todo round. The stage the
+    // item already was in never does, so a restart or a repeated webhook keeps the round.
+    if (
+      eligible && projected.mode === "active" && projected.stage !== null && current?.projectedStage &&
+      current.projectedStage !== projected.stage && input.implementationStages?.includes(projected.stage)
+    ) {
+      input.store.todos().startRound(issueId);
     }
 
     if (!visible) {

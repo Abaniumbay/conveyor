@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { defineGroup, fail, pass, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
+import { pipelineStages, stageWithRole } from "../config/stage-roles";
 import { summarizeTodos, type TodoItem } from "../db/todos";
 
 const MAX_UNFINISHED_ITEMS = 40;
@@ -28,6 +29,9 @@ export const todoUpdateInput = z.object({
 /** What the todo group uses: the item's todo list and the run that changes it. */
 export interface TodoTaskDeps extends Pick<TaskDeps, "issueId" | "run" | "clock"> {
   store: Pick<TaskStore, "todos">;
+  /** With the repository, names the implementation stage whose `todos.js#finished` gate limits the list. */
+  config?: TaskDeps["config"];
+  repository?: TaskDeps["repository"];
 }
 
 type Deps = TodoTaskDeps;
@@ -55,6 +59,20 @@ function unfinishedItemLimitProblem(items: readonly TodoItem[]): string | null {
     return `at most ${MAX_UNFINISHED_ITEMS} pending or in_progress todos are allowed`;
   }
   return null;
+}
+
+/** The limit of the `todos.js#finished` gate in the repository's implementation stage (`max`, or the older `maxOpen`); null without such a gate. */
+function roundLimit(deps: Deps): number | null {
+  if (!deps.config || !deps.repository) return null;
+  const stage = stageWithRole(pipelineStages(deps.config, deps.repository.id), "implementation");
+  const gate = (stage?.exitGate as Array<{ gate?: string; with?: { max?: unknown; maxOpen?: unknown } }> | undefined)?.find((entry) => entry.gate === "todos.js#finished");
+  const limit = gate?.with?.max ?? gate?.with?.maxOpen;
+  return typeof limit === "number" && Number.isInteger(limit) && limit >= 0 ? limit : null;
+}
+
+function roundLimitProblem(items: readonly TodoItem[], limit: number | null): string | null {
+  if (limit === null || items.length <= limit) return null;
+  return `this round's list may have at most ${limit} todos, finished and skipped ones included, and it has ${items.length}; merge open todos into fewer`;
 }
 
 function replacementProblem(current: readonly TodoItem[], next: readonly TodoItem[]): string | null {
@@ -85,7 +103,7 @@ function replacementProblem(current: readonly TodoItem[], next: readonly TodoIte
 const get: TaskDefinition<unknown, unknown, Deps> = {
   name: "todo.get",
   kind: "tool",
-  description: "Read the current item's todo list (kept across runs and returns), with finished/total progress and skipped history.",
+  description: "Read the current round's todo list with finished/total progress and skipped history. Each return to implementation starts a new todo round with an empty list; an interruption or retry continues the current one.",
   reads: [],
   writes: [],
   invalidates: [],
@@ -98,7 +116,7 @@ const get: TaskDefinition<unknown, unknown, Deps> = {
 const set: TaskDefinition<unknown, z.output<typeof todoSetInput>, Deps> = {
   name: "todo.set",
   kind: "tool",
-  description: `Replace the current item's whole todo list: ordered items with a stable id, a short text, a status (pending, in_progress, done) and an optional weight (a positive whole number for its share of the work, default 1; the owner reads progress as a percentage from the weights). Retain existing completed and Conveyor-skipped history with their ids unchanged; after feedback add new ids for each required fix, failing CI check, or open finding. At most ${MAX_UNFINISHED_ITEMS} pending or in_progress items and one in_progress.`,
+  description: `Replace the current item's whole todo list: ordered items with a stable id, a short text, a status (pending, in_progress, done) and an optional weight (a positive whole number for its share of the work, default 1; the owner reads progress as a percentage from the weights). After a return to implementation (from CI or review) the list starts empty: write this round's work only. After an interruption or retry continue the current list, retaining its completed and Conveyor-skipped todos with their ids unchanged and adding new ids for new work. A list longer than the limit of the implementation stage's todos gate (finished and skipped todos count) is refused: merge open todos. At most ${MAX_UNFINISHED_ITEMS} pending or in_progress items and one in_progress.`,
   reads: [],
   writes: [],
   invalidates: [],
@@ -107,7 +125,7 @@ const set: TaskDefinition<unknown, z.output<typeof todoSetInput>, Deps> = {
   journal: false,
   run({ deps, input }) {
     const items = input!.items.map(({ note, ...item }) => (note ? { ...item, note } : item));
-    const problem = problems(items) ?? unfinishedItemLimitProblem(items);
+    const problem = problems(items) ?? roundLimitProblem(items, roundLimit(deps)) ?? unfinishedItemLimitProblem(items);
     if (problem) return fail(problem);
     const todos = todosOf(deps);
     const current = todos.get(deps.issueId)?.items ?? [];

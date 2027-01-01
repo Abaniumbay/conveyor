@@ -16,7 +16,16 @@ afterEach(async () => {
 
 const registry = createTaskRegistry();
 
-async function world() {
+type Gate = { id: string; task: string; gate?: string; with?: unknown };
+const implementationStage = (id: string, gateWith?: unknown) => ({
+  id,
+  exitGate: [
+    { id: "pushed", task: "workspace.pushed" },
+    ...(gateWith === undefined ? [] : [{ id: "todos", task: "gate.function", gate: "todos.js#finished", with: gateWith } as Gate]),
+  ],
+});
+
+async function world(stage?: ReturnType<typeof implementationStage>) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-todo-"));
   directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
@@ -27,9 +36,13 @@ async function world() {
   });
   const deps = {
     store, issueId: "i1", clock: () => new Date("2026-10-03T10:00:00Z"), run: { id: "run-1", actor: null },
+    ...(stage ? {
+      config: { pipelines: { p: { stages: [{ id: "refinement" }, stage] } }, repositories: { repo: { pipeline: "p" } } },
+      repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
+    } : {}),
   } as unknown as TaskDeps;
   const call = (name: string, input: unknown) =>
-    runTask(registry.require(name), { config: {}, context: {}, deps, input, actor: "kaveh", instance: { id: name, stage: "implementation", idempotencyKey: "k", resumed: false } } as never) as Promise<TaskResult>;
+    runTask(registry.require(name), { config: {}, context: {}, deps, input, actor: "kaveh", instance: { id: name, stage: stage?.id ?? "implementation", idempotencyKey: "k", resumed: false } } as never) as Promise<TaskResult>;
   return { store, call };
 }
 
@@ -194,6 +207,49 @@ describe("todo tools", () => {
       message: "at most 40 pending or in_progress todos are allowed",
     });
     expect(output(await w.call("todo.get", {})).items).toHaveLength(81);
+  });
+});
+
+describe("todo rounds", () => {
+  test("after a new round starts, todo.get and todo.set see the current round only", async () => {
+    const w = await world();
+    const todos = new ItemTodos(w.store.sqlite());
+    todos.set("i1", [{ id: "t1", text: "One", status: "done" }, { id: "t2", text: "Two", status: "skipped", note: "closed" }], "run-0", "2026-10-01T00:00:00Z");
+    todos.startRound("i1");
+    expect(output(await w.call("todo.get", {}))).toEqual({ items: [], summary: null });
+    expect((await w.call("todo.set", { items: [{ id: "n1", text: "New work" }] })).status).toBe("pass");
+    expect(output(await w.call("todo.get", {})).items.map((item) => item.id)).toEqual(["n1"]);
+    expect(todos.rounds("i1")).toHaveLength(1);
+    expect(todos.rounds("i1")[0]!.items).toEqual([{ id: "t1", text: "One", status: "done" }, { id: "t2", text: "Two", status: "skipped", note: "closed" }]);
+  });
+
+  test("todo.set refuses a list over the implementation gate's limit, done and skipped included, and keeps the stored list", async () => {
+    for (const gateWith of [{ max: 3 }, { maxOpen: 3 }, { max: 3, maxOpen: 9 }]) {
+      const w = await world(implementationStage("implementation", gateWith));
+      await w.call("todo.set", { items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }] });
+      const refused = await w.call("todo.set", { items: [
+        { id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }, { id: "c", text: "C" }, { id: "d", text: "D" },
+      ] });
+      expect(refused.status).toBe("fail");
+      expect((refused as { message: string }).message).toContain("3");
+      expect((refused as { message: string }).message).toContain("merge");
+      expect((refused as { message: string }).message).toContain("open");
+      expect(output(await w.call("todo.get", {})).items.map((item) => item.id)).toEqual(["a", "b"]);
+      expect((await w.call("todo.set", { items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }, { id: "c", text: "C" }] })).status).toBe("pass");
+    }
+  });
+
+  test("without a todos gate in the implementation stage today's rules apply; the stage is found by role, not by name", async () => {
+    for (const w of [await world(), await world(implementationStage("implementation"))]) {
+      const twelve = Array.from({ length: 12 }, (_, i) => ({ id: `d-${i}`, text: `Done ${i}`, status: "done" }));
+      expect((await w.call("todo.set", { items: twelve })).status).toBe("pass");
+    }
+    const unfinished = Array.from({ length: 41 }, (_, i) => ({ id: `o-${i}`, text: `Open ${i}` }));
+    expect((await (await world()).call("todo.set", { items: unfinished })).status).toBe("fail");
+    const build = await world(implementationStage("build", { max: 3 }));
+    const four = Array.from({ length: 4 }, (_, i) => ({ id: `d-${i}`, text: `Done ${i}`, status: "done" }));
+    expect((await build.call("todo.set", { items: four })).status).toBe("fail");
+    expect((await build.call("todo.set", { items: four.slice(0, 3) })).status).toBe("pass");
   });
 });
 

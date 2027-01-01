@@ -3,7 +3,7 @@
 // Import it in a TypeScript gate file:
 //
 //   import type { GateContext } from "./gate-context";
-//   export function finished({ todos }: GateContext, { maxOpen }: { maxOpen: number }) { ... }
+//   export function finished({ todos }: GateContext, { max }: { max: number }) { ... }
 //
 // A gate only decides: it returns { pass: boolean, message?: string }. The context is a fresh copy
 // for every evaluation, holds no token, credential or environment value, and changing it has no effect.

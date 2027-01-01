@@ -418,30 +418,81 @@ describe("applyStageTransition", () => {
     store.close();
   });
 
-  test("a return to an earlier stage keeps todos open", async () => {
-    const store = await setup();
-    const todos = new ItemTodos(store.sqlite());
-    const open = [{ id: "open", text: "Open", status: "pending" as const }];
-    todos.set("issue", open, "run", "2026-10-01T00:00:00Z");
-    const common = {
+  describe("todo rounds", () => {
+    const common = (store: Awaited<ReturnType<typeof setup>>, stages: string[]) => ({
       store,
       source: { async replaceConveyorLabels() {} },
       sourceName: "github",
       address: "owner/repo",
       configHash: "hash",
       issue: store.getIssue("issue")!,
-      stages: ["refinement", "implementation", "review"],
+      stages,
+      implementationStages: ["implementation"],
       labels: labelConfig,
-    };
+    });
+    const ids = (lists: Array<{ items: Array<{ id: string }> }>) => lists.map((list) => list.items.map((item) => item.id));
 
-    await applyStageTransition({
-      ...common,
-      transitionId: "run-correction-with-todos",
-      result: { kind: "correction", stageId: "review", targetStageId: "implementation", reason: "Need revision", requiredFixes: [], evidence: [], result: null },
+    test("a return into implementation starts a new round once", async () => {
+      const store = await setup();
+      const todos = new ItemTodos(store.sqlite());
+      todos.set("issue", [{ id: "t1", text: "One", status: "done" }, { id: "t2", text: "Two", status: "pending" }], "run", "2026-10-01T00:00:00Z");
+      const input = {
+        ...common(store, ["refinement", "implementation", "review"]),
+        transitionId: "run-correction-with-todos",
+        result: { kind: "correction" as const, stageId: "review", targetStageId: "implementation", reason: "Need revision", requiredFixes: [], evidence: [], result: null },
+      };
+      await applyStageTransition(input);
+      expect(todos.get("issue")).toBeNull();
+      expect(ids(todos.rounds("issue"))).toEqual([["t1", "t2"]]);
+      expect(todos.rounds("issue")[0]!.items.map((item) => item.text)).toEqual(["One", "Two"]);
+      await applyStageTransition(input);
+      expect(ids(todos.rounds("issue"))).toEqual([["t1", "t2"]]);
+      store.close();
     });
 
-    expect(todos.get("issue")!.items).toEqual(open);
-    store.close();
+    test("moving forward into implementation after a return to planning starts the round; the return and a first entry do not", async () => {
+      const store = await setup();
+      const todos = new ItemTodos(store.sqlite());
+      const stages = ["refinement", "planning", "implementation", "review"];
+      todos.set("issue", [{ id: "t1", text: "One", status: "done" }], "run", "2026-10-01T00:00:00Z");
+      await applyStageTransition({
+        ...common(store, stages),
+        transitionId: "back",
+        result: { kind: "correction", stageId: "implementation", targetStageId: "planning", reason: "Replan", requiredFixes: [], evidence: [], result: null },
+      });
+      expect(todos.get("issue")!.items.map((item) => item.id)).toEqual(["t1"]);
+      expect(todos.rounds("issue")).toEqual([]);
+      await applyStageTransition({
+        ...common(store, stages),
+        transitionId: "forward",
+        result: { kind: "advance", stageId: "planning", nextStageId: "implementation", feedbackCycles: 0, result: null },
+      });
+      expect(todos.get("issue")).toBeNull();
+      expect(ids(todos.rounds("issue"))).toEqual([["t1"]]);
+      // A first entry with no list stores no empty round.
+      await applyStageTransition({
+        ...common(store, stages),
+        transitionId: "again",
+        result: { kind: "advance", stageId: "planning", nextStageId: "implementation", feedbackCycles: 0, result: null },
+      });
+      expect(ids(todos.rounds("issue"))).toEqual([["t1"]]);
+      store.close();
+    });
+
+    test("a stop in implementation keeps the round's list", async () => {
+      const store = await setup();
+      const todos = new ItemTodos(store.sqlite());
+      const list = [{ id: "t1", text: "One", status: "done" as const }, { id: "t2", text: "Two", status: "in_progress" as const }];
+      todos.set("issue", list, "run", "2026-10-01T00:00:00Z");
+      await applyStageTransition({
+        ...common(store, ["refinement", "implementation", "review"]),
+        transitionId: "stop",
+        result: { kind: "stopped", stageId: "implementation", state: "blocked", reason: "CI crashed", requiredFixes: [], feedbackCycles: 0, result: null },
+      });
+      expect(todos.get("issue")!.items).toEqual(list);
+      expect(todos.rounds("issue")).toEqual([]);
+      store.close();
+    });
   });
 
   test("does not roll up a parent with an active stop label", async () => {

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
 import { explainStop } from "../../src/core/stop-explanation";
 import type { CommandActor } from "../../src/commands/bus";
-import { deliveryWorld, type DeliveryWorld } from "../support/delivery-world";
+import { deliveryWorld, type DeliveryWorld, type DeliveryWorldOptions } from "../support/delivery-world";
 import { until as waitUntil } from "../support/wait";
 
 let world: DeliveryWorld | null = null;
@@ -20,8 +20,8 @@ async function until(condition: () => boolean, _what?: string): Promise<void> {
 const prompts = (w: DeliveryWorld, stage: string) => w.prompts.filter((entry) => entry.stage === stage).map((entry) => entry.prompt);
 
 /** An item stopped in `stage` as a stop is journaled, with the Operator's explanation of it recorded. */
-async function stopped(stage: string, options: Array<Record<string, unknown>>) {
-  world = await deliveryWorld({ publicLifecycle: true });
+async function stopped(stage: string, options: Array<Record<string, unknown>>, onAgent?: DeliveryWorldOptions["onAgent"]) {
+  world = await deliveryWorld({ publicLifecycle: true, ...(onAgent ? { onAgent } : {}) });
   const w = world;
   w.store.setIssueProjection("issue", { stage, state: "blocked", warning: null });
   w.editLabelsOnGitHub(() => ["conveyor", `conveyor:${stage}`, "conveyor:blocked"]);
@@ -74,6 +74,31 @@ describe("choosing an option of a stop, through the real service and a counting 
     expect(prompt).toContain(view.options[0]!.action);
     expect(prompt).toContain("Redo the migration");
     expect(prompts(w, "review")).toEqual([]);
+  });
+
+  test("a return option starts a new todo round: the current list is empty and the earlier one is kept", async () => {
+    // Read when the implementation agent starts, before it writes anything.
+    const seen: { at: { current: unknown; rounds: string[][] } | null } = { at: null };
+    let store: DeliveryWorld["store"] | null = null;
+    const { w, choose } = await stopped("review", [{ label: "Redo it", kind: "return", stage: "implementation", recommended: true, recommendedReason: "The build was wrong.", cost: "Redoes work." }, PAUSE],
+      ({ stage }) => {
+        if (stage === "implementation" && seen.at === null) seen.at = { current: store!.todos().get("issue"), rounds: store!.todos().rounds("issue").map((round) => round.items.map((item) => item.id)) };
+      });
+    store = w.store;
+    w.store.todos().set("issue", [{ id: "t1", text: "Write it", status: "done" }, { id: "t2", text: "Test it", status: "pending" }], "run-0", "2026-12-26T11:00:00.000Z");
+    await choose("return", "Redo the migration");
+    await until(() => seen.at !== null, "the implementation agent");
+    expect(seen.at).toEqual({ current: null, rounds: [["t1", "t2"]] });
+    expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "implementation" });
+  });
+
+  test("a retry of the implementation stage keeps its todo list", async () => {
+    const { w, choose } = await stopped("implementation", [RETRY_NOW, PAUSE]);
+    w.store.todos().set("issue", [{ id: "t1", text: "Write it", status: "done" }], "run-0", "2026-12-26T11:00:00.000Z");
+    await choose("retry-now");
+    await until(() => prompts(w, "implementation").length > 0, "the implementation agent");
+    expect(w.store.todos().get("issue")!.items.map((item) => item.id)).toEqual(["t1"]);
+    expect(w.store.todos().rounds("issue")).toEqual([]);
   });
 
   test("AC-47.1: an answer in the owner's own words retries the stage with that text as the note", async () => {

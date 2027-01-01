@@ -35,6 +35,8 @@ export interface ApplyStageTransitionInput {
   admit?: (targetStageId: string) => string | null;
   /** The commits the item holds as it enters the target stage; recorded in the same transaction that moves the item there. */
   entryHeads?: StageEntryHeads | null;
+  /** The ids of the pipeline's implementation stages (found by role); entering one again starts a new todo round. */
+  implementationStages?: readonly string[];
 }
 
 export interface ApplyRollupTransitionInput {
@@ -242,8 +244,11 @@ export async function applyStageTransition(
   // The source transition succeeded: close the todo list out together with the local advance.
   input.store.transaction(() => {
     input.store.completeStageTransition(input.transitionId);
-    // Moving on closes out unfinished todos; a return to an earlier stage keeps them open.
+    // Moving on closes out unfinished todos; a return to an earlier stage keeps them open until the implementation stage is entered again.
     if (input.result.kind === "advance") input.store.todos().closeOut(input.issue.id);
+    // Entering the implementation stage again, by a return or by moving forward after a return to an earlier stage, starts a new todo round; a stop keeps the round.
+    const entering = input.result.kind === "correction" || (input.result.kind === "advance" && Boolean(input.result.nextStageId));
+    if (entering && input.implementationStages?.includes(target.stageId)) input.store.todos().startRound(input.issue.id);
     input.store.setStageState({
       issueId: input.issue.id,
       stageId: target.stageId,

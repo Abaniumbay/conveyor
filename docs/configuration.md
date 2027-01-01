@@ -1243,10 +1243,10 @@ stages:
       - { id: hasPlan, gate: "plan.js#present" }
     exit-gate:
       - { id: pushed, task: workspace.pushed }
-      - { id: todos, gate: "todos.js#finished", with: { maxOpen: 9 }, onFail: { return: planning } }
+      - { id: todos, gate: "todos.js#finished", with: { max: 9 }, onFail: { return: planning } }
 ```
 
-An entry is `{ id, gate: "<file>#<function>", with?, onFail? }`. `<file>` is a `.js` or `.ts` file in `<home>/scripts/`, relative to that folder (no absolute path, no `..`, and a symlink that leaves the folder is refused). `<function>` is a function the file exports. The function receives the context (below) and the entry's `with` object, and returns `{ pass: boolean, message?: string }` (it may be `async`). Anything else, an exception, a time over the limit or output over 1 MB is an error. The packaged stages use the files `criteria.js`, `cases.js`, `tests.js` and `todos.js` that Conveyor ships; a file of the same name in `<home>/scripts/` takes their place.
+An entry is `{ id, gate: "<file>#<function>", with?, onFail? }`. `<file>` is a `.js` or `.ts` file in `<home>/scripts/`, relative to that folder (no absolute path, no `..`, and a symlink that leaves the folder is refused). `<function>` is a function the file exports. The function receives the context (below) and the entry's `with` object, and returns `{ pass: boolean, message?: string }` (it may be `async`). Anything else, an exception, a time over the limit or output over 1 MB is an error. The packaged `todos.js#finished` gate checks the current todo round (each return to implementation starts a new todo round); its `max` is the most todos the round may have, and it counts all of them, finished and skipped ones included. `maxOpen`, the limit's earlier name, still works; `max` wins when both are set. The packaged stages use the files `criteria.js`, `cases.js`, `tests.js` and `todos.js` that Conveyor ships; a file of the same name in `<home>/scripts/` takes their place.
 
 Conveyor evaluates a gate itself: there is no worker job and no agent run. The function runs in a confined process with no network, no environment variables and no access to the filesystem beyond its own file folder, and it is stopped after 10 seconds. It decides only; it cannot change the item.
 

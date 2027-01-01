@@ -16,6 +16,7 @@ import type {
   DashboardView,
   DashboardViewModel,
   IssueCardViewModel,
+  IssueTodosViewModel,
   IssueCriterionViewModel,
   IssueTestPlanViewModel,
   IssueRelationViewModel,
@@ -741,21 +742,38 @@ function blockingHeadline(issue: IssueCardViewModel): string {
   return issue.stopExplanation?.whatHappened ?? issue.stopHeadline ?? (issue.reason ? reasonSummary(issue.reason) : "No reason recorded");
 }
 
+const TODO_MARKS = { done: "Done", in_progress: "In progress", pending: "Pending", skipped: "Skipped" } as const;
+
+function TodoItems({ items }: { items: IssueTodosViewModel["items"] }) {
+  return (
+    <ol class="todo-list">
+      {items.map((item) => (
+        <li class={`todo todo--${item.status}`} key={item.id}>
+          <span class="todo-mark" aria-label={TODO_MARKS[item.status]} />
+          <span class="todo-text">{item.status === "skipped" && <span class="todo-skipped-label">Skipped · </span>}{item.text}</span>
+          {item.note && <span class="todo-note">{item.note}</span>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function TodoChecklist({ issue }: { issue: IssueCardViewModel }) {
   const todos = issue.todos;
-  if (!todos) return null;
-  const marks = { done: "Done", in_progress: "In progress", pending: "Pending", skipped: "Skipped" } as const;
+  const rounds = issue.todoRounds ?? [];
+  if (!todos && rounds.length === 0) return null;
+  const meta = todos
+    ? `${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""} · ${todos.percent}%`
+    : "no todos in this round";
   return (
-    <SummarySection name="todos" class="todos" title="Todos" meta={`${todos.items.filter((item) => item.status === "done").length} of ${todos.total} done${todos.skipped > 0 ? `, ${todos.skipped} skipped` : ""} · ${todos.percent}%`} open>
-      <ol class="todo-list">
-        {todos.items.map((item) => (
-          <li class={`todo todo--${item.status}`} key={item.id}>
-            <span class="todo-mark" aria-label={marks[item.status]} />
-            <span class="todo-text">{item.status === "skipped" && <span class="todo-skipped-label">Skipped · </span>}{item.text}</span>
-            {item.note && <span class="todo-note">{item.note}</span>}
-          </li>
-        ))}
-      </ol>
+    <SummarySection name="todos" class="todos" title="Todos" meta={meta} open>
+      {todos && <TodoItems items={todos.items} />}
+      {rounds.map((round, index) => (
+        <details class="todo-round" key={index}>
+          <summary>{`Earlier round ${index + 1} · ${plural(round.items.length, "todo")}`}</summary>
+          <TodoItems items={round.items} />
+        </details>
+      ))}
     </SummarySection>
   );
 }
