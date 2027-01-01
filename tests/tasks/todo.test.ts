@@ -25,7 +25,7 @@ const implementationStage = (id: string, gateWith?: unknown) => ({
   ],
 });
 
-async function world(stage?: ReturnType<typeof implementationStage>) {
+async function world(stage?: ReturnType<typeof implementationStage>, planStage?: ReturnType<typeof implementationStage>) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-todo-"));
   directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
@@ -37,7 +37,10 @@ async function world(stage?: ReturnType<typeof implementationStage>) {
   const deps = {
     store, issueId: "i1", clock: () => new Date("2026-10-03T10:00:00Z"), run: { id: "run-1", actor: null },
     ...(stage ? {
-      config: { pipelines: { p: { stages: [{ id: "refinement" }, stage] } }, repositories: { repo: { pipeline: "p" } } },
+      config: {
+        pipelines: { p: { stages: [{ id: "refinement" }, stage] } }, repositories: { repo: { pipeline: "p" } },
+        ...(planStage ? { plans: [{ repositoryId: "repo", stages: [{ id: "refinement" }, planStage] }] } : {}),
+      },
       repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     } : {}),
   } as unknown as TaskDeps;
@@ -237,6 +240,17 @@ describe("todo rounds", () => {
       expect(output(await w.call("todo.get", {})).items.map((item) => item.id)).toEqual(["a", "b"]);
       expect((await w.call("todo.set", { items: [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "done" }, { id: "c", text: "C" }] })).status).toBe("pass");
     }
+  });
+
+  test("the limit comes from the repository's compiled plan, so a repository override wins over the base pipeline", async () => {
+    const list = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `d-${i}`, text: `Done ${i}`, status: "done" }));
+    const lower = await world(implementationStage("implementation", { max: 9 }), implementationStage("implementation", { max: 3 }));
+    expect((await lower.call("todo.set", { items: list(4) })).status).toBe("fail");
+    expect((await lower.call("todo.set", { items: list(3) })).status).toBe("pass");
+    const higher = await world(implementationStage("implementation", { max: 9 }), implementationStage("implementation", { max: 15 }));
+    expect((await higher.call("todo.set", { items: list(12) })).status).toBe("pass");
+    const skipped = await world(implementationStage("implementation", { max: 3 }), implementationStage("implementation"));
+    expect((await skipped.call("todo.set", { items: list(4) })).status).toBe("pass");
   });
 
   test("without a todos gate in the implementation stage today's rules apply; the stage is found by role, not by name", async () => {

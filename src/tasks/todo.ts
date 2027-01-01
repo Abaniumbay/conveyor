@@ -5,7 +5,7 @@ import { z } from "zod";
 
 import { defineGroup, fail, pass, type TaskDefinition } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
-import { pipelineStages, stageWithRole } from "../config/stage-roles";
+import { pipelineStages, stageWithRole, type RoleStage } from "../config/stage-roles";
 import { summarizeTodos, type TodoItem } from "../db/todos";
 
 const MAX_UNFINISHED_ITEMS = 40;
@@ -64,7 +64,9 @@ function unfinishedItemLimitProblem(items: readonly TodoItem[]): string | null {
 /** The limit of the `todos.js#finished` gate in the repository's implementation stage (`max`, or the older `maxOpen`); null without such a gate. */
 function roundLimit(deps: Deps): number | null {
   if (!deps.config || !deps.repository) return null;
-  const stage = stageWithRole(pipelineStages(deps.config, deps.repository.id), "implementation");
+  // Repository overrides of a gate's `with` (and a skipped stage) exist only in the compiled plan, so it wins over the base pipeline.
+  const plan = deps.config.plans?.find((candidate) => candidate.repositoryId === deps.repository!.id);
+  const stage = stageWithRole<RoleStage>(plan?.stages ?? pipelineStages(deps.config, deps.repository.id), "implementation");
   const gate = (stage?.exitGate as Array<{ gate?: string; with?: { max?: unknown; maxOpen?: unknown } }> | undefined)?.find((entry) => entry.gate === "todos.js#finished");
   const limit = gate?.with?.max ?? gate?.with?.maxOpen;
   return typeof limit === "number" && Number.isInteger(limit) && limit >= 0 ? limit : null;
