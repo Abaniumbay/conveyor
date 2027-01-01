@@ -2,7 +2,7 @@ import { parse as parseYaml } from "yaml";
 import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
-import { CiLinkNotFoundError, CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiLinkedJob, type CiLinkedTarget, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
+import { CiLinkNotFoundError, CiRerunDeferredError, CiRerunRejectedError, CiStartRefusedError, type CiChange, type CiDefinition, type CiLinkedJob, type CiLinkedTarget, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
 import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
 export interface GitHubActionsTrigger {
@@ -235,6 +235,18 @@ export class GitHubActionsCiProvider implements CiProvider {
       waiting.push(trigger.check);
     }
     return waiting;
+  }
+
+  async startCheck(change: CiChange, commit: string, checkName: string): Promise<void> {
+    const trigger = this.triggers.find((candidate) => candidate.check === checkName);
+    if (!trigger) throw new CiStartRefusedError(`no configured trigger names the check ${checkName}`);
+    if (!(await this.github.workflowExists(change.repository, trigger.workflow, commit))) {
+      throw new CiStartRefusedError(`the workflow ${trigger.workflow} of the trigger for ${checkName} is not present at ${commit}`);
+    }
+    const existing = (await this.list(change, commit)).find((run) => run.name === checkName);
+    if (existing && existing.state !== "skipped") throw new CiStartRefusedError(`the check ${checkName} already ran or is running on ${commit}`);
+    await this.github.retriggerLabel(change.repository, Number(change.changeId), trigger.label);
+    this.github.awaitCheck(change.repository, commit, trigger.check);
   }
 
   async list(change: CiChange, commit: string): Promise<CiRun[]> {

@@ -4,6 +4,8 @@ import type { DeployRun, DeployStatus } from "../../../codehost/deploy";
 import { NoChangesError } from "../../../codehost/types";
 import { InfrastructureError } from "../../../tasks/contract";
 import type {
+  ChangeBranchState,
+  UpdateChangeBranchResult,
   BranchPushResult,
   ChangeDelivery,
   ChangeRequest,
@@ -154,6 +156,23 @@ export class GitHubCodeHost implements CodeHost {
       if (code === "429" || (code === "403" && /rate limit/i.test(text))) throw new CiRerunDeferredError("GitHub rate-limited the rerun request");
       if (code === "401" || code === "403" || code === "404" || code === "422") {
         throw new CiRerunRejectedError(`GitHub refused to rerun the failed jobs (HTTP ${code}): the run no longer exists, cannot be rerun in its state, or the token lacks the Actions write permission`);
+      }
+      throw error;
+    }
+  }
+
+  changeBranchState(input: { address: string; id: string }): Promise<ChangeBranchState> {
+    return this.github.pullRequestBranchState(input.address, reference(input.address, input.id));
+  }
+
+  async updateChangeBranch(input: { address: string; id: string; expectedHeadSha: string }): Promise<UpdateChangeBranchResult> {
+    try {
+      await this.github.updatePullRequestBranch(input.address, reference(input.address, input.id), input.expectedHeadSha);
+      return { updated: true };
+    } catch (error) {
+      if (error instanceof GitHubTransportError && /HTTP 422/.test(`${error.stderr} ${error.message}`)) {
+        const message = /"message"\s*:\s*"([^"]+)"/.exec(error.stderr)?.[1] ?? error.stderr.trim();
+        return { updated: false, reason: message || "GitHub refused the update: the head moved or the branch has a conflict" };
       }
       throw error;
     }

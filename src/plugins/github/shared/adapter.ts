@@ -1710,6 +1710,37 @@ export class GitHubAdapter implements ItemSourceClient {
     return (comparison.behind_by ?? 0) > 0;
   }
 
+  /** The head of a pull request, whether the base has commits it lacks, and whether GitHub reports a conflict (null while it does not say), read afresh. */
+  async pullRequestBranchState(address: string, pullRequestNumber: number): Promise<{ headSha: string; behind: boolean; conflict: boolean | null }> {
+    this.forgetChange(address, pullRequestNumber);
+    const pull = await this.readPullRequest(address, pullRequestNumber);
+    const base = pull.base?.ref;
+    const headSha = pull.head?.sha ?? "";
+    const comparison = base && headSha
+      ? await this.transport.request<{ behind_by?: number }>({
+        method: "GET",
+        path: `repos/${address}/compare/${encodeURIComponent(base)}...${encodeURIComponent(headSha)}`,
+      })
+      : {};
+    const state = pull.mergeable_state;
+    return {
+      headSha,
+      behind: ((comparison as { behind_by?: number }).behind_by ?? 0) > 0,
+      conflict: state === "dirty" ? true : state === undefined || state === "unknown" ? null : false,
+    };
+  }
+
+  /** Merges the base branch into the pull request's branch, only while its head is `expectedHeadSha`. */
+  async updatePullRequestBranch(address: string, pullRequestNumber: number, expectedHeadSha: string): Promise<void> {
+    await this.transport.request<unknown>({
+      method: "PUT",
+      path: `repos/${address}/pulls/${pullRequestNumber}/update-branch`,
+      body: { expected_head_sha: expectedHeadSha },
+      once: true,
+    });
+    this.forgetChange(address, pullRequestNumber);
+  }
+
   async listWorkflowArtifacts(address: string, runId: number): Promise<GitHubActionsArtifact[]> {
     const response = await this.transport.request<{ artifacts?: GitHubActionsArtifact[] }>({
       method: "GET",
