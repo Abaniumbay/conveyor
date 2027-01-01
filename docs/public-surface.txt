@@ -1001,10 +1001,14 @@ task operator.moveBacklogItem
 task operator.recordStopExplanation
 task operator.reportStoppedItemOutcome
 task operator.requestCiRerun
+task operator.requestDeployRerun
+task operator.requestReview
 task operator.retryItem
 task operator.retryStoppedItem
 task operator.returnToStage
+task operator.startCheck
 task operator.trackExternalCause
+task operator.updateBranch
 task release.latest
 task release.listLookups
 task script.run
@@ -1222,6 +1226,7 @@ task-input operator.recordStopExplanation certainty
 task-input operator.recordStopExplanation finishedWork
 task-input operator.recordStopExplanation itemId
 task-input operator.recordStopExplanation options
+task-input operator.recordStopExplanation options[].checkName
 task-input operator.recordStopExplanation options[].cost
 task-input operator.recordStopExplanation options[].delayMinutes
 task-input operator.recordStopExplanation options[].kind
@@ -1237,6 +1242,10 @@ task-input operator.reportStoppedItemOutcome reason
 task-input operator.requestCiRerun checkName
 task-input operator.requestCiRerun headSha
 task-input operator.requestCiRerun itemId
+task-input operator.requestDeployRerun deployRunId
+task-input operator.requestDeployRerun itemId
+task-input operator.requestReview headSha
+task-input operator.requestReview itemId
 task-input operator.retryItem itemId
 task-input operator.retryItem note
 task-input operator.retryStoppedItem evidence
@@ -1256,6 +1265,9 @@ task-input operator.returnToStage observation
 task-input operator.returnToStage observation.kind
 task-input operator.returnToStage observation.reference
 task-input operator.returnToStage stage
+task-input operator.startCheck checkName
+task-input operator.startCheck headSha
+task-input operator.startCheck itemId
 task-input operator.trackExternalCause evidence
 task-input operator.trackExternalCause fingerprint
 task-input operator.trackExternalCause itemId
@@ -1264,6 +1276,8 @@ task-input operator.trackExternalCause observation
 task-input operator.trackExternalCause observation.kind
 task-input operator.trackExternalCause observation.reference
 task-input operator.trackExternalCause title
+task-input operator.updateBranch headSha
+task-input operator.updateBranch itemId
 task-input release.latest count
 task-input release.latest includePrereleases
 task-input release.latest source

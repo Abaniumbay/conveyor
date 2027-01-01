@@ -216,9 +216,9 @@ describe("operator.recordStopExplanation", () => {
     ];
     for (const [kind, extra, action] of steps) {
       await call(stopId, withOption(0, { kind, ...extra, recommendedReason: "Conveyor verifies it first." }));
-      expect(stored(stopId)?.options.map((option) => option.kind)).toEqual([kind, "pause"]);
+      expect(stored(stopId)?.options.map((option) => String(option.kind))).toEqual([kind, "pause"]);
       const shown = explainStop(w.store, issueId)!.options[0]!;
-      expect(shown.kind).toBe(kind);
+      expect(String(shown.kind)).toBe(kind);
       expect(shown.action).toMatch(action);
       expect(shown.action).toContain("Conveyor checks");
     }

@@ -309,6 +309,8 @@ web:
 - `fallbackAgent` names an agent used when the steering agent is unavailable. An unknown name fails loading.
 - `trackingRepository` is the repository where `operator.trackExternalCause` files one tracking issue per external cause. An unknown repository fails loading.
 
+The Operator's recovery run may also carry out four steps, each checked by Conveyor with the code host or CI provider and at most once per stop for the same target: `operator.requestDeployRerun`, `operator.startCheck`, `operator.updateBranch` and `operator.requestReview` (see [docs/operator-mcp.md](operator-mcp.md)). It may rerun a failed deployment and nothing more: it cannot merge, start a new deployment, change configuration or dismiss a finding. A recommended step of a stop explanation is carried out by Conveyor itself only while `enabled` is on.
+
 While recovery owns a stop, the stopped-item notification is withheld. It is released once recovery hands the item over
 (after at most two attempts, an unrecoverable cause, or the end of the window) and dropped when the item resumes.
 A stop that only the source's labels announce (no completed stop transition) is never recovered: its notification is released. A person's retry or answer ends recovery's ownership. "The base moved" is measured from the base ref's head when recovery first saw the stop. Recovery may read the full failing log, rerun a failed CI check,
