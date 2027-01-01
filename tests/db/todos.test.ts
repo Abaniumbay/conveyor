@@ -1,12 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { ItemTodos, TODO_CLOSEOUT_NOTE } from "../../src/db/todos";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 
 describe("todo closeout", () => {
   test("skips unfinished entries once and leaves done and skipped entries alone", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations) db.exec(migration.sql);
+    for (const migration of migrations) applyMigrationSql(db, migration);
     const todos = new ItemTodos(db);
     todos.set("i", [
       { id: "a", text: "A", status: "done", note: "kept" },
@@ -51,7 +51,7 @@ describe("todo closeout", () => {
 
   test("migration 38 drops the todo list's stage and keeps the list", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations.filter((m) => m.version < 38)) db.exec(migration.sql);
+    for (const migration of migrations.filter((m) => m.version < 38)) applyMigrationSql(db, migration);
     db.exec("INSERT INTO item_todos(issue_id, items_json, run_id, stage_id, updated_at) VALUES ('i', '[{\"id\":\"a\",\"text\":\"A\",\"status\":\"pending\"}]', 'run', 'build', 'x')");
     db.exec(migrations.find((m) => m.version === 38)!.sql);
     const columns = (db.query("SELECT name FROM pragma_table_info('item_todos')").all() as Array<{ name: string }>).map((column) => column.name);
@@ -63,7 +63,7 @@ describe("todo closeout", () => {
 describe("todo rounds", () => {
   test("a list stored before the rounds table becomes the current round; starting a round archives in order and never stores an empty list", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations.filter((m) => m.version <= 82)) db.exec(migration.sql);
+    for (const migration of migrations.filter((m) => m.version <= 82)) applyMigrationSql(db, migration);
     db.exec("INSERT INTO item_todos(issue_id, items_json, run_id, updated_at) VALUES ('i', '[{\"id\":\"a\",\"text\":\"A\",\"status\":\"done\"}]', 'run', 'x')");
     db.exec(migrations.find((m) => m.version === 83)!.sql);
     const todos = new ItemTodos(db);

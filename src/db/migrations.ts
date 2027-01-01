@@ -8,6 +8,16 @@ export interface Migration {
   addsColumn?: { table: string; column: string; definition: string };
 }
 
+/** Applies one migration to an open database: its added column first, unless the table already has it, then its SQL. */
+export function applyMigrationSql(database: { exec(sql: string): unknown; query(sql: string): { all(): unknown[] } }, migration: Migration): void {
+  const adds = migration.addsColumn;
+  if (adds) {
+    const present = (database.query(`PRAGMA table_info(${adds.table})`).all() as Array<{ name: string }>).some((column) => column.name === adds.column);
+    if (!present) database.exec(`ALTER TABLE ${adds.table} ADD COLUMN ${adds.column} ${adds.definition}`);
+  }
+  database.exec(migration.sql);
+}
+
 export const migrations: readonly Migration[] = [
   {
     version: 1,

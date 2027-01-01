@@ -16,7 +16,7 @@ import { parseStopFacts, type StopFacts } from "../core/stop-facts";
 import { eventLog, type EventLog } from "./event-log";
 import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
-import { migrations } from "./migrations";
+import { applyMigrationSql, migrations, type Migration } from "./migrations";
 import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals, ReviewBaselines, StageEntryBaselines } from "./review-records";
@@ -1023,22 +1023,18 @@ export class ConveyorStore {
         applied_at TEXT NOT NULL
       )
     `);
-    const apply = this.#database.transaction((version: number, sql: string) => {
-      const adds = migrations.find((migration) => migration.version === version)?.addsColumn;
-      const present = adds !== undefined
-        && (this.#database.query(`PRAGMA table_info(${adds.table})`).all() as Array<{ name: string }>).some((column) => column.name === adds.column);
-      if (adds && !present) this.#database.exec(`ALTER TABLE ${adds.table} ADD COLUMN ${adds.column} ${adds.definition}`);
-      this.#database.exec(sql);
+    const apply = this.#database.transaction((migration: Migration) => {
+      applyMigrationSql(this.#database, migration);
       this.#database
         .query("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)")
-        .run(version, now());
+        .run(migration.version, now());
     });
     const current = this.schemaVersion();
     if (current > LATEST_SCHEMA_VERSION) {
       throw new NewerSchemaError(current);
     }
     for (const migration of migrations) {
-      if (migration.version > current) apply(migration.version, migration.sql);
+      if (migration.version > current) apply(migration);
     }
   }
 

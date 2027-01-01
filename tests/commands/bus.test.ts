@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 
 import { CommandBus, CommandForbiddenError, CommandInputError, CommandUnavailableError, type CommandActor } from "../../src/commands/bus";
 import { COMMANDS } from "../../src/commands/registry";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { eventLog } from "../../src/db/event-log";
 import { currentCallSource } from "../../src/source/calls";
 import { afterReactions } from "../support/wait";
@@ -13,7 +13,7 @@ const user: CommandActor = { kind: "user", id: "user-1", name: "someone", role: 
 
 function bus() {
   const database = new Database(":memory:");
-  for (const migration of migrations) database.exec(migration.sql);
+  for (const migration of migrations) applyMigrationSql(database, migration);
   const events = eventLog(database);
   return { commands: new CommandBus(events), events };
 }

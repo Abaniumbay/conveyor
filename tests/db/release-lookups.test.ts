@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { ReleaseLookups } from "../../src/db/release-lookups";
 
 const columns = (db: Database) =>
@@ -10,7 +10,7 @@ const columns = (db: Database) =>
 describe("release lookups", () => {
   test("AC-6.2: when the upstream answered and when the lookup was made are kept apart, and all else round-trips", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations) db.exec(migration.sql);
+    for (const migration of migrations) applyMigrationSql(db, migration);
     const input = {
       runId: "run-1", source: { kind: "github", repository: "owner/my-app" }, sourceName: "owner/my-app",
       options: { includePrereleases: true, count: 2 }, fetchedAt: "2026-12-20T08:00:00.000Z", recordedAt: "2026-12-21T12:00:00.000Z",
@@ -23,7 +23,7 @@ describe("release lookups", () => {
 
   test("AC-6.3: migration 63 adds the table to an existing database, with an index for an item's list", () => {
     const db = new Database(":memory:");
-    for (const migration of migrations.filter((entry) => entry.version < 63)) db.exec(migration.sql);
+    for (const migration of migrations.filter((entry) => entry.version < 63)) applyMigrationSql(db, migration);
     expect(columns(db)).toEqual([]);
     db.exec(migrations.find((entry) => entry.version === 63)!.sql);
     expect(columns(db)).toEqual(expect.arrayContaining(["id", "issue_id", "run_id", "source_kind", "source_name", "options_json", "fetched_at", "recorded_at", "versions_json"]));

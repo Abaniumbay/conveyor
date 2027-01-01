@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { ConveyorStore } from "../../src/db/store";
 import {
   ContextSizeError,
@@ -413,7 +413,7 @@ describe("migration", () => {
     const old = new Database(file, { create: true });
     old.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
     for (const migration of migrations.filter((m) => m.version <= 5)) {
-      old.exec(migration.sql);
+      applyMigrationSql(old, migration);
       old.query("INSERT INTO schema_migrations VALUES (?, 'x')").run(migration.version);
     }
     old.close();

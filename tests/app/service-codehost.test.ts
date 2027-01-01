@@ -8,7 +8,7 @@ import { ConveyorService } from "../../src/app/service";
 import { ConfiguredStageRuntime, type RuntimeIssueContext, type SourceActionHandler } from "../../src/app/runtime";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { GitHubAdapter, type GitHubTransport } from "../../src/plugins/github/shared/adapter";
 import { githubPlugins } from "../support/plugins";
 import { CodeHostRegistry } from "../../src/codehost/registry";
@@ -56,7 +56,7 @@ async function setup(options: { legacyDatabase?: boolean } = {}) {
     const legacy = new Database(database, { create: true });
     legacy.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
     for (const migration of migrations) {
-      legacy.exec(migration.sql);
+      applyMigrationSql(legacy, migration);
       legacy.query("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)").run(migration.version, "2026-01-01T00:00:00.000Z");
     }
     legacy.exec(`
