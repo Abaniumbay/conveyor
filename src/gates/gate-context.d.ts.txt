@@ -1,0 +1,46 @@
+// The context a Conveyor gate function receives as its first argument (version 1).
+//
+// Import it in a TypeScript gate file:
+//
+//   import type { GateContext } from "./gate-context";
+//   export function finished({ todos }: GateContext, { maxOpen }: { maxOpen: number }) { ... }
+//
+// A gate only decides: it returns { pass: boolean, message?: string }. The context is a fresh copy
+// for every evaluation, holds no token, credential or environment value, and changing it has no effect.
+
+export declare const GATE_CONTEXT_VERSION: 1;
+
+export interface GateContext {
+  /** The shape of this context. A new number means a field changed incompatibly. */
+  version: 1;
+  /** The item: its number, title, body, source state and labels. */
+  issue: { id: string; number: number; url: string; title: string; body: string; state: string; labels: string[] };
+  /** The acceptance criteria in the order of the issue; `manual` is set for a criterion marked [Manual]. */
+  criteria: Array<{ id: string; text: string; manual: boolean }>;
+  /** The recorded test plan, or null when none is recorded. */
+  testPlan: {
+    cases: Array<{ id: string; criterionId: string; proves: string; boundary: string; setup: string; action: string; expected: string; kind: string }>;
+    constraints: { mustNotTouch: string[]; reuse: string[]; redLines: string[] };
+  } | null;
+  /** The todo list; empty when there is none. */
+  todos: Array<{ id: string; text: string; status: "pending" | "in_progress" | "done" | "skipped"; note?: string }>;
+  /** The tests linked to each criterion that has any. */
+  linkedTests: Array<{ criterionId: string; manual: boolean; tests: Array<{ name: string; file: string; line?: number; caseId?: string }> }>;
+  /** The item's children and the items it depends on. */
+  children: Array<{ id: string; number: number; title: string; state: string }>;
+  dependencies: Array<{ id: string; number: number; title: string; state: string }>;
+  /** The current change request, or null before one exists. */
+  change: { id: string; number: number; url: string; state: string; mergedAt: string | null } | null;
+  /** How the repository treats CI: required, advisory or disabled. */
+  ci: { mode: "required" | "advisory" | "disabled" };
+  /** The review findings, open and closed. */
+  findings: Array<{ id: string; author: string; state: string; path: string | null; line: number | null; body: string; type: string; priority: string | null }>;
+  /** The notes agents left on the item. */
+  notes: Array<{ id: string; kind: string; text: string; stage: string; author: string }>;
+  /** The stage the item is in and the stage it came from (null when it has not moved yet). */
+  stage: { current: string; previous: string | null };
+  /** The stages the item passed before, oldest first, each with its runs. */
+  earlierStages: Array<{ stage: string; runs: Array<{ id: string; kind: string; status: string; attempt: number }> }>;
+  /** The result of the last agent run on the item, or null. */
+  lastResult: unknown;
+}

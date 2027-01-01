@@ -773,6 +773,46 @@ const taskEntrySchema = z
   .extend(taskOverrideSchema.shape)
   .strict();
 
+/** The task name a function gate entry is compiled under: it names no registered task, the entry's `gate` names the function. */
+export const FUNCTION_GATE_TASK = "gate.function";
+
+/** `<file>#<function>`: a gate file in `<home>/scripts/` and the function it exports. */
+export const GATE_REFERENCE = /^([^#]+)#([^#]+)$/;
+
+const functionGateEntrySchema = z
+  .object({
+    id: identifierSchema,
+    gate: z.string().trim().regex(GATE_REFERENCE, "must be <file>#<function>, for example todos.js#finished"),
+    with: taskOverrideSchema.shape.with,
+    onFail: onFailSchema.optional(),
+  })
+  .strict();
+
+type TaskEntryData = z.output<typeof taskEntrySchema>;
+type ListEntryData = TaskEntryData & { gate?: string };
+
+/** An entry of a gate list: exactly one of a built-in task (`task`) or a JavaScript function (`gate`). */
+function listEntrySchema(allow: "task-or-gate" | "gate") {
+  return z.unknown().transform((value, context): ListEntryData => {
+    const fail = (message: string, path: PropertyKey[] = []) => {
+      context.addIssue({ code: "custom", message, path });
+      return z.NEVER;
+    };
+    if (typeof value !== "object" || value === null || Array.isArray(value)) return fail("entry must be an object");
+    const hasTask = "task" in value;
+    const hasGate = "gate" in value;
+    if (hasTask && hasGate) return fail('an entry names either "task" or "gate", not both');
+    if (!hasTask && !hasGate) return fail(allow === "gate" ? 'an entry must name a "gate"' : 'an entry must name a "task" or a "gate"');
+    if (hasTask && allow === "gate") return fail('an enter-gate entry names a "gate" (a function), not a "task"');
+    const parsed = hasGate ? functionGateEntrySchema.safeParse(value) : taskEntrySchema.safeParse(value);
+    if (!parsed.success) {
+      for (const issue of parsed.error.issues) context.addIssue({ code: "custom", message: issue.message, path: issue.path });
+      return z.NEVER;
+    }
+    return hasGate ? { ...parsed.data, task: FUNCTION_GATE_TASK } : (parsed.data as TaskEntryData);
+  });
+}
+
 /** A native (task-chain) stage: `actions` and `exit-gate`. */
 export const nativeStageSchema = z
   .object({
@@ -788,11 +828,33 @@ export const nativeStageSchema = z
     /** Settings for the stage's runs: `environment`, added to the repository's. */
     settings: stageSettingsSchema,
     childrenStartAt: identifierSchema.optional(),
+    /** Function gates that run once each time the item enters the stage, before its first action. */
+    "enter-gate": z.array(listEntrySchema("gate")).optional(),
     actions: z.array(taskEntrySchema),
-    "exit-gate": z.array(taskEntrySchema).min(1),
+    "exit-gate": z.array(listEntrySchema("task-or-gate")).min(1),
   })
   .strict()
-  .transform(({ "exit-gate": exitGate, ...stage }) => ({ ...stage, exitGate }));
+  .superRefine((stage, context) => {
+    // A function entry always has an id; it must not repeat the id of another entry of the stage.
+    const seen = new Map<string, string>();
+    const lists: Array<[string, Array<{ id?: string | undefined; task: string; gate?: string | undefined }>]> = [
+      ["enter-gate", stage["enter-gate"] ?? []], ["actions", stage.actions], ["exit-gate", stage["exit-gate"]],
+    ];
+    for (const [list, entries] of lists) {
+      for (const [index, entry] of entries.entries()) {
+        const id = entry.id ?? entry.task;
+        if (seen.has(id) && (entry.gate !== undefined || seen.get(id) === FUNCTION_GATE_TASK)) {
+          context.addIssue({ code: "custom", path: [list, index], message: `duplicate instance id "${id}" in stage` });
+        }
+        if (!seen.has(id)) seen.set(id, entry.gate === undefined ? entry.task : FUNCTION_GATE_TASK);
+      }
+    }
+  })
+  .transform(({ "exit-gate": exitGate, "enter-gate": enterGate, ...stage }) => ({
+    ...stage,
+    ...(enterGate && enterGate.length > 0 ? { enterGate } : {}),
+    exitGate,
+  }));
 
 /** Accepts a native (task-chain) or legacy (`run`) stage; mixing the two is an error. */
 const anyStageSchema = z.unknown().transform((value, context) => {
@@ -943,11 +1005,13 @@ const repositorySchema = z
                 /** `true` passes the stage through without running it; it stays in the stage list. */
                 skip: z.literal(true).optional(),
                 actions: z.record(identifierSchema, taskOverrideSchema).optional(),
+                "enter-gate": z.record(identifierSchema, taskOverrideSchema).optional(),
                 "exit-gate": z.record(identifierSchema, taskOverrideSchema).optional(),
               })
               .strict()
-              .transform(({ "exit-gate": exitGate, ...stage }) => ({
+              .transform(({ "exit-gate": exitGate, "enter-gate": enterGate, ...stage }) => ({
                 ...stage,
+                ...(enterGate ? { enterGate } : {}),
                 ...(exitGate ? { exitGate } : {}),
               })),
           )
@@ -1144,7 +1208,7 @@ export type PipelineStageConfig = ConveyorConfigData["pipelines"][string]["stage
 export type NativeStageConfig = z.output<typeof nativeStageSchema>;
 export type StageConfig = z.output<typeof stageSchema>;
 export type StageRunConfig = StageConfig["run"];
-export type TaskEntryConfig = z.output<typeof taskEntrySchema>;
+export type TaskEntryConfig = ListEntryData;
 export type TaskOverrideConfig = z.output<typeof taskOverrideSchema>;
 
 export function isNativeStage(stage: PipelineStageConfig): stage is NativeStageConfig {

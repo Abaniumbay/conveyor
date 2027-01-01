@@ -12,6 +12,7 @@ import { resolveMcpServers, stageAgents } from "../../config/mcp-servers";
 import { remoteAgentObstacles, remoteObstacles, resolveRunAccess, resolveStepImage, type PlacedStep } from "../../config/run-access";
 import { resolveStepServices } from "../../config/services";
 import { DEFAULT_RELAY_PORT } from "../../isolation/run-network";
+import { gateFileErrors } from "../../gates/check";
 import { comparePlans } from "../../tasks/compare-plans";
 import type { TaskRegistry } from "../../tasks/contract";
 import { createTaskRegistry } from "../../tasks/catalogue";
@@ -25,6 +26,8 @@ import { PLUGINS } from "../plugins";
 /** The check report: the hash, then the expanded plan of each compilable repository. */
 export async function checkConfig(configPath: string, registry?: TaskRegistry, home?: string): Promise<string> {
   const config = await loadConfig(configPath, registry, { ...(home ? { home } : {}), plugins: PLUGINS });
+  const gateErrors = home ? await gateFileErrors(config, home) : [];
+  if (gateErrors.length > 0) throw new ConfigError(["function gates cannot be used:", ...gateErrors.map((error) => `- ${error}`)].join("\n"));
   return checkReport(config);
 }
 
@@ -285,6 +288,11 @@ export const configCheck: Command = {
   async run(context) {
     const config = await loadCommandConfig(context);
     const errors = sandboxSetupErrors(config, context.paths.home);
+    const gateErrors = await gateFileErrors(config, context.paths.home);
+    if (gateErrors.length > 0) {
+      context.err(gateErrors.map((error) => `Error: ${error}`).join("\n"));
+      return EXIT.config;
+    }
     if (context.json) {
       const images = stepImages(config);
       printJson(context, { valid: errors.length === 0, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors, images, imageWarnings: imageWarnings(images) });

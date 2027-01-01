@@ -1,7 +1,7 @@
 import { DEPENDENCIES_TASK } from "../core/dependency-rule";
 import { createHash } from "node:crypto";
 
-import { isNativeStage, type ConveyorConfigData, type NativeStageConfig, type TaskEntryConfig, type TaskOverrideConfig } from "../config/schema";
+import { FUNCTION_GATE_TASK, isNativeStage, type ConveyorConfigData, type NativeStageConfig, type TaskEntryConfig, type TaskOverrideConfig } from "../config/schema";
 import { CAPTURED_KEYS, SNAPSHOT_KEYS, type CapturedKey, type SnapshotKey } from "./context";
 import type { Route, TaskDefinition, TaskKind, TaskRegistry } from "./contract";
 import { translateLegacyStage } from "./legacy";
@@ -16,6 +16,8 @@ export interface CompiledWait {
 export interface CompiledTask {
   id: string;
   task: string;
+  /** `<file>#<function>` of a function gate; absent on every built-in task. */
+  gate?: string;
   kind: TaskKind;
   /** True when this native exit gate also needs an operator approval. */
   manual?: boolean;
@@ -40,6 +42,8 @@ export interface CompiledStage {
   legacy: boolean;
   /** True when the repository skips this stage: it passes through without running (no actions, no gate). */
   skipped: boolean;
+  /** Function gates evaluated once each time the item enters the stage; absent when the stage has none. */
+  enterGate?: CompiledTask[];
   actions: CompiledTask[];
   exitGate: CompiledTask[];
 }
@@ -80,7 +84,7 @@ export class PlanError extends Error {
   }
 }
 
-type ListName = "actions" | "exit-gate";
+type ListName = "actions" | "exit-gate" | "enter-gate";
 type Guard = NonNullable<TaskEntryConfig["when"]>;
 
 const isSnapshotKey = (key: string): key is SnapshotKey => (SNAPSHOT_KEYS as readonly string[]).includes(key);
@@ -211,12 +215,14 @@ function compileStage(input: StageInput): CompiledStage {
 
   const seenIds = new Set<string>();
   const lists: Record<ListName, Entry[]> = {
+    "enter-gate": instanceIds(stage.enterGate ?? [], `${prefix}.enter-gate`, seenIds, errors),
     actions: instanceIds(stage.actions, `${prefix}.actions`, seenIds, errors),
     "exit-gate": instanceIds(stage.exitGate, `${prefix}.exit-gate`, seenIds, errors),
   };
 
   const overrideFor = new Map<string, TaskOverrideConfig>();
   const overrideGroups: Array<[ListName, Record<string, TaskOverrideConfig> | undefined]> = [
+    ["enter-gate", stageOverrides?.enterGate],
     ["actions", stageOverrides?.actions],
     ["exit-gate", stageOverrides?.exitGate],
   ];
@@ -231,8 +237,8 @@ function compileStage(input: StageInput): CompiledStage {
     }
   }
 
-  const compiled: Record<ListName, CompiledTask[]> = { actions: [], "exit-gate": [] };
-  for (const list of ["actions", "exit-gate"] as const) {
+  const compiled: Record<ListName, CompiledTask[]> = { "enter-gate": [], actions: [], "exit-gate": [] };
+  for (const list of ["enter-gate", "actions", "exit-gate"] as const) {
     for (const entry of lists[list]) {
       if (!guardHolds(entry.config.when, mode)) continue;
       const task = compileTask({ ...input, list, entry, override: overrideFor.get(`${list}:${entry.id}`) });
@@ -253,13 +259,14 @@ function compileStage(input: StageInput): CompiledStage {
     childrenStartAt: stage.childrenStartAt ?? null,
     legacy: false,
     skipped: false,
+    ...(compiled["enter-gate"].length === 0 ? {} : { enterGate: compiled["enter-gate"] }),
     actions: compiled.actions,
     exitGate: compiled["exit-gate"],
   };
 }
 
 /** Why an `onFail.return` cannot be the route of a gate, or null: it names the stage itself or an unknown one, or, for a stage-entry guard, a later one. */
-function returnRouteError(target: string, stageId: string, stageIds: readonly string[], definition: TaskDefinition<any, any, any>, origin: string): string | null {
+function returnRouteError(target: string, stageId: string, stageIds: readonly string[], definition: Pick<TaskDefinition<any, any, any>, "name" | "stageEntryGuard">, origin: string): string | null {
   if (target === stageId) return `onFail.return must name another stage, not "${stageId}"`;
   if (!stageIds.includes(target)) return `onFail.return names unknown stage "${target}"`;
   if (definition.stageEntryGuard && stageIds.indexOf(target) > stageIds.indexOf(stageId)) {
@@ -273,6 +280,7 @@ function compileTask(
 ): CompiledTask | undefined {
   const { config, registry, stageIds, stage, errors, list, entry, override } = input;
   const { path } = entry;
+  if (entry.config.gate !== undefined) return compileFunctionGate({ ...input, gate: entry.config.gate });
   const definition = registry.get(entry.config.task);
   if (!definition) {
     errors.push(`${path}: unknown task "${entry.config.task}"`);
@@ -332,6 +340,36 @@ function compileTask(
     writes: [...definition.writes],
     // What the run may change on the host is invalidated like the other loaded snapshots, so a later reader reloads it.
     invalidates: [...definition.invalidates, ...continuationLoads(definition, config).filter((key) => key !== "item" && !definition.invalidates.includes(key))],
+    implicitLoads: [],
+  };
+}
+
+/** A function gate: no registered task behind it, the service evaluates the named function without a job. */
+function compileFunctionGate(
+  input: StageInput & { list: ListName; entry: Entry; override: TaskOverrideConfig | undefined; gate: string },
+): CompiledTask {
+  const { config, stageIds, stage, errors, list, entry, override, gate } = input;
+  const onFail = override?.onFail ?? entry.config.onFail ?? null;
+  if (onFail && "return" in onFail) {
+    const origin = override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`;
+    const refused = returnRouteError(onFail.return, stage.id, stageIds, { name: gate }, origin);
+    if (refused) errors.push(`${entry.path}: ${refused}`);
+  }
+  if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
+    errors.push(`${entry.path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);
+  }
+  const defaults = config.settings.taskDefaults.wait;
+  return {
+    id: entry.id,
+    task: FUNCTION_GATE_TASK,
+    gate,
+    kind: "check",
+    with: (override?.with ?? entry.config.with ?? {}) as Record<string, unknown>,
+    wait: { timeoutMs: defaults.timeoutMs, pollMs: defaults.pollMs },
+    onFail,
+    reads: [],
+    writes: [],
+    invalidates: [],
     implicitLoads: [],
   };
 }
