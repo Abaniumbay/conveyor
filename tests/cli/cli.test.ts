@@ -3405,7 +3405,7 @@ describe("conveyor gate try", () => {
     });
     try {
       const codes: number[] = [];
-      for (const [kind, message] of [["passed", ""], ["failed", "2 open todos"], ["error", "boom"]]) {
+      for (const [kind, message] of [["passed", ""], ["failed", "2 open todos"], ["error", "boom"]] as const) {
         const result = await cli("gate", "try", "repo:9", "implementation", "todos", "--home", home);
         codes.push(result.code);
         expect(result.out).toContain(kind);
