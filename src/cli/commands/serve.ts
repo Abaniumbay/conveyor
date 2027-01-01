@@ -101,6 +101,13 @@ async function gateRuntime(home: string, config: ConveyorConfig): Promise<GateRu
   return new GateRuntime({ roots: gateRoots(home), timeoutMs: GATE_TIME_LIMIT_MS, runtime: config.settings.containerRuntime, graceMs: config.settings.interruptGraceMs });
 }
 
+/** Sandboxed agents reach the MCP endpoint through its socket; an Operator run always has that route, so a steering agent needs it too. */
+function needsMcpSocket(config: ConveyorConfig): boolean {
+  return Boolean(config.web.steering)
+    || Object.values(config.repositories).some((repository) => repository.agentEgress?.allowLoopbackMcp)
+    || Object.values(config.runners ?? {}).some((runner) => runner.type === "claude-code");
+}
+
 export const serve: Command = {
   name: "serve",
   summary: "run Conveyor in the foreground (the service unit runs this)",
@@ -182,8 +189,7 @@ export const serve: Command = {
       },
     });
     // Sandboxed agents reach the MCP endpoint (only) through this Unix socket via the sandbox bridge.
-    // An Operator run always has the MCP route, so a steering agent needs the socket too.
-    const mcpSocket = (config.web.steering || Object.values(config.repositories).some((repository) => repository.agentEgress?.allowLoopbackMcp) || Object.values(config.runners ?? {}).some((runner) => runner.type === "claude-code"))
+    const mcpSocket = needsMcpSocket(config)
       ? serveMcpSocket({ socket: mcpSocketPath(config.settings.artifacts), handler })
       : null;
     const dashboardUrl = config.web.publicUrl ?? server.url.href;

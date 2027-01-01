@@ -26,6 +26,12 @@ afterEach(async () => {
 // Source edits must be newer than the stop, which is recorded with the real clock.
 const laterThanStop = (): string => new Date(Date.now() + 86_400_000).toISOString();
 
+/** The settings a run that starts in a container on the coordinator needs, with the state files of a world rooted at `root`. */
+const coordinatorSettings = (root: string) => ({
+  containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" },
+  database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"),
+});
+
 describe("ConveyorService steering", () => {
   test("shows explicit MCP progress and the final report without raw harness activity", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-steering-service-"));
@@ -472,9 +478,7 @@ describe("ConveyorService steering", () => {
       hash: "config-hash",
       root,
       settings: {
-        containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" },
-        database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"),
-        workspaces: path.join(root, "worktrees"),
+        ...coordinatorSettings(root), workspaces: path.join(root, "worktrees"),
         artifacts: path.join(root, "artifacts"),
         interruptGraceMs: 100,
         reconcileIntervalMs: 1_000,
@@ -586,9 +590,7 @@ describe("ConveyorService steering", () => {
       hash: "config-hash",
       root,
       settings: {
-        containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" },
-        database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"),
-        workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
+        ...coordinatorSettings(root), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
         retries: { infrastructureAttempts: 5, usageLimitAttempts: "unlimited", minBackoff: 30_000, maxBackoff: 1_800_000 },
       },
       web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root } },

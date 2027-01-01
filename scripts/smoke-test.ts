@@ -198,6 +198,18 @@ class Supervisor {
   }
 }
 
+/** An executable stand-in for a program, in the folder the service's PATH names. */
+async function installTool(tools: string, name: string, script: string): Promise<void> {
+  await writeFile(path.join(tools, name), script);
+  await chmod(path.join(tools, name), 0o755);
+}
+
+/** The packaged gates start in a container on the coordinator: the operator names the engine. */
+async function enableContainerRuntime(home: string): Promise<void> {
+  const entry = path.join(home, "config/conveyor.yaml");
+  await writeFile(entry, (await Bun.file(entry).text()).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
+}
+
 async function main(): Promise<void> {
   const dist = path.resolve(argument("dist"));
   const target = argument("target", "linux-x64");
@@ -247,8 +259,7 @@ async function main(): Promise<void> {
       "items: github", "code: github", "ci: { mode: disabled }", "address: owner/app", `folder: ${repository}`,
     ].join("\n"));
     // The packaged gates start in a container on the coordinator: the operator names the engine.
-    const entry = path.join(home, "config/conveyor.yaml");
-    await writeFile(entry, (await Bun.file(entry).text()).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
+    await enableContainerRuntime(home);
     const checked = await run("config", "check", "--home", home);
     check(checked.code === 0 && checked.stdout.includes("Repository app"), `config check compiles the packaged stages: ${checked.stderr.trim()}`);
     const doctor = await run("doctor", "--home", home, "--json");
@@ -266,12 +277,9 @@ async function main(): Promise<void> {
     }
 
     // A steering agent: its harness is a stand-in for Codex that drives the packaged MCP server.
-    await writeFile(path.join(tools, "codex"), FAKE_CODEX);
-    await chmod(path.join(tools, "codex"), 0o755);
-    await writeFile(path.join(tools, "docker"), FAKE_ENGINE);
-    await chmod(path.join(tools, "docker"), 0o755);
-    await writeFile(path.join(tools, "gh"), FAKE_GH);
-    await chmod(path.join(tools, "gh"), 0o755);
+    await installTool(tools, "codex", FAKE_CODEX);
+    await installTool(tools, "docker", FAKE_ENGINE);
+    await installTool(tools, "gh", FAKE_GH);
     const port = await freePort();
     await mkdir(path.join(work, "workspace"), { recursive: true });
     await writeFile(path.join(home, "config/smoke.md"), "You are a smoke test.\n");

@@ -33,6 +33,9 @@ const probe = () => ({
 `;
 const serviceProbe = (canary: string) => ({ nspid: [expect.stringMatching(/^\d+$/)], home: process.env.HOME, netns: readlinkSync("/proc/self/ns/net"), canary });
 
+/** The root settings that give the coordinator a container engine and an image for the runs that start there. */
+const CONTAINER_SETTINGS = "\n  containerRuntime: { engine: podman }\n  image: { reference: example.com/app:1 }";
+
 describe("ConfiguredStageRuntime", () => {
   test("runs configured producer and independent verifier with scoped MCP and journals usage", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-runtime-"));
@@ -72,9 +75,7 @@ settings:
   database: ${root}/db.sqlite
   logs: ${root}/logs
   workspaces: ${root}/workspaces
-  artifacts: ${root}/artifacts
-  containerRuntime: { engine: podman }
-  image: { reference: example.com/app:1 }
+  artifacts: ${root}/artifacts${CONTAINER_SETTINGS}
   # A check script gets only what the configuration lists; EVIDENCE_CAPTURE is the service's.
   environment: { PATH: , EVIDENCE_CAPTURE: , CANARY_PATH: }
   httpsHosts: [root.example.com]

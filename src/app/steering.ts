@@ -434,8 +434,6 @@ export class Steering {
         stopExplanation: { itemId: issueId, stopId },
         toolNameGuidance: harness.profile.toolNameGuidance,
       });
-      // Starts in a container on the coordinator; without a runtime and an image the run fails here and starts nothing.
-      const container = coordinatorContainer(config, {}, { label: "A stop-explanation run", signal: controller.signal, mcpContext: mcpContextFile(lease.configuration.args) });
       timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
       const result = await harness.run({
         command: runner.command,
@@ -451,8 +449,7 @@ export class Steering {
         automaticApprovals: harness.profile.sandbox === "runner" && "automaticApprovals" in runner ? runner.automaticApprovals : false,
         ...(harness.profile.optionalShell ? { shell: false as const } : {}),
         mcp: lease.configuration,
-        container,
-        ...this.#operatorEgress(runner, container),
+        ...this.#operatorLaunch(runner, "A stop-explanation run", controller.signal, lease.configuration.args),
         timeoutMs,
         interruptGraceMs: config.settings.interruptGraceMs,
         signal: controller.signal,
@@ -509,10 +506,12 @@ export class Steering {
    * The network route a sandboxed harness's Operator run needs to reach Conveyor's tools. It never
    * depends on a repository's `agentEgress`: an Operator run belongs to no repository.
    */
-  #operatorEgress(runner: HarnessRunnerConfig, container?: AgentContainer): { egress?: EgressInput } {
-    // A container has no route to Conveyor's tools but the run network's.
+  #operatorLaunch(runner: HarnessRunnerConfig, label: string, signal: AbortSignal, mcpArgs: readonly string[], ownLaunch = false): { container?: AgentContainer; egress?: EgressInput } {
+    // Starts in a container on the coordinator (a service given its own Operator runner has its own launch); without a
+    // runtime and an image the run fails here and starts nothing. The container has no route to Conveyor's tools but the run network's.
+    const container = ownLaunch ? undefined : coordinatorContainer(this.#deps.config, {}, { label, signal, mcpContext: mcpContextFile(mcpArgs) });
     if (!container && !this.#deps.harnesses[runner.type]?.profile.relayAlways) return {};
-    return { egress: operatorEgress(this.#deps.config, runner) };
+    return { ...(container ? { container } : {}), egress: operatorEgress(this.#deps.config, runner) };
   }
 
   /** The steering agent's harness, unless the service was given its own Operator runner. */
@@ -542,8 +541,6 @@ export class Steering {
       // A service given its own Operator runner may have no harness for the type; its guidance is then the neutral one.
       const toolNameGuidance = this.#deps.harnesses[runner.type]?.profile.toolNameGuidance;
       lease = await this.#deps.lease(runId, workspace, agent.tasks, { toolNameGuidance });
-      // Starts in a container on the coordinator (a service given its own Operator runner has its own launch); without a runtime and an image the run fails here and starts nothing.
-      const container = this.#deps.runSteering ? undefined : coordinatorContainer(config, {}, { label: "The Operator", signal, mcpContext: mcpContextFile(lease.configuration.args) });
       const instructions = await readFile(agent.instructions, "utf8");
       const result = await steer({
         command: runner.command, runner,
@@ -568,8 +565,7 @@ export class Steering {
         ...(agent.workspaceAccess === "confined" ? { filesystem: "scratch" as const } : {}),
         automaticApprovals: runner.automaticApprovals ?? false,
         mcp: lease.configuration,
-        ...(container ? { container } : {}),
-        ...this.#operatorEgress(runner, container),
+        ...this.#operatorLaunch(runner, "The Operator", signal, lease.configuration.args, Boolean(this.#deps.runSteering)),
         interruptGraceMs: config.settings.interruptGraceMs,
         signal,
       });

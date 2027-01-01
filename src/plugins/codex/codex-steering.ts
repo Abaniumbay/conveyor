@@ -3,13 +3,13 @@ import { existsSync } from "node:fs";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { localBackend } from "../../execution/local";
-import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import { superviseProcess } from "../../execution/supervise";
 import type { ExecutionProcess, PreparedExecution } from "../../execution/types";
 import { prepareCodexRun, type CodexRoute } from "./routing";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { codexJob } from "./launch";
-import { CodexRunnerError, cleanupCodexRun, withCleanupError } from "./codex";
-import { assertContainerStarted, removalFailure } from "../../isolation/agent-container";
+import { CodexRunnerError, cleanupCodexRun, codexContainerLaunch, superviseCodexRun, withCleanupError } from "./codex";
+import { assertContainerStarted } from "../../isolation/agent-container";
 import { EMPTY_USAGE } from "../../runner/result";
 import type { SteeringRunInput, SteeringRunResult } from "../../harness/types";
 
@@ -123,9 +123,8 @@ export async function runCodexSteering(
   try {
     const confined = input.filesystem === "scratch";
     const agentWorkspace = confined ? scratch.path : workspace;
-    // A container's network is the run network's holder: without a policy it only has empty allowlists, and the relay still hosts the login.
-    const egress = runInput.egress ?? (input.container ? { httpsHosts: [] } : undefined);
-    const codex = await prepareCodexRun({ artifactsDirectory, workspace: agentWorkspace, variables: input.env, egress, containerized: Boolean(input.container) });
+    const launch = codexContainerLaunch(input.container, runInput.sandbox, runInput.egress);
+    const codex = await prepareCodexRun({ artifactsDirectory, workspace: agentWorkspace, variables: input.env, egress: launch.egress, containerized: Boolean(input.container) });
     route = codex.route;
     promoteAuth = codex.promoteAuth;
     const environment = codex.environment;
@@ -147,9 +146,7 @@ export async function runCodexSteering(
       artifactsDirectory,
       programVariables: input.programVariables,
       route,
-      egress,
-      privateTmp: !input.container && runInput.sandbox === "danger-full-access",
-      container: input.container,
+      ...launch,
       filesystem: {
         command: input.command,
         env: resolvedEnvironment,
@@ -187,18 +184,10 @@ export async function runCodexSteering(
   });
   const stderrPromise = new Response(child.stderr).text();
 
-  let exit: SupervisedExit;
-  let cleanupError: string | undefined;
-  let removal: Error | undefined;
-  try {
-    exit = await superviseProcess(child, input);
-  } finally {
-    removal = await removalFailure(prepared);
-    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
-  }
+  const { exit, cleanupError } = await superviseCodexRun(
+    () => superviseProcess(child, input), prepared, { artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth },
+  );
   const { exitCode, timedOut, interrupted } = exit;
-  // A container that may still run must not look finished: its removal failure is the run's failure.
-  if (removal) throw withCleanupError(removal, cleanupError);
   const [{ raw, invalidLine }, stderr] = await Promise.all([stdout, stderrPromise]);
   const detail = [stderr.trim(), ...errors].filter(Boolean).join("\n");
 

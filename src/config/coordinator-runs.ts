@@ -4,7 +4,7 @@
 
 import type { ConveyorConfig } from "./load";
 import { resolveAgentImage, resolveStepImage } from "./run-access";
-import { isNativeStage } from "./schema";
+import { isNativeStage, type PipelineStageConfig } from "./schema";
 
 /** One run that starts in a container on the coordinator. */
 export interface CoordinatorRun {
@@ -14,30 +14,36 @@ export interface CoordinatorRun {
   image: boolean;
 }
 
+type Add = (label: string, image: boolean) => void;
+
+/** The runs of one stage of one repository's pipeline. */
+function stageRuns(config: ConveyorConfig, repositoryId: string, stage: PipelineStageConfig, add: Add): void {
+  const at = { repositoryId, stageId: stage.id };
+  if (isNativeStage(stage)) {
+    for (const entry of [...(stage.enterGate ?? []), ...stage.exitGate]) {
+      if (entry.gate !== undefined) add(`the function gate ${entry.id ?? entry.gate} of stage ${stage.id} (repository ${repositoryId})`, resolveStepImage(config, at, undefined) !== undefined);
+    }
+    return;
+  }
+  const image = resolveAgentImage(config, at) !== undefined;
+  if (stage.run.type === "agent") add(`the legacy agent stage ${stage.id} (repository ${repositoryId})`, image);
+  for (const checkId of [stage.enterCheck, stage.exitCheck]) {
+    if (checkId !== undefined && config.checks[checkId]) add(`the legacy verifier check ${checkId} (stage ${stage.id}, repository ${repositoryId})`, image);
+  }
+}
+
 /** Every run kind the configuration has that starts in a container on the coordinator. */
 export function coordinatorRuns(config: ConveyorConfig): CoordinatorRun[] {
   const runs: CoordinatorRun[] = [];
-  const add = (label: string, image: boolean) => {
+  const add: Add = (label, image) => {
     if (!runs.some((run) => run.label === label)) runs.push({ label, image });
   };
   const steering = config.web?.steering;
   if (steering) add(`the Operator and stop-explanation runs (steering agent ${steering.agent})`, resolveAgentImage(config, {}) !== undefined);
   for (const [repositoryId, repository] of Object.entries(config.repositories)) {
     if (repository.settings?.baseTests) add(`the base tests of repository ${repositoryId} (settings.baseTests)`, resolveStepImage(config, { repositoryId }, undefined) !== undefined);
-    const stages = config.pipelines[repository.pipeline ?? ""]?.stages ?? [];
-    for (const stage of stages) {
-      if (repository.overrides?.stages?.[stage.id]?.skip) continue;
-      const at = { repositoryId, stageId: stage.id };
-      if (isNativeStage(stage)) {
-        for (const entry of [...(stage.enterGate ?? []), ...stage.exitGate]) {
-          if (entry.gate !== undefined) add(`the function gate ${entry.id ?? entry.gate} of stage ${stage.id} (repository ${repositoryId})`, resolveStepImage(config, at, undefined) !== undefined);
-        }
-        continue;
-      }
-      if (stage.run.type === "agent") add(`the legacy agent stage ${stage.id} (repository ${repositoryId})`, resolveAgentImage(config, at) !== undefined);
-      for (const checkId of [stage.enterCheck, stage.exitCheck]) {
-        if (checkId !== undefined && config.checks[checkId]) add(`the legacy verifier check ${checkId} (stage ${stage.id}, repository ${repositoryId})`, resolveAgentImage(config, at) !== undefined);
-      }
+    for (const stage of config.pipelines[repository.pipeline ?? ""]?.stages ?? []) {
+      if (!repository.overrides?.stages?.[stage.id]?.skip) stageRuns(config, repositoryId, stage, add);
     }
   }
   return runs;

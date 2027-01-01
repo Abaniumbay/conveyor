@@ -191,6 +191,17 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
     return egress ? { egress } : {};
   }
 
+  /**
+   * The container and network route of a legacy agent or verifier run. It starts in a container on the coordinator; without a
+   * runtime and an image the run fails here and starts nothing.
+   */
+  private legacyLaunch(runner: { controlPlaneHosts?: string[] | undefined }, agentId: string, stageId: string, label: string, mcpArgs: readonly string[]) {
+    const container = coordinatorContainer(this.config, { repositoryId: this.context.repository.id, stageId }, {
+      label, signal: this.signal, mcpContext: mcpContextFile(mcpArgs),
+    });
+    return { container, ...this.egressInput(runner, agentId, stageId, true) };
+  }
+
   private configuredStatuses(stageId: string): {
     allowedSuccessStatuses: string[];
     allowedFailureStatuses: string[];
@@ -302,10 +313,6 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           toolNameGuidance: harness.profile.toolNameGuidance,
         });
         try {
-          // Starts in a container on the coordinator; without a runtime and an image the run fails here and starts nothing.
-          const container = coordinatorContainer(this.config, { repositoryId: this.context.repository.id, stageId: stage.id }, {
-            label: `The legacy agent stage ${stage.id}`, signal: this.signal, mcpContext: mcpContextFile(lease.configuration.args),
-          });
           const instructions = await readFile(agent.instructions, "utf8");
           result = await produce({
             command: runner.command,
@@ -336,8 +343,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
               agent.workspaceAccess === "read-only" ? "read-only" : runner.sandbox ?? "read-only",
             automaticApprovals: runner.automaticApprovals ?? false,
             mcp: lease.configuration,
-            container,
-            ...this.egressInput(runner, stage.run.agent, stage.id, true),
+            ...this.legacyLaunch(runner, stage.run.agent, stage.id, `The legacy agent stage ${stage.id}`, lease.configuration.args),
             interruptGraceMs: this.config.settings.interruptGraceMs,
             ...(this.signal ? { signal: this.signal } : {}),
             onEvent: (event) => {
@@ -440,10 +446,6 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         actor: this.agentActor(definition.verifier),
         toolNameGuidance: harness.profile.toolNameGuidance,
       });
-      // Starts in a container on the coordinator; without a runtime and an image the run fails here and starts nothing.
-      const container = coordinatorContainer(this.config, { repositoryId: this.context.repository.id, stageId: context.stageId }, {
-        label: `The legacy verifier check ${checkId}`, signal: this.signal, mcpContext: mcpContextFile(lease.configuration.args),
-      });
       const instructions = await readFile(agent.instructions, "utf8");
       const result = await check({
         command: runner.command,
@@ -475,9 +477,8 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         sandbox: "read-only",
         automaticApprovals: false,
         mcp: lease.configuration,
-        container,
         ...agentRunVariables(this.config, { runId, repositoryId: this.context.repository.id, itemId: String(issue.id), stageId: context.stageId, agentId: definition.verifier }),
-        ...this.egressInput(runner, definition.verifier, context.stageId, true),
+        ...this.legacyLaunch(runner, definition.verifier, context.stageId, `The legacy verifier check ${checkId}`, lease.configuration.args),
         interruptGraceMs: this.config.settings.interruptGraceMs,
         ...(this.signal ? { signal: this.signal } : {}),
         onEvent: (event) => {
