@@ -162,6 +162,12 @@ function rerunRefusal(run: CiRun): { status: string; reason: string } | null {
   return null;
 }
 
+/** The handover section that lists the failed-check returns of earlier stops; empty when there are none. */
+function earlierReturnLines(earlier: readonly RecoveryAttempt[]): string[] {
+  if (earlier.length === 0) return [];
+  return [["Earlier failed-check returns:", ...earlier.map((attempt, index) => `${index + 1}. ${attempt.createdAt} ${attempt.evidence}`)].join("\n")];
+}
+
 /** The recovery of completed stops. */
 export class Recovery {
   readonly #deps: RecoveryDeps;
@@ -476,7 +482,7 @@ export class Recovery {
       attempts.length === 0
         ? "Attempted recovery: nothing was attempted."
         : ["Attempted recovery:", ...attempts.map((attempt, index) => `${index + 1}. ${attempt.createdAt} ${attempt.action}: ${attempt.evidence}`)].join("\n"),
-      ...(earlier.length > 0 ? [["Earlier failed-check returns:", ...earlier.map((attempt, index) => `${index + 1}. ${attempt.createdAt} ${attempt.evidence}`)].join("\n")] : []),
+      ...earlierReturnLines(earlier),
       ...(scope && scope.unavailable.length > 0 ? [`Logs unavailable: ${scope.unavailable.join("; ")}`] : []),
       `Choices: ${choices ?? [
         ...(questions.length > 0 ? ["answer the open question"] : []),
