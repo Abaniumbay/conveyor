@@ -162,7 +162,7 @@ export async function applyStageTransition(
   const stageResult = input.result.result?.stageResult;
   const detail = input.result.kind === "advance"
     ? {
-        reason: stageResult?.summary ?? `Completed ${input.result.stageId}`,
+        reason: stageResult?.summary ?? input.result.note ?? `Completed ${input.result.stageId}`,
         requiredFixes: [],
         resultStatus: stageResult?.status ?? null,
         actor: input.actor ?? null,

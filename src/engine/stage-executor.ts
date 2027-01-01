@@ -145,7 +145,7 @@ const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | 
 
 type List = "actions" | "exit-gate";
 type Step =
-  | { kind: "pass" }
+  | { kind: "pass"; /** What a passing exit-gate check says about itself, for the stage's history line. */ note?: string }
   | { kind: "aborted" }
   | { kind: "pending"; wakeAt: string | null }
   | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined; facts?: StopFacts | undefined };
@@ -296,6 +296,7 @@ export class StageExecutor {
   async #gate(run: Run): Promise<StageOutcome | null> {
     const { journal } = this.#o;
     const tasks = run.stage.exitGate;
+    const notes: string[] = [];
     // Entering (or re-entering after a park) the gate: nothing it reads is trusted.
     markStale(run.context, tasks.flatMap((task) => snapshotReads(task.reads)));
     this.#persist(run, tasks[0]?.id ?? run.stage.id);
@@ -327,6 +328,7 @@ export class StageExecutor {
     return {
       kind: "advance", stageId: run.stage.id, nextStageId: next?.id ?? null, result: run.context.legacy ?? null,
       feedbackCycles: run.cursor.attempt - 1,
+      ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
     };
   }
 
@@ -482,7 +484,8 @@ export class StageExecutor {
         const next = tasks[tasks.findIndex((t) => t.id === task.id) + 1];
         await this.#moveTo(run, { list: next ? "actions" : "exit-gate", taskInstanceId: next?.id ?? null });
       }
-      return { kind: "pass" };
+      const note = list === "exit-gate" ? (result.output as { note?: unknown } | null | undefined)?.note : undefined;
+      return typeof note === "string" && note !== "" ? { kind: "pass", note } : { kind: "pass" };
     }
     if (result.status === "fail") {
       // A failing act may still have produced the envelope its outcome reports.
@@ -526,7 +529,7 @@ export class StageExecutor {
   ): Promise<StageOutcome | null> {
     const { journal, settings } = this.#o;
     const { stage, cursor } = run;
-    const route = resolveRoute(failure.route, task.onFail, list);
+    const route = resolveRoute(failure.route, task.onFail, list, this.#o.registry.get(task.task)?.defaultOnFail);
     const where = `${stage.id}: ${task.id} failed`;
     const finish = async (outcome: StageOutcome, note: string): Promise<StageOutcome> => {
       journal.clearCursor(run.input.issueId, run.epoch);

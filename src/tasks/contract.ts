@@ -149,6 +149,11 @@ export interface TaskDefinition<C = unknown, I = unknown, D = unknown> {
   observesExternal?: true;
   /** Checks only: permits asking an external system once, idempotently, to redo work it lost (a cancelled CI run), without writing context. */
   requestsRerun?: true;
+  /**
+   * Checks only: the route of this check's failure, and of its wait running out, when the entry names no `onFail`: it takes the place
+   * of the route the result names and of the list's default, while an `onFail` still decides.
+   */
+  defaultOnFail?: Route;
   /** Tools only: whether the tool changes external state. */
   mutating?: boolean;
   /** Tools only: false when the tool is state-idempotent (upsert/delete), so the dispatcher runs every call instead of replaying a journaled response. */
@@ -202,6 +207,7 @@ export function defineGroup<D>(group: string, definitions: TaskDefinition<any, a
     }
     const misused = CHECK_ONLY_FLAGS.find(([flag]) => def[flag] && def.kind !== "check");
     if (misused) throw new Error(`${where}: only a check may ${misused[1]}`);
+    if (def.defaultOnFail && def.kind !== "check") throw new Error(`${where}: only a check may have a default route for its failure`);
     if (def.kind === "act") {
       const bad = def.writes.filter((key) => !isCapturedKey(key));
       if (bad.length > 0) {
