@@ -762,7 +762,7 @@ const taskOverrideSchema = z
   })
   .strict();
 
-const taskEntrySchema = z
+export const taskEntrySchema = z
   .object({
     id: identifierSchema.optional(),
     task: identifierSchema,
@@ -779,7 +779,7 @@ export const FUNCTION_GATE_TASK = "gate.function";
 /** `<file>#<function>`: a gate file in `<home>/scripts/` and the function it exports. */
 export const GATE_REFERENCE = /^([^#]+)#([^#]+)$/;
 
-const functionGateEntrySchema = z
+export const functionGateEntrySchema = z
   .object({
     id: identifierSchema,
     gate: z.string().trim().regex(GATE_REFERENCE, "must be <file>#<function>, for example todos.js#finished"),

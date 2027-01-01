@@ -205,6 +205,10 @@ Explain an item's stage, its concrete blocker and the recovery actions available
 
 List an item's stage transitions, oldest first.
 
+### `conveyor gate try <item> <stage> <gate>`
+
+Run one configured function gate on an item's current state and print the result; nothing is recorded or moved.
+
 ### `conveyor item logs <item>`
 
 Print an item's run history (agent events, tool calls, checks), optionally following it.

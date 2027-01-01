@@ -216,3 +216,25 @@ describe("docs: the user namespace of a Podman container", () => {
     expect(await readFile(path.join(import.meta.dir, "../../docs/workers.md"), "utf8")).toMatch(/the pod check/);
   });
 });
+
+/** The top-level keys the shipped declaration names in its GateContext interface. */
+function declaredKeys(text: string): string[] {
+  const body = /export interface GateContext \{([\s\S]*?)\n\}/.exec(text)?.[1] ?? "";
+  return [...body.matchAll(/^ {2}(\w+)\??:/gm)].map((match) => match[1]!);
+}
+
+describe("docs/configuration.md function gates", () => {
+  test("documents function gates and every context field", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const spec = await readFile(path.join(import.meta.dir, "../../SPEC.md"), "utf8");
+    const declaration = await readFile(path.join(import.meta.dir, "../../src/gates/gate-context.d.ts.txt"), "utf8");
+    for (const phrase of ["enter-gate", "exit-gate", "<file>#<function>", "<home>/scripts/", "JavaScript", "TypeScript", "{ pass: boolean", "10 seconds", "no network", "no environment variables", "defaults to `retry`", "enter-gate to `stop`", "overrides.stages", "conveyor config check", "conveyor gate try", "The context (version 1)"]) {
+      expect(text).toContain(phrase);
+    }
+    for (const key of declaredKeys(declaration)) expect(text).toContain(`\`${key}\``);
+    expect(declaration).toContain("version: 1");
+    expect(spec).toContain("Function gates");
+    expect(spec).toContain("enter-gate");
+    expect(spec).toContain("exit-gate");
+  });
+});

@@ -13,6 +13,8 @@ import { parse, stringify } from "yaml";
 
 import type { CiChange, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import { ConveyorService } from "../../src/app/service";
+import { gateRoots } from "../../src/gates/files";
+import { GateRuntime } from "../../src/gates/runtime";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { loadConfig } from "../../src/config/load";
@@ -293,12 +295,14 @@ export function renamedStages<T extends RenamableStage>(stages: readonly T[], re
   }));
 }
 
+export interface FunctionGateStage { scripts: Record<string, string>; enter?: unknown[]; exit: unknown[] }
+
 /** The parts of a stage entry a rename reads: the references a task carries are `with.after` and `onFail.return`. */
 interface RenamableTask { with?: { after?: unknown; [key: string]: unknown }; onFail?: { return?: unknown; [key: string]: unknown }; [key: string]: unknown }
 interface RenamableStage { id: string; actions?: RenamableTask[]; "exit-gate"?: RenamableTask[] }
 
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean }): Promise<unknown[]> {
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean; functionGates?: FunctionGateStage }): Promise<unknown[]> {
   const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
     // The check goes first in review's exit gate, so a failure of it is the one that decides.
     options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
@@ -309,8 +313,9 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   const audit = { ...quality, id: "audit", "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: "polish" } }] };
   // A script stage of its own after the merge, ahead of the deployment: it checks and replays safely.
   const preflight = { ...quality, id: "preflight", actions: [{ id: "preflightScript", task: "script.run", with: { script: "./stages/verify.ts", recovery: "replay-safe" } }], "exit-gate": [{ id: "preflighted", task: "script.succeeded", with: { run: "preflightScript" }, onFail: { stop: "needs-intervention" } }] };
+  const gated = options.functionGates ? { ...quality, id: "gated", ...(options.functionGates.enter ? { "enter-gate": options.functionGates.enter } : {}), "exit-gate": options.functionGates.exit } : null;
   const stages = packaged.flatMap((stage) => stage.id === "review"
-    ? [...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
+    ? [...(gated ? [gated] : []), ...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
     : stage.id === "deploy" && options.preflightBeforeDeploy ? [preflight, stage] : [stage]);
   const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
   return options.renameStages ? renamedStages(withChecks as RenamableStage[], options.renameStages) : withChecks;
@@ -364,9 +369,9 @@ async function writeAliasedProviders(directory: string, aliases: Readonly<Record
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
-  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean;
+  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage;
 }): Promise<string> {
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy ? await stagesWith(options) : null;
+  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy || options.functionGates ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeAliasedProviders(directory, options.approvalAliases);
   await writeFile(entrypoint, [
@@ -521,6 +526,10 @@ export interface DeliveryWorldOptions {
   approvalAliases?: Readonly<Record<string, string>>;
   /** Called with the name of every read the fake code host answers (`getChange`, ...), as it is made. */
   onHostCall?: (method: string) => void | Promise<void>;
+  /** Puts a stage `gated` (no actions) before review with these function gates; `scripts` are written to `<home>/scripts`. */
+  functionGates?: FunctionGateStage;
+  /** The todo list the implementation agent sets on its `count`th run (default: one finished todo, set on the first run). */
+  implementationTodos?: (event: { count: number }) => ReadonlyArray<{ id: string; text: string; status: "pending" | "in_progress" | "done" }> | undefined;
   /** Called as the driver executes `stage`, `count` being how many times it has executed it. */
   onExecute?: (event: HookEvent) => void | Promise<void>;
 }
@@ -576,6 +585,10 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
 
   const scriptLog = path.join(root, "scripts.log");
   await writeOperatorScripts(root, scriptLog, options);
+  if (options.functionGates) {
+    await mkdir(path.join(root, "scripts"), { recursive: true });
+    for (const [name, source] of Object.entries(options.functionGates.scripts)) await writeFile(path.join(root, "scripts", name), source);
+  }
   const { named, packagedOf } = stageNames(options);
 
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
@@ -744,6 +757,8 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       } else if (packagedOf(stage) === "implementation") {
         implementationRuns += 1;
         await closeFindings();
+        const todos = options.implementationTodos ? options.implementationTodos({ count: implementationRuns }) : implementationRuns === 1 ? [{ id: "t1", text: "Implement the feature", status: "done" as const }] : undefined;
+        if (todos) await tool("todo.set", { items: todos }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
         if (implementationRuns === 1) {
           // kaveh: writes a failing-test claim before Conveyor creates the change.
           await writeFile(path.join(input.workspace, "feature.txt"), "feature\n");
@@ -838,6 +853,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
       plugins,
       harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
       codeHosts: new CodeHostRegistry().register("github", host),
+      gates: new GateRuntime({ roots: gateRoots(root), timeoutMs: 10_000 }),
       ...(options.waitEvents ? { waitEvents: options.waitEvents } : {}),
     });
     if (!options.publicLifecycle) {

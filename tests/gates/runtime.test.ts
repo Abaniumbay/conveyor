@@ -91,7 +91,7 @@ describe.skipIf(unavailable !== null)("gate runtime", () => {
           }
           export function readsEnv() { return { pass: true, message: String(process.env.CONVEYOR_TEST_SECRET) + Object.keys(process.env).join(",") }; }
           export function readsHostProcess(_context, { pid }) { return { pass: true, message: readFileSync("/proc/" + pid + "/environ", "utf8") + readFileSync("/proc/" + pid + "/cmdline", "utf8") }; }
-          export function signalsHost(_context, { pid }) { process.kill(pid, "SIGUSR2"); process.kill(process.ppid, "SIGUSR2"); return { pass: true, message: "signalled" }; }
+          export function signalsHost(_context, { pid }) { process.kill(pid, "SIGUSR2"); process.kill(Number(process["ppid"]), "SIGUSR2"); return { pass: true, message: "signalled" }; }
         `,
       });
       const results = [

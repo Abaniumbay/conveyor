@@ -11,7 +11,7 @@ import { z } from "zod";
 import { GLOBAL_OPTIONS, type Command } from "../src/cli/command";
 import { COMMANDS } from "../src/cli/main";
 import { BUILTIN_FILES } from "../src/config/builtin";
-import { configSchema, nativeStageSchema } from "../src/config/schema";
+import { configSchema, functionGateEntrySchema, nativeStageSchema, taskEntrySchema } from "../src/config/schema";
 import type { Plugin } from "../src/core/plugins";
 import { EVENT_CATALOGUE } from "../src/events/catalogue";
 import { PLUGINS } from "../src/plugins";
@@ -112,6 +112,12 @@ export function publicSurface(sources: SurfaceSources = defaultSources()): strin
     for (const key of inputKeys(plugin.configSchema)) lines.add(`config ${section[plugin.role]}.<name>.${key}`);
   }
   for (const key of inputKeys(sources.stage)) lines.add(`config stages[].${key}`);
+  // The entries of a gate list are normalised by a transform, so their keys are read from the two entry shapes.
+  for (const list of ["enter-gate", "exit-gate"]) {
+    // An enter-gate names only functions; an exit-gate names a task or a function.
+    const keys = list === "enter-gate" ? inputKeys(functionGateEntrySchema) : [...inputKeys(taskEntrySchema), ...inputKeys(functionGateEntrySchema)];
+    for (const key of keys) lines.add(`config stages[].${list}[].${key}`);
+  }
   for (const file of sources.builtinFiles) lines.add(`builtin ${file}`);
   for (const label of sources.labels) lines.add(`label ${label}`);
   return [...lines].sort();
