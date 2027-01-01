@@ -173,7 +173,7 @@ export function disabled(line: string): boolean {
   const condition = conditional
     ? /\.skipIf\((.*?)\)\s*\(/.exec(line)?.[1] ?? ""
     : /(?:^|[=(,]\s*)\(?([^?]+?)\)?\s*\?\s*(?:describe|test|it)/.exec(line)?.[1] ?? "";
-  const probe = /\b(?:bwrapUnavailable\w*|unavailable\w*|unusable\w*|\w*[rR]eason\w*|podman|asRoot|realPi|busybox)\b|Bun\.which\(|process\.getuid\?\.\(\) === 0|existsSync\(\w+\)/.test(condition);
+  const probe = /\b(?:unavailable\w*|unusable\w*|\w*[rR]eason\w*|podman|asRoot|realPi|busybox)\b|Bun\.which\(|process\.getuid\?\.\(\) === 0|existsSync\(\w+\)/.test(condition);
   return !probe || /\bprocess\.env\b|\benv\.|\b(?:true|false)\b/.test(condition) || condition.trim() === "";
 }
 const DISABLED = lineRule((line) => disabled(line));
@@ -229,7 +229,6 @@ const REQUIRED_TOKENS: Record<string, Array<{ any: string[]; times?: number }>> 
   "app/awaiting-source-start.test.ts": [{ any: ["deliveryWorld("], times: 3 }, { any: ["w.service.tick("], times: 3 }],
   "app/script-stage-interruption.test.ts": [{ any: ["deliveryWorld("] }, { any: ["pauseIssue("] }],
   "cli/db-vacuum.test.ts": [{ any: ["new Database("] }, { any: ["BEGIN IMMEDIATE"] }, { any: ['cli("db", "vacuum"'] }],
-  "isolation/credential-relay-sandbox.test.ts": [{ any: ["startRunNetwork("] }, { any: ["network.wrap("] }, { any: ["bwrapUnavailableReason"] }, { any: ["probe(network"], times: 3 }],
   "web/refresh-position.test.ts": [{ any: ["chromium.launch"] }, { any: ["page.goto(", "signIn("], times: 3 }],
   "plugins/claude-code/claude-refresh.test.ts": [{ any: ["startCredentialRelay("] }, { any: ["startRefreshEndpoint("] }, { any: ["w.send("], times: 3 }],
   // The listener, a spawned fake gh that it runs, and each case that starts the listener.
@@ -279,8 +278,6 @@ const KEPT_ASSERTIONS: KeptAssertions[] = [
     { file: "plugins/codex/agent-environment.test.ts", title: `a Codex ${kind} run interrupted`, fragments: ["cleanupError", "private home"] },
     { file: "plugins/codex/agent-environment.test.ts", title: `a Codex ${kind} run consumes only resolved launch paths`, fragments: ["resolveFilesystemPath"] },
   ]),
-  ...["another host is refused", "the relay's own upstream host is refused", "an IP literal is refused"].map((title) => (
-    { file: "isolation/credential-relay-sandbox.test.ts", title, fragments: ["dialed", "toEqual([])", "403"] })),
   { file: "plugins/dashboard/views.test.ts", title: "serves health and login while the dashboard quota", fragments: ["toContain(99)", "toContain(50)", "health.status).toBe(200)", "login.status).toBe(200)"] },
   { file: "isolation/memory-capture-real.test.ts", title: null, fragments: ["code: 7", '"got"'] },
   { file: "tasks/script-container-real.test.ts", title: "AC-7.1: interrupting a step that runs", fragments: ["process was interrupted", "not.toContain(id)", "settled).toBe(false)"] },
@@ -304,7 +301,6 @@ const REQUIRED_TITLES: Record<string, RegExp[]> = {
     /^a Codex producer run interrupted with its private home locked/, /^a Codex check run interrupted with its private home locked/, /^a Codex steering run interrupted with its private home locked/,
     /^a Codex producer run consumes only resolved launch paths/, /^a Codex check run consumes only resolved launch paths/, /^a Codex steering run consumes only resolved launch paths/,
   ],
-  "isolation/credential-relay-sandbox.test.ts": [/^another host is refused without dialing/, /^the relay's own upstream host is refused without dialing/, /^an IP literal is refused without dialing/],
   "isolation/container-launch.test.ts": [
     /^AC-1\.1: \$\{engine\}: a removal that never answers counts as done/, /^AC-1\.2: a removal that never answers, with an inspection that reaches its deadline/,
     /^AC-1\.2: a removal that never answers, with an inspection that says the container exists/, /^AC-1\.2: a removal that never answers, with an inspection the engine refuses/,
@@ -503,9 +499,9 @@ describe("deterministic tests", () => {
       'test.skipIf(unavailable || process.env.FAST)("x", async () => {});', 'test.skipIf()("x", async () => {});',
     ]) expect(disabled(line), line).toBe(true);
     for (const line of [
-      "const describeSandbox = unavailable ? describe.skip : describe;", "const testSetup = Bun.which(\"bwrap\") ? test : test.skip;",
+      "const describeSandbox = unavailable ? describe.skip : describe;", "const testSetup = Bun.which(\"podman\") ? test : test.skip;",
       "(reason ? describe.skip : describe)(`a run in ${engine}`, () => {", 'test.skipIf(process.getuid?.() === 0)("is ok", async () => {});',
-      'describe.skipIf(unavailable !== null)("sandbox", () => {', "if (reason && process.env.CI) throw new Error(\"bwrap is required in CI\");",
+      'describe.skipIf(unavailable !== null)("sandbox", () => {', "if (reason && process.env.CI) throw new Error(\"podman is required in CI\");",
     ]) expect(disabled(line), line).toBe(false);
   });
 

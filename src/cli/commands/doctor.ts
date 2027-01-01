@@ -17,6 +17,8 @@ import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../confi
 import type { HarnessPlugin } from "../../core/plugins";
 import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
+import { ContainerSetupError, type AgentContainer } from "../../isolation/agent-container";
+import { coordinatorContainer } from "../../isolation/coordinator-container";
 import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
@@ -56,7 +58,7 @@ export interface DoctorCommand {
 type ToolFinder = (command: string) => string | null;
 
 export interface DoctorRuntime {
-  /** Starts an agent's MCP servers inside its sandbox and returns those that did not answer. */
+  /** Starts an agent's MCP servers in the run's container and returns those that did not answer. */
   probeMcp?: typeof probeAgentMcpServers;
   execute?: DoctorCommand;
   findTool?: ToolFinder;
@@ -91,12 +93,6 @@ async function ownWorkerChecks(config: { workers?: unknown } | null, runtime: Do
   return [await ownWorkerCheck(await runtime.workers().catch(() => []))];
 }
 
-interface AgentSandboxConfig {
-  agents: Record<string, { runner: string }>;
-  runners: Record<string, RunnerConfig>;
-  repositories: Record<string, { agentEgress?: object | undefined }>;
-}
-
 const run: DoctorCommand = async (argv, timeoutMs = 15_000) => {
   try {
     const child = Bun.spawn(argv, { stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: timeoutMs });
@@ -118,48 +114,10 @@ function harnessPlugin(type: string): HarnessPlugin | undefined {
   return PLUGINS.find((plugin): plugin is HarnessPlugin => plugin.role === "harness" && plugin.type === type);
 }
 
-/** Whether any configured agent runs on a harness: every harness runs in Conveyor's bubblewrap sandbox. */
-function agentSandboxConfigured(config: Pick<AgentSandboxConfig, "agents" | "runners">): boolean {
-  return Object.values(config.agents).some((agent) => {
-    const runner = config.runners[agent.runner];
-    return runner !== undefined && isHarnessRunner(runner);
-  });
-}
-
-/** Checks the namespace and mount capabilities the agent sandbox needs for repositories with egress. */
-export async function configuredAgentSandboxChecks(
-  config: AgentSandboxConfig,
-  execute: DoctorCommand = run,
-): Promise<DoctorCheck[]> {
-  if (!agentSandboxConfigured(config)) return [];
-  const repositories = Object.values(config.repositories);
-  const checks: DoctorCheck[] = [];
-  if (repositories.some((repository) => repository.agentEgress)) {
-    const namespaces = await execute(["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--", "true"]);
-    checks.push(namespaces.code === 0
-      ? { name: "Agent sandbox namespaces", status: "ok", detail: "bwrap can create network and PID namespaces" }
-      : {
-          name: "Agent sandbox namespaces",
-          status: "fail",
-          detail: `bwrap cannot create the network and PID namespaces required for agent egress isolation: ${namespaces.output}`,
-          fix: "allow unprivileged user namespaces and network/PID namespace creation for bwrap (for example: sysctl kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile for bwrap)",
-        });
-    const mounts = await execute(["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true"]);
-    checks.push(mounts.code === 0
-      ? { name: "Agent sandbox mounts", status: "ok", detail: "bwrap can create the required filesystem mounts" }
-      : {
-          name: "Agent sandbox mounts",
-          status: "fail",
-          detail: `bwrap cannot create the filesystem mounts required for agent egress isolation: ${mounts.output}`,
-          fix: "allow bwrap to create the bind, proc, and tmpfs mounts in its mount namespace (for example: grant bwrap mount permissions in the host's AppArmor profile)",
-        });
-  }
-  return checks;
-}
-
 /**
- * Starts each MCP server a repository's runs start, once per repository, inside the sandbox of the
- * runs that use it with the repository's resolved definition, and asks it to initialize.
+ * Starts each MCP server a repository's runs start, once per repository, in a container of the image of the run
+ * that uses it, through the root `settings.containerRuntime` and with that run's mounts and network policy, and asks it
+ * to initialize. A server whose run has no container runtime or image is reported as not checked, and is never started.
  */
 export async function mcpServerChecks(
   config: ConveyorConfig,
@@ -169,7 +127,7 @@ export async function mcpServerChecks(
   const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-workspace-"));
   try {
     for (const [repositoryId, repository] of Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b))) {
-      // Each server is probed once, in the sandbox of a run that starts it: the one granting the most paths and hosts.
+      // Each server is probed once, in the container of a run that starts it: the one granting the most paths and hosts.
       const groups = new Map<string, { agentId: string; stageId: string; servers: Record<string, ResolvedMcpServer> }>();
       const servers: string[] = [];
       const chosen = new Map<string, { agentId: string; stageId: string; server: ResolvedMcpServer; weight: number }>();
@@ -192,7 +150,19 @@ export async function mcpServerChecks(
         groups.set(key, group);
       }
       const failures = new Map<string, string>();
+      const notChecked = new Map<string, string>();
       for (const group of groups.values()) {
+        let container: AgentContainer;
+        try {
+          container = coordinatorContainer(config, { repositoryId, stageId: group.stageId }, { label: `the MCP servers of repository ${repositoryId}` });
+        } catch (error) {
+          if (!(error instanceof ContainerSetupError)) throw error;
+          const fix = config.settings.containerRuntime
+            ? "set settings.image at the root, the repository or the stage the server's run belongs to"
+            : "set settings.containerRuntime (engine docker or podman) in the root settings, so the server can be started in a container";
+          for (const server of Object.keys(group.servers)) notChecked.set(server, fix);
+          continue;
+        }
         const access = resolveRunAccess(config, { repositoryId, stageId: group.stageId, agentId: group.agentId });
         const definition = config.agents[group.agentId]!;
         const readOnly = definition.workspaceAccess === "read-only";
@@ -204,20 +174,25 @@ export async function mcpServerChecks(
           : undefined;
         for (const failure of await probe(group.servers, {
           // What the run's commands get: the root's and the using agent's own settings.environment.
-          workspace, env: resolveRunEnvironment([{ values: config.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
+          workspace, container, env: resolveRunEnvironment([{ values: config.settings.environment ?? DEFAULT_RUN_ENVIRONMENT }, { values: definition.environment ?? {} }]).variables, writableRoots, readOnly,
           ...(toolchainPaths ? { toolchainPaths } : {}),
           ...(egress ? { egress } : {}),
         })) failures.set(failure.server, failure.detail);
       }
       for (const server of servers) {
         const detail = failures.get(server);
+        const fix = notChecked.get(server);
+        if (fix !== undefined) {
+          checks.push({ name: `mcp ${repositoryId}/${server}`, status: "warn", detail: `MCP server ${server} of repository ${repositoryId} was not checked: no container applies to the run that starts it, and the server is never started on the host`, fix });
+          continue;
+        }
         checks.push(detail === undefined
           ? { name: `mcp ${repositoryId}/${server}`, status: "ok", detail: "answered initialize" }
           : {
               name: `mcp ${repositoryId}/${server}`,
               status: "fail",
               detail: `MCP server ${server} of repository ${repositoryId} did not answer initialize: ${detail}`,
-              fix: "run the server's command by hand to see its error; if the message mentions namespaces or bwrap, allow unprivileged user namespaces (see docs/operations.md)",
+              fix: "run the server's command by hand to see its error, and check that the run's image can run it (see docs/operations.md)",
             });
       }
     }
@@ -326,16 +301,6 @@ export async function doctorReport(
   }
 
   const githubReady = !gh && checks[checks.length - 1]?.status === "ok";
-  const bwrap = tool("sandbox", "bwrap", "install bubblewrap (for example: sudo apt install bubblewrap)", find);
-  if (bwrap) checks.push(bwrap);
-  else {
-    const probe = await execute(["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "true"]);
-    checks.push(probe.code === 0
-      ? { name: "sandbox", status: "ok", detail: "bwrap can create network and PID namespaces" }
-      : { name: "sandbox", status: "fail", detail: `bwrap cannot create namespaces: ${probe.output}`, fix: "allow unprivileged user namespaces (for example: sysctl kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile for bwrap)" });
-    if (config && agentSandboxConfigured(config)) checks.push(...await configuredAgentSandboxChecks(config, execute));
-  }
-
   if (config) {
     filesystems.push(...await filesystemPressure({ artifacts: config.settings.artifacts, temporary: tmpdir() }, measureFilesystem));
     for (const filesystem of filesystems) {

@@ -1,8 +1,8 @@
 // The container launch of an agent run (#859). An agent run whose effective image is set starts its harness in a
-// container from that image instead of in Bubblewrap. It reuses the run network's forwarding endpoints (data-plane
+// container from that image. It reuses the run network's forwarding endpoints (data-plane
 // and control-plane proxy, credential relay, MCP route), which stay on the host as Unix
-// sockets; a holder container (container-holder.ts) turns them into the same loopback ports Bubblewrap's bridge
-// gives, and the harness container joins the holder's network namespace. It never joins the host network.
+// sockets; a holder container (container-holder.ts) turns them into the same loopback ports in its network
+// namespace, and the harness container joins the holder's network namespace. It never joins the host network.
 //
 // How the harness is available: the harness executable (with its standalone release directory when that layout
 // applies), the Conveyor MCP command and each configured MCP server command are mounted read-only from the host at
@@ -23,9 +23,9 @@ import { startHolder } from "./container-holder";
 import type { PodService } from "./pod-services";
 import { assertDockerIdentityMapped, assertServiceUser, CONTAINER_WORKSPACE, createPod, removeContainer, removePod, renderContainerArgv, renderEnvironmentFile, runEngine, watchProcessLimit, withoutInheritedProxies, type ContainerLaunchSpec, type ContainerMount } from "./container-launch";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
-import { agentLaunchCommand, checkToolchainPath, linkedGitPaths, standaloneRelease, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
+import { agentLaunchCommand, type AgentFilesystemOptions, type SandboxedCommand } from "./agent-filesystem";
 import type { RemotePlacement } from "./script-launch";
-import { overlaps, protectedServiceLocations, type ProtectedLocationInput } from "./toolchain-paths";
+import { checkToolchainPath, linkedGitPaths, overlaps, protectedServiceLocations, standaloneRelease, type ProtectedLocationInput } from "./toolchain-paths";
 import { writableFolderMounts } from "./writable-folders";
 
 /** How long the holder container may take to start listening (the engine starts a container, which can be slow). */
@@ -77,7 +77,7 @@ export interface RemoteAgentPlacement extends RemotePlacement {
 /**
  * A containerized run that cannot be set up or started: the image, the engine, the run network, or a harness, MCP
  * server or relay that is not reachable inside the container. It is an infrastructure error (retried under
- * `settings.retries`) and never falls back to Bubblewrap or the host.
+ * `settings.retries`) and never falls back to the host.
  */
 export class ContainerSetupError extends Error {
   override readonly name = "ContainerSetupError";
@@ -153,7 +153,7 @@ export function assertContainerStarted(container: { engine: string } | undefined
 const INSTALLATION_ROOTS = [".config", ".local/share"];
 
 /**
- * The service state a mount must not expose: everything the Bubblewrap launch's toolchain guard protects (state
+ * The service state a mount must not expose: everything the toolchain guard protects (state
  * roots, the Conveyor home, credential and runner-state directories) except the repositories' folders and the user's
  * installation directories, where the harness and the Conveyor checkout may be installed.
  */
@@ -339,7 +339,7 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
     add(real, real, true);
   }
 
-  // A linked worktree's `.git` names metadata outside the working folder at host paths; the same narrow set Bubblewrap gives is mounted at them.
+  // A linked worktree's `.git` names metadata outside the working folder at host paths; only its own narrow set is mounted at them.
   const git = linkedGitPaths(folder);
   for (const directory of git.directories) add(directory, directory, filesystem.writableGit !== true && !writable.has(directory));
   for (const file of git.files) add(file, file, true);
@@ -351,8 +351,7 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   };
   const release = filesystem.releaseManifest ? standaloneRelease(executable, filesystem.releaseManifest) : undefined;
   if (release) {
-    // An installer may keep its releases inside the harness's own home (Codex: ~/.codex/packages). As for Bubblewrap,
-    // that one release is mounted and the home around it stays out; a release that holds service state is refused.
+    // An installer may keep its releases inside the harness's own home (Codex: ~/.codex/packages). That one release is mounted and the home around it stays out; a release that holds service state is refused.
     const held = container.stateLocations.find((location) => inside(location, release));
     if (held) throw new ContainerSetupError(`the release directory of the harness command ${filesystem.command} ${release} would expose the protected service location ${held}`);
     add(executable, executable, true);

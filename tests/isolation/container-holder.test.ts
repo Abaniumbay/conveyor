@@ -12,7 +12,7 @@ const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 async function start(engine: (typeof ENGINES)[number]) {
-  const fake = await fakeEngines(cleanups, { bubblewrap: false });
+  const fake = await fakeEngines(cleanups);
   const directory = await shortTemporaryDirectory("cv-hold-", { visibleInSandbox: true });
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   await mkdir(directory, { recursive: true });
@@ -68,7 +68,7 @@ describe("startHolder", () => {
 
   test("a client that ignores the stop signal is gone when close returns, also when its container could not be removed", async () => {
     for (const engine of ENGINES) {
-      const fake = await fakeEngines(cleanups, { bubblewrap: false });
+      const fake = await fakeEngines(cleanups);
       const directory = await shortTemporaryDirectory("cv-hold-", { visibleInSandbox: true });
       cleanups.push(() => rm(directory, { recursive: true, force: true }));
       await mkdir(directory, { recursive: true });

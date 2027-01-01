@@ -22,7 +22,7 @@ import type { AgentContainer } from "../../isolation/agent-container";
 import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
 import type { CredentialRelayPolicy, EgressInput, RunNetwork, RunRelay } from "../../isolation/run-network";
-import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/sandbox";
+import { agentLaunchCommand, type AgentFilesystemOptions } from "../../isolation/agent-filesystem";
 
 /** The command a worker starts: its own pi, found by name. */
 export const PI_PROGRAM = "pi";
@@ -244,7 +244,7 @@ export interface PiLaunchOptions {
   argv: readonly string[];
   /** The variables the pi process holds for itself, which its commands lose. */
   unset: readonly string[];
-  /** Set: pi starts in this container, never in Bubblewrap. */
+  /** Set: pi starts in this container. */
   container?: AgentContainer | undefined;
   /** Files of the run's private home that come back from a worker. */
   returns?: readonly string[] | undefined;

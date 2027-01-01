@@ -5,10 +5,10 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../src/core/paths";
-import { dataProxyEndpoint, PROXY_VARIABLES } from "../../src/isolation/sandbox";
+import { dataProxyEndpoint, PROXY_VARIABLES } from "../../src/isolation/run-ports";
 import { localBackend } from "../../src/execution/local";
 import type { ExecutionBackend } from "../../src/execution/types";
-import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
+import { checkSandboxedScriptSetup, confinedScriptJob } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, ScriptFailedError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
@@ -176,7 +176,7 @@ async function world(options: Options = {}) {
     run: { stage: "implementation", attempt: 2, taskInstanceId: "deploy", feedback: "try again" },
   };
   const script = path.join(scripts, "job.ts");
-  // The fake engine never executes it; if anything else did (the host, Bubblewrap), it leaves this trace in the working folder.
+  // The fake engine never executes it; if anything else did (the host), it leaves this trace in the working folder.
   await writeFile(script, 'await Bun.write(`${process.cwd()}/ran`, "1");\n');
   return {
     base, workspace, repository, script, config,
@@ -219,17 +219,11 @@ describe("a step with an effective image runs in a container", () => {
     }
   });
 
-  test("AC-1.2: Bubblewrap is not involved and the interpreter is passed through to be resolved in the image", async () => {
+  test("AC-1.2: the interpreter is passed through to be resolved in the image, and nothing runs on the host", async () => {
     const fake = await fakes();
-    const marker = path.join(fake.dir, "bwrap-ran");
-    await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${marker}"\n`);
-    await chmod(path.join(fake.bin, "bwrap"), 0o755);
     const w = await world();
-    for (const withBwrap of [true, false]) {
-      if (!withBwrap) await rm(path.join(fake.bin, "bwrap"));
-      expect(output(await w.run({ interpreter: ["no-such-interpreter-on-host"] })).passed).toBe(true);
-    }
-    expect(existsSync(marker)).toBe(false);
+    expect(output(await w.run({ interpreter: ["no-such-interpreter-on-host"] })).passed).toBe(true);
+    expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
     for (const argv of await fake.runs()) expect(commandOf("podman", argv.slice(argv.indexOf(IMAGE) + 1))).toEqual(["no-such-interpreter-on-host", `/conveyor/script/job.ts`]);
     expect((await fake.runs())[0]!.indexOf("no-such-interpreter-on-host")).toBeGreaterThan((await fake.runs())[0]!.indexOf(IMAGE));
   });
@@ -361,6 +355,51 @@ describe("working folder, script and user", () => {
     expect(output(ok).passed).toBe(true);
   });
 
+  test("AC-5.4: a step that runs on a worker is refused when its working folder holds a protected service file", async () => {
+    const fake = await fakes();
+    const w = await world();
+    // A protected location that is a single file (a credential file of the service) inside the working folder.
+    const secret = path.join(w.workspace, "conveyor.local.secret");
+    await writeFile(secret, "secret");
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = secret;
+    try {
+      const error = await rejection(w.run());
+      expect(error).toBeInstanceOf(InfrastructureError);
+      expect(error!.message).toContain(`the step cannot run on a worker: its working folder holds protected files (${resolveFilesystemPath(secret)})`);
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
+    }
+    expect(await fake.runs()).toEqual([]);
+  });
+
+  test("AC-5.4: a step that runs on this host gets a protected service file of its working folder as an empty read-only file", async () => {
+    const fake = await fakes();
+    const w = await world();
+    const secret = path.join(w.workspace, "conveyor.local.secret");
+    await writeFile(secret, "secret");
+    await writeFile(path.join(w.workspace, "ordinary.txt"), "data");
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = secret;
+    try {
+      const job = await confinedScriptJob({
+        config: w.config, repositoryId: "repo", repositoryFolder: w.repository, workspace: w.workspace, stageId: "implementation",
+        instanceKey: "mask", script: w.script, interpreter: undefined, readableFiles: undefined, step: undefined, env: {}, here: true,
+      });
+      const prepared = await localBackend.script(job);
+      const process_ = prepared.start("");
+      await process_.exited;
+      await prepared.close();
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
+    }
+    const [argv] = await fake.runs();
+    const mounts = mountsOf(argv!);
+    expect(mounts).toContainEqual({ source: "/dev/null", target: "/workspace/conveyor.local.secret", readOnly: true });
+    expect(mounts.filter((mount) => mount.target.startsWith("/workspace/")).map((mount) => mount.target)).toEqual(["/workspace/conveyor.local.secret"]);
+    expect(mounts.filter((mount) => mount.target === "/workspace")).toHaveLength(1);
+  });
+
   test("AC-3.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
     const mapping = `${process.getuid!()}:${process.getgid!()}`;
     for (const engine of ENGINES) {
@@ -400,7 +439,7 @@ describe("the run contract", () => {
     }
   });
 
-  test("AC-5.2: exit 75, transient: true and non-JSON output behave as for Bubblewrap", async () => {
+  test("AC-5.2: exit 75, transient: true and non-JSON output behave as for any script", async () => {
     const fake = await fakes();
     const w = await world();
     await fake.behave(`echo "try later" >&2; status=75`);
@@ -516,18 +555,10 @@ describe("the run contract", () => {
 
 describe("setup failures", () => {
   const marker = (w: { workspace: string }) => path.join(w.workspace, "ran");
-  /** A Bubblewrap that leaves a trace if anything starts it, in front of the step's PATH. */
-  async function bwrapTrace(fake: { dir: string; bin: string }) {
-    const trace = path.join(fake.dir, "bwrap-ran");
-    await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${trace}"\n`);
-    await chmod(path.join(fake.bin, "bwrap"), 0o755);
-    return trace;
-  }
-  /** Nothing ran: not in a container, not on the host, not in Bubblewrap, and the private directories are gone. */
-  const nothingRan = async (fake: Awaited<ReturnType<typeof fakes>>, w: Awaited<ReturnType<typeof world>>, trace: string) => {
+  /** Nothing ran: not in a container, not on the host, and the private directories are gone. */
+  const nothingRan = async (fake: Awaited<ReturnType<typeof fakes>>, w: Awaited<ReturnType<typeof world>>) => {
     expect(await fake.runs()).toEqual([]);
     expect(existsSync(marker(w))).toBe(false);
-    expect(existsSync(trace)).toBe(false);
     expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
   };
 
@@ -540,13 +571,12 @@ describe("setup failures", () => {
     for (const engine of ENGINES) {
       for (const row of rows) {
         const fake = await fakes();
-        const trace = await bwrapTrace(fake);
         await Promise.all(row.flags.map((flag) => fake.flag(flag)));
         const w = await world({ engine });
         const error = await rejection(w.run(row.step));
         expect(error, `${engine}: ${row.name}`).toBeInstanceOf(InfrastructureError);
         expect(error!.message, `${engine}: ${row.name}`).toMatch(row.message);
-        await nothingRan(fake, w, trace);
+        await nothingRan(fake, w);
       }
     }
   });
@@ -556,14 +586,12 @@ describe("setup failures", () => {
       for (const code of [125, 126, 127]) {
         const fake = await fakes();
         await fake.behave(`echo "cannot start container" >&2; status=${code}`);
-        const trace = await bwrapTrace(fake);
         const w = await world({ engine });
         const error = await rejection(w.run());
         expect(error, `${engine} ${code}`).toBeInstanceOf(InfrastructureError);
         expect(error!.message).toMatch(/could not start/);
         expect(error!.message).toMatch(/cannot start container/);
         expect(existsSync(marker(w))).toBe(false);
-        expect(existsSync(trace)).toBe(false);
       }
     }
   });
@@ -606,7 +634,7 @@ describe("host grants of a containerized step (#854)", () => {
     await mkdir(directory, { recursive: true });
     return directory;
   };
-  /** The Bubblewrap launch's own answer for the same grants: the message the container launch must equal. */
+  /** The setup check's own answer for the same grants: the message the container launch must equal. */
   const oracle = (w: Awaited<ReturnType<typeof world>>, grants: { settings?: Record<string, readonly string[]>; readableFiles?: readonly string[] }) =>
     checkSandboxedScriptSetup({
       config: w.config, repositoryId: "repo", repositoryFolder: w.repository, workspace: w.workspace, stageId: "implementation",
@@ -676,7 +704,7 @@ describe("host grants of a containerized step (#854)", () => {
     expect(mounts.some((mount) => mount.source === link || mount.target === link)).toBe(false);
   });
 
-  test("AC-3.3: a declared file that is missing or a directory fails setup with the Bubblewrap message", async () => {
+  test("AC-3.3: a declared file that is missing or a directory fails setup with the setup check's message", async () => {
     const fake = await fakes();
     const w = await world();
     const directory = await grantDir(w.base, "dir");
@@ -811,16 +839,12 @@ describe("the run network of a container", () => {
     for (const engine of ENGINES) {
       const fake = await fakes();
       await fake.flag("fail-network");
-      const trace = path.join(fake.dir, "bwrap-ran");
-      await writeFile(path.join(fake.bin, "bwrap"), `#!/bin/sh\n: > "${trace}"\n`);
-      await chmod(path.join(fake.bin, "bwrap"), 0o755);
       const w = await world({ engine, agentEgress: POLICY });
       const error = await rejection(w.run());
       expect(error).toBeInstanceOf(InfrastructureError);
       expect(error!.message).toContain("network setup refused");
       expect(await fake.runs()).toEqual([]);
       expect(existsSync(path.join(w.workspace, "ran"))).toBe(false);
-      expect(existsSync(trace)).toBe(false);
       expect(fake.containers()).toEqual([]);
       expect(readdirSync(w.config.settings.artifacts).filter((entry) => entry.startsWith("script-"))).toEqual([]);
       await rm(path.join(fake.dir, "fail-network"));

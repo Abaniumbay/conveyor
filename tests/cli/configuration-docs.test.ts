@@ -108,7 +108,7 @@ describe("docs/configuration.md package cache", () => {
   test("AC-5.5: docs/configuration.md documents the setting", async () => {
     const text = (await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).replace(/\s+/g, " ");
     const section = text.slice(text.indexOf("### Package cache"), text.indexOf("### Access lists"));
-    for (const phrase of ["settings.packageCache", "target", "absolute", "named volume", "each repository gets its own and none is shared", "Without `settings.packageCache` nothing is mounted", "Bubblewrap and `sandbox: false` host steps ignore the setting", "through `settings.environment`", "npm_config_cache", "NUGET_PACKAGES", "PUB_CACHE", "PIP_CACHE_DIR"]) {
+    for (const phrase of ["settings.packageCache", "target", "absolute", "named volume", "each repository gets its own and none is shared", "Without `settings.packageCache` nothing is mounted", "`sandbox: false` host steps ignore the setting", "through `settings.environment`", "npm_config_cache", "NUGET_PACKAGES", "PUB_CACHE", "PIP_CACHE_DIR"]) {
       expect(section).toContain(phrase);
     }
   });
@@ -151,7 +151,6 @@ describe("AC-1.5 the operator documentation describes the result", () => {
     expect(keys).not.toContain("`settings.placement`");
     expect(text).not.toContain("settings.placement");
     expect(text).not.toContain("placement: remote");
-    expect(text).not.toContain("runs confined in Bubblewrap by default");
     expect(text).not.toContain("run such an agent without an image");
   });
   test("AC-1.5: workers.md and SPEC.md carry no placement setting", async () => {

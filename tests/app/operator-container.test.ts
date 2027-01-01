@@ -1,7 +1,7 @@
 // The Operator and stop-explanation runs start in a container on the coordinator (#1211), through the real boundary: the
 // real service's steering path, the real Claude Code harness, the real local launch and run network, over a fake container
 // engine. Only the `claude` executable (which would touch a marker on the host if anything ran it there) and the engine
-// are fakes. No Bubblewrap is reachable: the PATH holds only the fake engines and a `bwrap` stub that logs.
+// are fakes. The PATH holds only the fake engines.
 
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
@@ -164,7 +164,6 @@ describe("the Operator and stop-explanation runs start in a container", () => {
       expect(argv).toContain(IMAGE);
       expect(argv[argv.indexOf(IMAGE) + 1]).toBe(f.executable);
     }
-    expect(await f.fake.bwrap()).toBe("");
     expect(existsSync(f.marker)).toBe(false);
     for (const id of [chat, scheduledId!, "recovery-run"]) expect(f.store.getRun(id)).toMatchObject({ status: "succeeded" });
     expect(f.store.listRunsByKind("steering", 100).some((run) => run.status === "running")).toBe(false);
@@ -188,7 +187,7 @@ describe("the Operator and stop-explanation runs start in a container", () => {
       // The folder is the steering workspace, or the run's own scratch for a confined run and a stop explanation; read-only unless the access writes.
       if (!confined) expect(folder).toEqual({ source: real(f.workspace), target: "/workspace", readOnly: access !== "workspace-write" });
       else expect(folder.source.startsWith(`${real(own)}/`) || folder.source.startsWith("/tmp/conveyor-run-") || /conveyor-run-/.test(folder.source)).toBe(true);
-      // Its sandbox is read-only, so is the folder, as it is in Bubblewrap.
+      // Its sandbox is read-only, so is the folder.
       if (confined) expect(folder.readOnly).toBe(true);
       const home = mounts.find((mount) => mount.source === real(path.join(own, "home")));
       expect(home).toMatchObject({ readOnly: false });
@@ -271,7 +270,6 @@ describe("the Operator and stop-explanation runs start in a container", () => {
         expect(stopReason).toContain(text);
       }
       expect(await f.fake.runs()).toEqual([]);
-      expect(await f.fake.bwrap()).toBe("");
       expect(existsSync(f.marker)).toBe(false);
     }
   });
@@ -306,7 +304,6 @@ describe("the Operator's other outcomes in a container", () => {
     cleanups.push(() => reopened.close());
     expect(reopened.getRun(runId)!.status).toBe("interrupted");
     await until(() => f.fake.containers().length === 0);
-    expect(await f.fake.bwrap()).toBe("");
   });
 });
 

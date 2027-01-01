@@ -1,108 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { doctorChecks, mcpServerChecks, configuredAgentSandboxChecks, type DoctorCommand } from "../../src/cli/commands/doctor";
-import type { RunnerConfig } from "../../src/config/schema";
+import { doctorChecks, mcpServerChecks } from "../../src/cli/commands/doctor";
 import type { ResolvedMcpServer } from "../../src/config/mcp-servers";
-import { load } from "../config/mcp-servers-fixture";
-import { load as loadAccess } from "../config/run-access-fixture";
+import { fakeEngines } from "../support/fake-container-engine";
+import { load as loadMcp } from "../config/mcp-servers-fixture";
+import { load as loadAccessFixture } from "../config/run-access-fixture";
 
-interface IsolationConfig {
-  agents: Record<string, { runner: string }>;
-  runners: Record<string, RunnerConfig>;
-  repositories: Record<string, { agentEgress?: object | undefined }>;
-}
-
-const config = (agentEgress: boolean, runner: RunnerConfig = { type: "codex", command: "codex" }): IsolationConfig => ({
-  agents: {
-    agent: { runner: "agents" },
-  },
-  runners: {
-    agents: runner,
-  },
-  repositories: {
-    app: {
-      agentEgress: agentEgress ? { allowLoopbackMcp: true, httpsHosts: [] } : undefined,
-    },
-  },
-});
-
-const succeeds: DoctorCommand = async () => ({ code: 0, output: "" });
-
-describe("configured agent sandbox doctor checks", () => {
-  test("the operator guide describes the configured agent sandbox diagnostics", async () => {
-    const guide = await readFile(path.join(import.meta.dir, "../../docs/operations.md"), "utf8");
-
-    expect(guide).toMatch(/`agentEgress` report network and PID namespace support \(`Agent sandbox namespaces`\)/);
-    expect(guide).toMatch(/the filesystem mounts required by Conveyor's bubblewrap egress wrapper \(`Agent sandbox mounts`\)/);
-    expect(guide).toMatch(/Without `agentEgress`, an agent needs no network namespace of its own/);
-    expect(guide).not.toContain("user namespace required by Codex's own sandbox");
-  });
-
-  test("reports egress namespace and filesystem-mount isolation as available", async () => {
-    const commands: string[][] = [];
-    const checks = await configuredAgentSandboxChecks(config(true), async (argv) => {
-      commands.push(argv);
-      return { code: 0, output: "" };
-    });
-
-    expect(checks).toEqual([
-      { name: "Agent sandbox namespaces", status: "ok", detail: "bwrap can create network and PID namespaces" },
-      { name: "Agent sandbox mounts", status: "ok", detail: "bwrap can create the required filesystem mounts" },
-    ]);
-    expect(commands).toEqual([
-      ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--", "true"],
-      ["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--tmpfs", "/tmp", "--", "true"],
-    ]);
-  });
-
-  test("names and explains a denied egress namespace capability", async () => {
-    const checks = await configuredAgentSandboxChecks(config(true), async (argv) =>
-      argv.includes("--unshare-net") ? { code: 1, output: "Creating network namespace failed: Operation not permitted" } : { code: 0, output: "" },
-    );
-
-    expect(checks[0]).toEqual({
-      name: "Agent sandbox namespaces",
-      status: "fail",
-      detail: "bwrap cannot create the network and PID namespaces required for agent egress isolation: Creating network namespace failed: Operation not permitted",
-      fix: "allow unprivileged user namespaces and network/PID namespace creation for bwrap (for example: sysctl kernel.apparmor_restrict_unprivileged_userns=0, or an AppArmor profile for bwrap)",
-    });
-  });
-
-  test("names and explains a denied egress filesystem mount capability", async () => {
-    const checks = await configuredAgentSandboxChecks(config(true), async (argv) =>
-      argv.includes("--tmpfs") ? { code: 1, output: "Creating new namespace failed: Operation not permitted" } : { code: 0, output: "" },
-    );
-
-    expect(checks[1]).toEqual({
-      name: "Agent sandbox mounts",
-      status: "fail",
-      detail: "bwrap cannot create the filesystem mounts required for agent egress isolation: Creating new namespace failed: Operation not permitted",
-      fix: "allow bwrap to create the bind, proc, and tmpfs mounts in its mount namespace (for example: grant bwrap mount permissions in the host's AppArmor profile)",
-    });
-  });
-
-  test("reports no sandbox namespace check for repositories without agentEgress", async () => {
-    const checks = await configuredAgentSandboxChecks(config(false), async () => ({ code: 1, output: "No permissions to create a new namespace" }));
-
-    expect(checks).toEqual([]);
-  });
-
-  test("checks the sandbox for a Claude Code agent, which runs in the same sandbox", async () => {
-    const checks = await configuredAgentSandboxChecks(config(true, { type: "claude-code", command: "claude" }), succeeds);
-
-    expect(checks.map((check) => check.name)).toEqual(["Agent sandbox namespaces", "Agent sandbox mounts"]);
-  });
-
-  test("reports no sandbox check when no agent runs on a harness", async () => {
-    const checks = await configuredAgentSandboxChecks(config(true, { type: "json-process" }), async () => ({ code: 1, output: "No permissions to create a new namespace" }));
-
-    expect(checks).toEqual([]);
-  });
-});
+const CONTAINER = { containerRuntime: { engine: "docker" }, image: { reference: "example.com/app:1" } };
+const withContainer = <T extends { root?: unknown }>(levels: T): T => ({ ...levels, root: { ...CONTAINER, ...(levels.root as object | undefined) } });
+/** Loads a configuration whose root names a container runtime and image, as a doctor run with containers has. */
+const load = (levels: Parameters<typeof loadMcp>[0]) => loadMcp({ ...levels, settings: CONTAINER });
+const loadAccess = (levels: Parameters<typeof loadAccessFixture>[0]) => loadAccessFixture(withContainer(levels));
 
 describe("MCP server doctor checks", () => {
   test("each agent sandbox context reaches the probe: read-only, environment, toolchain directories and egress policy", async () => {
@@ -119,6 +31,41 @@ describe("MCP server doctor checks", () => {
     } finally {
       await rm(tools, { recursive: true, force: true });
     }
+  });
+});
+
+describe("MCP server doctor checks in a container", () => {
+  const cleanups: Array<() => Promise<unknown> | unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+  test("AC-2.3: the probe gets the container of the run: the engine, its OCI runtime, the run's image and the state no mount may expose", async () => {
+    const loaded = await loadAccess({
+      root: { containerRuntime: { engine: "podman", ociRuntime: "crun" }, interruptGrace: "4s" },
+      repositories: { r: { settings: { agentImage: { reference: "example.com/agents:7" } } } },
+      agents: { darya: { settings: { mcpServers: { serena: { command: "serena" } } } } },
+    });
+    let seen: Record<string, any> | undefined;
+    await mcpServerChecks(loaded, async (_servers, options) => { seen = options as never; return []; });
+    expect(seen?.container).toMatchObject({ engine: "podman", ociRuntime: "crun", image: { reference: "example.com/agents:7" }, graceMs: 4_000 });
+    expect(seen?.container.stateLocations.length).toBeGreaterThan(0);
+  });
+
+  test("AC-2.4: without a container runtime or an image a server is reported as not checked, naming the setting, and is never started", async () => {
+    const fake = await fakeEngines(cleanups);
+    const servers = { root: { one: { command: process.execPath }, two: { command: process.execPath } } };
+    const withoutRuntime = await loadMcp(servers);
+    const withoutImage = await loadMcp({ ...servers, settings: { containerRuntime: { engine: "docker" } } });
+    for (const [config, setting] of [[withoutRuntime, "settings.containerRuntime"], [withoutImage, "settings.image"]] as const) {
+      const checks = await mcpServerChecks(config);
+      expect(checks.map((check) => [check.name, check.status])).toEqual([["mcp repo/one", "warn"], ["mcp repo/two", "warn"]]);
+      for (const check of checks) {
+        expect(check.detail).toContain("was not checked");
+        expect(check.detail).toContain("never started on the host");
+        expect(check.fix).toContain(setting);
+      }
+    }
+    expect(await fake.calls()).toEqual([]);
+    expect(await fake.runs()).toEqual([]);
   });
 });
 
@@ -341,8 +288,8 @@ describe("doctor reports MCP probe failures", () => {
 
 describe("doctor reports run access paths missing on the host", () => {
   const runtime = { execute: async () => ({ code: 0, output: "" }), findTool: () => undefined } as never;
-  const checksOf = async (levels: Parameters<typeof loadAccess>[0]) => {
-    const config = await loadAccess(levels);
+  const checksOf = async (levels: Parameters<typeof loadAccessFixture>[0]) => {
+    const config = await loadAccessFixture(levels);
     // The home is a protected service location, so it must not contain the directories under test.
     const home = await mkdtemp(path.join(tmpdir(), "conveyor-doctor-home-"));
     try {

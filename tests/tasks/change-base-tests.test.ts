@@ -518,13 +518,12 @@ describe("change.baseTestsRun without a container", () => {
   /** What the task throws: a run that cannot get its container is an infrastructure error, never a fallback. */
   const thrown = async (w: World) => w.run().then(() => null, (error: unknown) => error);
 
-  test("AC-5.4: without a container runtime the base tests fail as an infrastructure error and nothing runs in Bubblewrap or on the host", async () => {
+  test("AC-5.4: without a container runtime the base tests fail as an infrastructure error and nothing runs on the host", async () => {
     const w = await world({ hostBackend: false, root: { containerRuntime: undefined } });
     const engines = await fakeEngines(cleanups);
     const error = await thrown(w);
     expect(error).toBeInstanceOf(InfrastructureError);
     expect((error as Error).message).toContain("settings.containerRuntime");
-    expect(await engines.bwrap()).toBe("");
     expect(await engines.calls()).toEqual([]);
     expect(w.entries()).toEqual([]);
     const copies = `${w.worktree}.tmp/base-copy`;
@@ -537,7 +536,6 @@ describe("change.baseTestsRun without a container", () => {
     const error = await thrown(w);
     expect(error).toBeInstanceOf(InfrastructureError);
     expect((error as Error).message).toContain("settings.image");
-    expect(await engines.bwrap()).toBe("");
     expect(await engines.runs()).toEqual([]);
     expect(w.entries()).toEqual([]);
   });

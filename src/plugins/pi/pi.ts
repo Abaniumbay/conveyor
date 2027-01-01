@@ -24,9 +24,9 @@ import type { PreparedExecution } from "../../execution/types";
 import { cleanupSanitizedHome, prepareAgentEnvironment } from "../../isolation/environment";
 import { defaultRunVariables } from "../../isolation/run-environment";
 import { assertContainerStarted, asContainerSetup, ContainerSetupError, removalFailure } from "../../isolation/agent-container";
-import { agentFilesystemPlan, linkedGitPaths, type AgentFilesystemOptions } from "../../isolation/sandbox";
+import type { AgentFilesystemOptions } from "../../isolation/agent-filesystem";
 import { acquireScratch, assertNoHostTmpWritableRoots, type ScratchDirectory } from "../../isolation/scratch";
-import { overlaps } from "../../isolation/toolchain-paths";
+import { linkedGitPaths, overlaps } from "../../isolation/toolchain-paths";
 import { log } from "../../log/logger";
 import type { HarnessRunInput } from "../../harness/types";
 import { OUTPUT_SCHEMAS } from "../../runner/output-schemas";
@@ -37,7 +37,7 @@ import { piRunnerSchema, type PiRunnerConfig } from "./config";
 import { PI_MCP_LAUNCH, piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piJob, piMountRoot, piShellCommandPrefix, PI_PROGRAM } from "./launch";
 import { piProfile } from "./profile";
 import { piAuthFile } from "./credential-source";
-import { decidePiLogin, exposedLoginMount, modelProvider, piUnroutableReason, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
+import { decidePiLogin, modelProvider, piUnroutableReason, routedLogin, piRunNetwork, planPiRoute, relayedControlPlaneHosts, routedProgramVariables, withoutWithheld, type PiRoutingSeams } from "./routing";
 
 export interface PiRunInput extends HarnessRunInput {
   /** Continue this session with `--session` instead of starting a new one. */
@@ -429,10 +429,6 @@ export async function runPi(input: PiRunInput): Promise<RunEnvelope> {
       const exposed = mounts.map(resolveFilesystemPath).find((mount) => protectedPaths.some((location) => overlaps(mount, location)));
       if (exposed) throw new ContainerSetupError(`pi's login in ${serviceDirectory} is protected, and the mount ${exposed} would make it readable: move one of them`);
       container = { ...container, stateLocations: [...container.stateLocations, ...protectedPaths] };
-    } else if (route.routed) {
-      // The real login is never copied into a routed run, but any bind holding its file would still show it.
-      const exposed = exposedLoginMount(await piAuthFile(serviceDirectory), agentFilesystemPlan({ ...filesystemOptions, unprepared: true }).mounts);
-      if (exposed) throw new PiRunnerError(`pi's login file in ${serviceDirectory} is relayed to this run, and the mount ${exposed} would make it readable: move one of them`, "process", null, "");
     }
     const argv = [
       ...launched,

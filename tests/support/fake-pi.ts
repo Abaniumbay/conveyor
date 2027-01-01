@@ -79,18 +79,6 @@ if (events) process.stdout.write(events + "\\n");
 process.exit(Number(process.env.FAKE_EXIT ?? 0));
 `;
 
-/** A `bwrap` stand-in that runs the wrapped command directly, for tests of everything but the sandbox. */
-export async function installPassThroughBwrap(bin: string): Promise<void> {
-  await mkdir(bin, { recursive: true });
-  const file = path.join(bin, "bwrap");
-  await writeFile(file, `#!/bin/sh
-while [ "$1" != "--" ]; do shift; done
-shift
-exec "$@"
-`);
-  await chmod(file, 0o755);
-}
-
 /** pi's JSON-mode records for a run: the session header, then an assistant message per entry. */
 export function piEvents(sessionId: string, messages: Array<Record<string, unknown>>): string {
   const records: unknown[] = [

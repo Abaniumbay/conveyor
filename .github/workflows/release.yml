@@ -60,7 +60,6 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - uses: ./.github/actions/setup-bubblewrap
       - run: bun run scripts/build.ts --target ${{ matrix.target }} --out dist
       # A second build to upgrade to and roll back from, run like systemd would.
       - run: bun run scripts/build.ts --target ${{ matrix.target }} --out dist-next --version 99.0.0-next

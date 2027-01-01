@@ -5,13 +5,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { resolveFilesystemPath } from "../../../src/core/paths";
-import { CodexRunnerError, runCodex } from "../../../src/plugins/codex/codex";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { CodexRunnerError, runCodex as realRunCodex } from "../../../src/plugins/codex/codex";
+import { onHost } from "../../support/host-agent-backend";
+
+const runCodex = onHost(realRunCodex);
 
 const temporaryDirectories: string[] = [];
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED Codex runner tests: \`bwrap\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
 async function fixture(source: string) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-codex-"));
@@ -35,7 +34,7 @@ afterEach(async () => {
   );
 });
 
-describeSandbox("runCodex", () => {
+describe("runCodex", () => {
   test("builds a fail-closed non-interactive run and parses JSONL usage", async () => {
     const files = await fixture(`
       const args = process.argv.slice(2);

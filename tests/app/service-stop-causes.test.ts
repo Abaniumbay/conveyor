@@ -12,7 +12,7 @@ describe("the cause of a failure outside the stage's own tasks", () => {
     expect(causeOfFailure(new ContainerSetupError("the container image is missing"))).toBe("Environment");
     expect(causeOfFailure(new ExecutionLostError("the worker went away"))).toBe("Environment");
     expect(causeOfFailure(new WorkspaceError("git worktree add failed"))).toBe("Environment");
-    expect(causeOfFailure(new Error("bubblewrap could not be started"))).toBe("Environment");
+    expect(causeOfFailure(new Error("spawn docker ENOENT"))).toBe("Environment");
     expect(causeOfFailure(new Error("spawn git ENOENT"))).toBe("Environment");
     expect(causeOfFailure(new CodexRunnerError("You've hit your usage limit.", "usage-limit", 1, ""))).toBe("Usage limit or login");
     expect(causeOfFailure(new Error("Claude Code login has expired; run claude login"))).toBe("Usage limit or login");

@@ -4,22 +4,22 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { parsePiResult, piArguments, piMcpConfiguration, piSettings, piTools, runPi, type PiRunInput } from "../../../src/plugins/pi/pi";
-import { FAKE_PI, VALID_RESULT, assistant, installFakePi, installPassThroughBwrap, piEvents } from "../../support/fake-pi";
+import { parsePiResult, piArguments, piMcpConfiguration, piSettings, piTools, runPi as realRunPi, type PiRunInput } from "../../../src/plugins/pi/pi";
+import { onHost } from "../../support/host-agent-backend";
+import { FAKE_PI, VALID_RESULT, assistant, installFakePi, piEvents } from "../../support/fake-pi";
 
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
+const runPi = onHost(realRunPi);
 const base = { sandbox: "read-only" as const, mcp: { command: "bun", args: ["mcp"] } };
 
 async function fixture() {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-pi-"));
   directories.push(root);
   const { command } = await installFakePi(path.join(root, "install"), FAKE_PI);
-  const fakeBin = path.join(root, "fake-bin");
-  await installPassThroughBwrap(fakeBin);
   const workspace = path.join(root, "workspace");
   const service = path.join(root, "service-pi");
   await Promise.all([mkdir(workspace), mkdir(service)]);
@@ -34,7 +34,7 @@ async function fixture() {
       automaticApprovals: false, ...base,
       runner: { type: "pi", command },
       ...rest,
-      env: { PATH: `${fakeBin}:${process.env.PATH}`, CAPTURE: capture, FAKE_EVENTS: events, FAKE_EVENTS_RESUMED: resumedEvents, PI_CODING_AGENT_DIR: service, ...env },
+      env: { PATH: process.env.PATH ?? "", CAPTURE: capture, FAKE_EVENTS: events, FAKE_EVENTS_RESUMED: resumedEvents, PI_CODING_AGENT_DIR: service, ...env },
     });
   };
   const captured = async () => JSON.parse(await readFile(capture, "utf8")) as {

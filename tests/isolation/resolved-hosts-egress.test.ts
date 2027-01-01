@@ -6,6 +6,8 @@ import path from "node:path";
 import { resolveRunAccess } from "../../src/config/run-access";
 import { agentEgressFor } from "../../src/isolation/agent-egress";
 import { startRunNetwork } from "../../src/isolation/run-network";
+import type { AgentContainer } from "../../src/isolation/agent-container";
+import { fakeEngines, IMAGE } from "../support/fake-container-engine";
 import { load, type Levels } from "../config/run-access-fixture";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 
@@ -13,6 +15,12 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+/** A container over the fake engines: the run network's holder starts in it. */
+async function containerOf(): Promise<AgentContainer> {
+  await fakeEngines(cleanups);
+  return { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [] };
+}
 
 async function echoServer(): Promise<number> {
   const server = net.createServer((socket) => {
@@ -39,6 +47,9 @@ function status(socket: string, target: string): Promise<number> {
   });
 }
 
+/** The policy without its MCP route: no MCP server listens here. */
+const withoutMcp = <T extends { mcp?: unknown }>({ mcp: _mcp, ...rest }: T): Omit<T, "mcp"> => rest;
+
 interface Run { repositoryId?: string; stageId?: string; agentId?: string }
 
 /** The data proxy of a run, built as the services build it: loader, resolver, agentEgressFor, run network. */
@@ -51,9 +62,10 @@ async function network(levels: Levels, run: Run = {}) {
   const directory = await shortTemporaryDirectory("conveyor-resolved-", { socketPath: "data.sock" });
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
   const started = await startRunNetwork({
+    container: await containerOf(),
     directory,
     policy: {
-      ...egress!,
+      ...withoutMcp(egress!),
       controlPlaneHosts: [],
       resolve: async () => ["203.0.113.7"],
       dial: (address, port) => {

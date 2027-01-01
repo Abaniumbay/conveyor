@@ -58,7 +58,7 @@ export interface CodexRunInput {
    * allowlisted proxies. Absent means the legacy behaviour (sanitized environment only).
    */
   egress?: EgressInput;
-  /** Set: Codex starts in a container from the run's image, never in Bubblewrap. */
+  /** Set: Codex starts in a container from the run's image. */
   container?: AgentContainer;
   /** Live web search, plus network for the agent's commands under workspace-write. */
   network?: boolean;
@@ -129,7 +129,6 @@ export class CodexRunnerError extends Error {
 export function codexContainerLaunch(container: AgentContainer | undefined, sandbox: string, egress: EgressInput | undefined) {
   return {
     egress: egress ?? (container ? { httpsHosts: [] } : undefined),
-    privateTmp: !container && sandbox === "danger-full-access",
     container,
   };
 }
@@ -396,7 +395,6 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
       programVariables: input.programVariables,
       route,
       egress,
-      privateTmp: !input.container && runInput.sandbox === "danger-full-access",
       container: input.container,
       filesystem: {
         command: input.command,

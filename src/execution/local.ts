@@ -1,11 +1,11 @@
-// The local execution backend: every job's process starts on this host, confined by Bubblewrap or in a container.
+// The local execution backend: every job's process starts on this host, in a container (a script with `sandbox: false` runs on the host on purpose).
 
 import { rm } from "node:fs/promises";
 
+import { ConfigError } from "../config/errors";
 import { resolvePathEnvironment } from "../core/paths";
 import { containerHarnessCommand, spawnContainerClient } from "../isolation/agent-container";
-import { startRunNetwork, withBridgeSockets, type RunNetwork } from "../isolation/run-network";
-import { agentFilesystemCommand, agentLaunchCommand, privateTmpCommand, reportsVanishedMask, verifyAgentWrapper, withoutGoneMasks, withoutVanishedMask } from "../isolation/sandbox";
+import { startRunNetwork, type RunNetwork } from "../isolation/run-network";
 import { startScriptConfinement } from "../isolation/script-launch";
 import type { AgentJob, ExecutionBackend, ExecutionProcess, PreparedExecution, ScriptJob } from "./types";
 
@@ -32,17 +32,10 @@ function spawnAttempt(argv: readonly string[], launch: LocalLaunch, cwd: string,
   return child;
 }
 
-/**
- * Starts a process. With `group` it leads its own process group, so stopping it reaches what it started.
- * A Bubblewrap launch that masks sockets is started again without a masked socket that vanished from the host
- * while its mounts were being made (another run released it); any other failure is passed on as it came.
- */
+/** Starts a process. With `group` it leads its own process group, so stopping it reaches what it started. */
 export function startProcess(launch: LocalLaunch, cwd: string, input: string, group: boolean): ExecutionProcess {
-  const first = withoutGoneMasks(launch.argv);
-  let child = spawnAttempt(first, launch, cwd, input, group);
-  let stopped = false;
+  const child = spawnAttempt(launch.argv, launch, cwd, input, group);
   const signal = (name: NodeJS.Signals): void => {
-    stopped = true;
     if (group) {
       try {
         process.kill(-child.pid, name);
@@ -58,78 +51,22 @@ export function startProcess(launch: LocalLaunch, cwd: string, input: string, gr
       if (!isErrno(error, "ESRCH")) throw error;
     }
   };
-  const terminate = () => signal("SIGTERM");
-  const kill = () => signal("SIGKILL");
-  const separator = first.indexOf("--");
-  const masked = first.some((word, index) => word === "--ro-bind" && first[index + 1] === "/dev/null" && (separator < 0 || index < separator));
-  if (!masked) return { stdout: child.stdout, stderr: child.stderr, exited: child.exited, terminate, kill };
+  return { stdout: child.stdout, stderr: child.stderr, exited: child.exited, terminate: () => signal("SIGTERM"), kill: () => signal("SIGKILL") };
+}
 
-  let stdoutController!: ReadableStreamDefaultController<Uint8Array>;
-  let stderrController!: ReadableStreamDefaultController<Uint8Array>;
-  const stdout = new ReadableStream<Uint8Array>({ start: (controller) => { stdoutController = controller; } });
-  const stderr = new ReadableStream<Uint8Array>({ start: (controller) => { stderrController = controller; } });
-  const exited = (async (): Promise<number> => {
-    let argv: readonly string[] = first;
-    for (;;) {
-      const attempt = child;
-      let forwarded = false;
-      let held: Uint8Array[] | undefined;
-      await Promise.all([
-        (async () => {
-          for await (const chunk of attempt.stdout) {
-            forwarded = true;
-            stdoutController.enqueue(chunk);
-          }
-        })(),
-        (async () => {
-          for await (const chunk of attempt.stderr) {
-            // Bubblewrap's report of a vanished mask comes before anything the command writes: hold it until the exit decides.
-            if (held) held.push(chunk);
-            else if (!forwarded && reportsVanishedMask(Buffer.from(chunk).toString("utf8"))) held = [chunk];
-            else {
-              forwarded = true;
-              stderrController.enqueue(chunk);
-            }
-          }
-        })(),
-      ]);
-      const code = await attempt.exited;
-      if (held) {
-        const retry = code !== 0 && !forwarded && !stopped ? withoutVanishedMask(argv, Buffer.concat(held).toString("utf8")) : undefined;
-        if (retry) {
-          argv = retry;
-          child = spawnAttempt(argv, launch, cwd, input, group);
-          continue;
-        }
-        for (const chunk of held) stderrController.enqueue(chunk);
-      }
-      return code;
-    }
-  })();
-  const finish = (error?: unknown) => {
-    for (const controller of [stdoutController, stderrController]) {
-      if (error === undefined) controller.close();
-      else controller.error(error);
-    }
-  };
-  exited.then(() => finish(), finish);
-  return { stdout, stderr, exited, terminate, kill };
+/** The refusal of a job that has no container: the run's image and engine come from the configuration, and nothing starts without them. */
+function noContainer(what: string): ConfigError {
+  return new ConfigError(`${what} has no container to run in: set settings.image and settings.containerRuntime (engine docker or podman) in the root settings; nothing runs on the host or in another sandbox`);
 }
 
 /**
  * Sets up an agent run's confinement and network and builds its launch. Every harness goes through this one path;
  * what differs between them is in the job. Nothing is left running when it throws.
  */
-export async function prepareAgentLaunch(job: AgentJob): Promise<LocalLaunch & { network: RunNetwork | null }> {
+export async function prepareAgentLaunch(job: AgentJob): Promise<LocalLaunch & { network: RunNetwork }> {
   const { filesystem, container } = job;
-  if (!job.network) {
-    if (container) throw new Error("a containerized agent run needs a network policy");
-    const command = job.privateTmpOnly ? filesystem.command : agentLaunchCommand(filesystem);
-    const { argv, environment } = await job.launch({ command, commandEnvironment: {} });
-    if (job.privateTmpOnly) return { ...privateTmpCommand({ argv, env: environment }), network: null };
-    const launch = agentFilesystemCommand({ ...filesystem, env: environment }, argv);
-    return { argv: verifyAgentWrapper(launch, argv[0]), env: launch.env, network: null };
-  }
+  if (!container) throw noContainer("an agent run");
+  if (!job.network) throw new Error("a containerized agent run needs a network policy");
   const started = await startRunNetwork({ directory: job.directory, policy: job.network, container, filesystem });
   let launchFiles: readonly string[] = [];
   const network: RunNetwork = {
@@ -143,14 +80,14 @@ export async function prepareAgentLaunch(job: AgentJob): Promise<LocalLaunch & {
     },
   };
   try {
-    const command = container ? containerHarnessCommand(filesystem) : agentLaunchCommand(filesystem);
+    const command = containerHarnessCommand(filesystem);
     const { argv, environment, files = [] } = await job.launch({ command, commandEnvironment: network.commandEnvironment, relay: network.relay });
     launchFiles = files;
     // The launch files are bound read-only over the writable artifacts mount, so the agent cannot rewrite them.
-    const mounted = withBridgeSockets(files.length > 0 ? { ...filesystem, readable: [...(filesystem.readable ?? []), ...files] } : filesystem, job.network);
+    const mounted = files.length > 0 ? { ...filesystem, readable: [...(filesystem.readable ?? []), ...files] } : filesystem;
     const launch = network.wrap(environment, () => argv, mounted);
-    // A container launch has no Bubblewrap to verify; its engine reports a container that cannot start.
-    return { argv: container ? launch.argv : verifyAgentWrapper(launch, argv[0]), env: launch.env, network };
+    // The engine reports a container that cannot start.
+    return { argv: launch.argv, env: launch.env, network };
   } catch (error) {
     await network.close().catch(() => undefined);
     throw error;
@@ -159,13 +96,13 @@ export async function prepareAgentLaunch(job: AgentJob): Promise<LocalLaunch & {
 
 async function prepareAgent(job: AgentJob): Promise<PreparedExecution> {
   const { network, ...launch } = await prepareAgentLaunch(job);
-  const close = async () => { await network?.close(); };
+  const close = async () => { await network.close(); };
   return {
-    container: network?.container,
-    ...(network?.execute ? { execute: network.execute } : {}),
+    container: network.container,
+    execute: network.execute,
     close,
     start(input) {
-      const started = spawnContainerClient(job.container, () => startProcess(launch, job.container ? job.directory : job.filesystem.workspace, input, job.stopDescendants === true));
+      const started = spawnContainerClient(job.container, () => startProcess(launch, job.directory, input, job.stopDescendants === true));
       // Release the run's network whenever the process ends, even if the caller fails meanwhile; it reports a failed release where it closes the job.
       void started.exited.finally(close).catch(() => undefined);
       return started;
@@ -180,11 +117,13 @@ async function prepareScript(job: ScriptJob): Promise<PreparedExecution> {
       close: async () => undefined,
     };
   }
+  // A job that is not a container job (the removed sandbox confinement) is refused before anything is created.
+  if (job.confinement !== "container") throw noContainer("a sandboxed script");
   const launch = await startScriptConfinement(job);
   return {
     container: launch.container,
     // The engine client's working directory is never the worktree: what the engine's monitor writes there (an empty `oom` file) would end up in the item's code.
-    start: (input) => startProcess({ argv: launch.argv, env: resolvePathEnvironment(launch.env) }, job.confinement === "container" ? job.directories.directory : job.folder, input, true),
+    start: (input) => startProcess({ argv: launch.argv, env: resolvePathEnvironment(launch.env) }, job.directories.directory, input, true),
     close: launch.close,
   };
 }

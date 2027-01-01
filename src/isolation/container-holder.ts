@@ -14,7 +14,8 @@ import { resolveFilesystemPath } from "../core/paths";
 import { BRIDGE_READY } from "./bridge";
 import { NETWORK_HOLDER_PREFIX, removeContainer, renderContainerArgv, type ContainerMount } from "./container-launch";
 import type { ContainerEngine } from "./image-preparation";
-import { confinedBridgeCommand } from "./sandbox";
+import { INTERNAL } from "../self";
+import { BUILD } from "../version";
 
 /** Where the holder sees Conveyor's executable. */
 const HOLDER_EXECUTABLE = "/conveyor-bridge";
@@ -157,3 +158,17 @@ export async function startHolder(options: HolderOptions): Promise<Holder> {
     throw error;
   }
 }
+
+/**
+ * The bridge command inside the confined filesystem. A compiled build runs its own executable's
+ * `__bridge` (the executable is mounted read-only; no source checkout exists). From a source checkout
+ * the inline program keeps the checkout unmounted and hidden from the agent.
+ */
+export function confinedBridgeCommand(spec: string, executable: string = process.execPath): string[] {
+  return BUILD.compiled ? [executable, INTERNAL.bridge, spec] : [executable, "-e", BRIDGE_PROGRAM, spec];
+}
+
+// The egress bridge must run inside the network namespace, but mounting Conveyor's source tree to
+// start it would reveal the service checkout to the agent.  Keep this tiny dependency-free bridge
+// inline instead.
+const BRIDGE_PROGRAM = `const net=require("node:net");const spec=JSON.parse(process.argv[1]);const forward=(e)=>new Promise((ok,no)=>{const s=net.createServer(c=>{const u=net.connect(e.socket);c.on("error",()=>u.destroy());u.on("error",()=>c.destroy());c.pipe(u);u.pipe(c);c.on("close",()=>u.destroy());u.on("close",()=>c.destroy())});s.once("error",no);s.listen(e.port,"127.0.0.1",ok)});Promise.all(spec.forwards.map(forward)).then(()=>{if(spec.command.length===0){console.log(${JSON.stringify(BRIDGE_READY)});return new Promise(()=>{process.stdin.on("end",()=>process.exit(0));process.stdin.on("close",()=>process.exit(0));process.stdin.resume()})}let c;for(const s of ["SIGTERM","SIGINT","SIGHUP"])process.on(s,()=>c?.kill(s));c=Bun.spawn(spec.command,{stdin:"inherit",stdout:"inherit",stderr:"inherit",env:process.env});return c.exited.then(x=>process.exit(c.signalCode?128+({SIGTERM:15,SIGINT:2,SIGHUP:1,SIGKILL:9}[c.signalCode]??1):x))}).catch(e=>{console.error("sandbox bridge failed: "+e.message);process.exit(125)})`;

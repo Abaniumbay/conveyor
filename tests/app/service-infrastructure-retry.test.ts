@@ -6,8 +6,10 @@ import path from "node:path";
 import { chmod } from "node:fs/promises";
 
 import { defaultRunVariables } from "../../src/isolation/run-environment";
-import { CodexRunnerError, runCodex } from "../../src/plugins/codex/codex";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { CodexRunnerError, runCodex as realRunCodex } from "../../src/plugins/codex/codex";
+import { onHost } from "../support/host-agent-backend";
+
+const runCodex = onHost(realRunCodex);
 import { InfrastructureError } from "../../src/tasks/contract";
 import { explainStop } from "../../src/core/stop-explanation";
 import { IssueExecutor } from "../../src/app/issue-executor";
@@ -240,9 +242,7 @@ process.exit(1);
       prompt: "go", sandbox: "workspace-write", automaticApprovals: true, mcp: { command: "bun", args: ["x"] }, env: defaultRunVariables(),
     }).catch((caught: unknown) => caught);
   }
-  const realTest = bwrapUnavailableReason() ? test.skip : test;
-
-  realTest("the item's warning names the reset time from a real Codex usage-limit failure", async () => {
+  test("the item's warning names the reset time from a real Codex usage-limit failure", async () => {
     const failure = await realFailure("You've hit your usage limit. Upgrade to Pro, or try again at Dec 22nd, 2026 9:30 PM.");
     expect(failure).toMatchObject({ kind: "usage-limit" });
     const world = await deliveryWorld({ agentFailure: failure as Error, settings: retries("unlimited", 0) });
@@ -257,7 +257,7 @@ process.exit(1);
     }
   });
 
-  realTest("no reset time is invented when Codex states none", async () => {
+  test("no reset time is invented when Codex states none", async () => {
     const failure = await realFailure("You've hit your usage limit.");
     const world = await deliveryWorld({ agentFailure: failure as Error, settings: retries("unlimited", 0) });
     try {

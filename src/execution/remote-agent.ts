@@ -13,7 +13,7 @@ import { assertNoStateInside, ContainerSetupError, workspaceMapper, type AgentCo
 import { serviceValues } from "../isolation/pod-services";
 import { startCredentialRelay } from "../isolation/credential-relay";
 import { DEFAULT_RELAY_PORT, MAX_SOCKET_PATH, type AgentNetworkPolicy } from "../isolation/run-network";
-import { runPortPlan } from "../isolation/sandbox";
+import { runPortPlan } from "../isolation/run-ports";
 import { log } from "../log/logger";
 import { receiveCode, RETURN_CODE, SEND_ORIGIN, sendOrigin, type CodeReceipt } from "../worker/code-exchange";
 import type { JobRequest, WorkerJob } from "../worker/coordinator";

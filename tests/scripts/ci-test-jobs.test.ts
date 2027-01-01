@@ -1,7 +1,8 @@
 // The Check workflow's test steps: they run every test, once, with the limits unchanged, and a failing test fails the job.
 // Nothing here repeats a scenario, loads the machine or retries a step, so a result never depends on timing, load or luck.
 import { describe, expect, test } from "bun:test";
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
@@ -87,7 +88,7 @@ export function filesOf(command: Command, all: string[]): string[] {
 }
 
 describe("the test steps of the Check workflow", () => {
-  test("AC-8.1: the check job runs the whole tests folder with the same flags, after bubblewrap is set up", async () => {
+  test("AC-8.1: the check job runs the whole tests folder with the same flags", async () => {
     const job = (await jobs()).check!;
     // The whole-tree run; the other test step of this job checks the release tooling in a scratch copy.
     const wholeTree = testSteps(job).filter((one) => /--parallel/.test(one.run ?? ""));
@@ -102,9 +103,19 @@ describe("the test steps of the Check workflow", () => {
     expect(command!.options.get("--reporter-outfile")).toBe("test-results/junit.xml");
     // No path filter, no name filter, no early stop.
     expect(narrowing(command!)).toEqual([]);
-    const order = (job.steps ?? []).map((one) => one.uses ?? "");
-    expect(order.indexOf("./.github/actions/setup-bubblewrap")).toBeGreaterThanOrEqual(0);
-    expect(order.indexOf("./.github/actions/setup-bubblewrap")).toBeLessThan((job.steps ?? []).indexOf(step!));
+  });
+
+  test("AC-6.1: no job of any workflow installs or probes the removed sandbox tool, and its setup action is gone", async () => {
+    const removed = new RegExp([["bw", "rap"].join(""), ["bubble", "wrap"].join("")].join("|"), "i");
+    const workflows = await readdir(path.join(root, ".github/workflows"));
+    expect(workflows.length).toBeGreaterThan(0);
+    for (const file of workflows) expect(await readFile(path.join(root, ".github/workflows", file), "utf8"), file).not.toMatch(removed);
+    // The setup action no longer exists, and no other action names the tool.
+    const actions = existsSync(path.join(root, ".github/actions")) ? await readdir(path.join(root, ".github/actions")) : [];
+    for (const action of actions) {
+      expect(action, action).not.toMatch(removed);
+      expect(await readFile(path.join(root, ".github/actions", action, "action.yml"), "utf8"), action).not.toMatch(removed);
+    }
   });
 
   test("AC-8.1: the podman job runs the real-engine files once each, against a real engine, in one enabled command with the baseline flags", async () => {

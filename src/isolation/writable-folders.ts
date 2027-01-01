@@ -1,6 +1,6 @@
 // The folders of a worktree an MCP server may write in every run, also when the worktree is read-only (#929).
 // A run mounts each of them read-write over the read-only working folder and nothing else of it. The folder
-// is made to exist in the working folder first (an engine or Bubblewrap cannot create a mount point in a
+// is made to exist in the working folder first (an engine cannot create a mount point in a
 // read-only mount), and it is checked at every run: a symbolic link or Git metadata is never granted.
 
 import { existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
@@ -116,11 +116,6 @@ export function writableFolderExcludes(folders: readonly string[]): string[] {
 /** `{ writableFolders }` for a spread into an option object, or nothing when there are no folders. */
 export function writableFoldersOption(folders: readonly string[] | undefined): { writableFolders?: string[] } {
   return folders?.length ? { writableFolders: [...folders] } : {};
-}
-
-/** The Bubblewrap `--bind` arguments of a run's writable folders, given the plan's options. */
-export function writableFolderBinds(options: Parameters<typeof writableFolderMounts>[0]): string[] {
-  return writableFolderMounts(options).flatMap(({ source, target }) => (existsSync(source) && existsSync(target) ? ["--bind", source, target] : []));
 }
 
 /** The filesystem options of a worker's launch for the folders of its job and the job directories backing them. */

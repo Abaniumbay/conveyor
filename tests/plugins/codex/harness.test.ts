@@ -5,18 +5,15 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { codexHarness } from "../../../src/plugins/codex/harness";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { hostAgentBackend } from "../../support/host-agent-backend";
 
 const directories: string[] = [];
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((d) => rm(d, { recursive: true, force: true })));
 });
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED Codex harness tests: \`bwrap\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
-describeSandbox("codexHarness", () => {
+describe("codexHarness", () => {
   test("advertises session resume and drives `codex exec resume` with a persisted session", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-harness-"));
     directories.push(directory);
@@ -37,7 +34,7 @@ describeSandbox("codexHarness", () => {
 
     expect(codexHarness.id).toBe("codex");
     expect(codexHarness.capabilities).toEqual({ sessionResume: true });
-    const input = {
+    const input = { execution: hostAgentBackend,
       command: executable, workspace: path.join(directory, "workspace"), artifactsDirectory,
       prompt: "go", sandbox: "read-only" as const, automaticApprovals: false,
       mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: capture },
@@ -80,7 +77,7 @@ describeSandbox("codexHarness", () => {
     await chmod(executable, 0o755);
 
     const result = await codexHarness.run({
-      command: executable, workspace: path.join(directory, "workspace"), artifactsDirectory,
+      execution: hostAgentBackend, command: executable, workspace: path.join(directory, "workspace"), artifactsDirectory,
       prompt: "go", sandbox: "read-only", automaticApprovals: false,
       mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: capture },
     });
@@ -112,7 +109,7 @@ describeSandbox("codexHarness", () => {
       console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "Board checked." } }));
     `);
     await chmod(executable, 0o755);
-    const input = {
+    const input = { execution: hostAgentBackend,
       command: executable, workspace: path.join(directory, "workspace"), artifactsDirectory,
       prompt: "go", sandbox: "read-only" as const, automaticApprovals: false,
       mcp: { command: "bun", args: [] }, env: { ...defaultRunVariables(), CAPTURE: capture },

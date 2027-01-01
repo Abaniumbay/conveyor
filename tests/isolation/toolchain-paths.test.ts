@@ -3,7 +3,6 @@ import { mkdir, mkdtemp, realpath, rm, symlink } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 
-import { agentFilesystemPlan } from "../../src/isolation/sandbox";
 import { agentToolchainPathsSchema, protectedServiceLocations, resolveToolchainPaths } from "../../src/isolation/toolchain-paths";
 
 const directories: string[] = [];
@@ -68,31 +67,5 @@ describe("protectedServiceLocations", () => {
     });
     for (const name of [".codex", ".claude", ".pi"]) expect(locations).toContain(path.join(homedir(), name));
     expect(() => resolveToolchainPaths([path.join(homedir(), ".pi", "agent")], locations)).toThrow("protected service location");
-  });
-});
-
-describe("agentFilesystemPlan toolchain mounts", () => {
-  async function run() {
-    const root = await temporary();
-    const make = async (name: string) => { await mkdir(path.join(root, name)); return path.join(root, name); };
-    const options = {
-      command: process.execPath, env: { PATH: process.env.PATH ?? "" },
-      workspace: await make("ws"), artifacts: await make("art"), home: await make("home"), scratch: await make("scratch"),
-    };
-    return { root, options, sdk: await make("sdk") };
-  }
-
-  test("mounts a declared toolchain path read-only", async () => {
-    const { options, sdk } = await run();
-    const { mounts } = agentFilesystemPlan({ ...options, toolchain: [sdk] });
-    const at = mounts.findIndex((value, index) => value === sdk && mounts[index + 1] === sdk);
-    expect(mounts[at - 1]).toBe("--ro-bind");
-  });
-
-  test("fails the plan when a toolchain path is missing or overlaps run material", async () => {
-    const { root, options } = await run();
-    expect(() => agentFilesystemPlan({ ...options, toolchain: [path.join(root, "absent")] })).toThrow("cannot be mounted");
-    expect(() => agentFilesystemPlan({ ...options, toolchain: [options.workspace] })).toThrow("overlaps run path");
-    expect(() => agentFilesystemPlan({ ...options, toolchain: [root] })).toThrow("overlaps run path");
   });
 });

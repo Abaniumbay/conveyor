@@ -19,7 +19,7 @@ import type { PreparedExecution } from "../../execution/types";
 import { assertContainerStarted } from "../../isolation/agent-container";
 import { prepareAgentEnvironment } from "../../isolation/environment";
 import { CLAUDE_CREDENTIAL_FILE, claudeCommandUnset, claudeCredentials, claudeJob } from "./launch";
-import type { AgentFilesystemOptions } from "../../isolation/sandbox";
+import type { AgentFilesystemOptions } from "../../isolation/agent-filesystem";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { log } from "../../log/logger";
 import { EMPTY_USAGE, UNAVAILABLE_COST, producerResultSchema, type Artifact, type RunEnvelope, stopExplanationField } from "../../runner/result";

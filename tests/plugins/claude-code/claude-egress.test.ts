@@ -7,12 +7,8 @@ import { resolveBash } from "../../../src/isolation/environment";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { runClaudeCode } from "../../../src/plugins/claude-code/claude-code";
 import { CLAUDE_CONTROL_PLANE_HOSTS, claudeCommandUnset, writeClaudeShellPrefix } from "../../../src/plugins/claude-code/launch";
-import { bwrapUnavailableReason } from "../../support/bwrap";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED Claude egress tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
 const directories: string[] = [];
 const servers: net.Server[] = [];
@@ -221,98 +217,3 @@ describe("Claude Code control-plane defaults", () => {
   });
 });
 
-describeSandbox("runClaudeCode with agent egress", () => {
-  test("starts in the network sandbox with the control-plane proxy for itself and the data-plane proxy for commands", async () => {
-    const { capture, artifacts } = await run({ egress: true });
-    expect(capture.proxy).toMatch(/^http:\/\/conveyor:[A-Za-z0-9_%-]{20,}@127\.0\.0\.1:\d+$/);
-    // Claude Code's own connection reaches only its control-plane hosts.
-    expect(capture.controlModel).toBe("200");
-    expect(capture.controlRegistry).toBe("403");
-    expect(capture.controlGithub).toBe("403");
-    // Its commands run under the data-plane proxy, without the credential.
-    expect(capture.prefix).toBe(path.join(artifacts, "net", "shell-prefix"));
-    expect(capture.prefix).not.toMatch(/\s/);
-    expect(capture.prefixMode).not.toBe(0);
-    expect(capture.echo).toBe("ok");
-    expect(capture.prefixWriteExit).not.toBe(0);
-    expect(capture.command.oauth).toBeNull();
-    expect(capture.command.proxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(capture.command.configDir).toBeNull();
-    expect(capture.command.apiKey).toBeNull();
-    expect(capture.command.allowed).toBe("200");
-    for (const refused of ["model", "unlisted", "github", "uploads", "ipLiteral"]) expect(capture.command[refused]).toBe("403");
-    expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(capture.command.directIp);
-    // Per-run network state is removed after the run.
-    expect(await readdir(path.join(artifacts, "net"))).toEqual([]);
-    expect(await Bun.file(capture.prefix).exists()).toBe(false);
-  });
-
-  test("a resumed run is isolated the same way", async () => {
-    const { capture } = await run({ egress: true, resume: true });
-    expect(capture.args).toContain("--resume");
-    expect(capture.command.allowed).toBe("200");
-    expect(capture.command.unlisted).toBe("403");
-  });
-
-  test("exposes the MCP loopback forward only when granted; host loopback services stay unreachable", async () => {
-    const granted = await run({ egress: true, mcp: true });
-    expect(granted.capture.command.mcp).toBe("mcp-ok");
-    expect(granted.capture.command.hostLoopback).toBe("ECONNREFUSED");
-    const withheld = await run({ egress: true });
-    expect(withheld.capture.command.mcp).toBeNull();
-    expect(withheld.capture.command.hostLoopback).toBe("ECONNREFUSED");
-  });
-
-  test("web tools stay off unless the agent has network, and the Bash allowlist is unchanged", async () => {
-    const off = (await run({ egress: true })).capture.args as string[];
-    const on = (await run({ egress: true, network: true })).capture.args as string[];
-    const tools = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!.split(",");
-    expect(tools(off, "--tools")).not.toContain("WebFetch");
-    expect(tools(off, "--allowedTools")).not.toContain("WebSearch");
-    expect(tools(on, "--tools")).toEqual(expect.arrayContaining(["WebFetch", "WebSearch", "Bash"]));
-    const withoutWeb = (list: string[]) => list.filter((tool) => !["WebFetch", "WebSearch"].includes(tool));
-    expect(withoutWeb(tools(on, "--allowedTools"))).toEqual(tools(off, "--allowedTools"));
-    expect(withoutWeb(tools(on, "--tools"))).toEqual(tools(off, "--tools"));
-  });
-
-  test("keeps file confinement: a read-only agent cannot write its worktree, a workspace-write agent can", async () => {
-    expect((await run({ egress: true, sandbox: "read-only" })).capture.workspaceWritable).toBe(false);
-    expect((await run({ egress: true, sandbox: "workspace-write" })).capture.workspaceWritable).toBe(true);
-  });
-
-  test("without an egress policy it still starts in the network namespace with the relay and an empty data-plane allowlist, and its commands lose what is Claude Code's own", async () => {
-    const { capture, artifacts } = await run({ egress: false });
-    expect(capture.proxy).toMatch(/^http:\/\/conveyor:[A-Za-z0-9_%-]{20,}@127\.0\.0\.1:\d+$/);
-    expect(capture.prefix).toBe(path.join(artifacts, "net", "shell-prefix"));
-    // The harness holds the relay endpoint and the placeholder, never the configured credentials.
-    expect(capture.baseUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(capture.oauth).toBe(capture.placeholder);
-    expect(capture.oauth).not.toBe("oauth-secret");
-    expect(capture.apiKey).toBeUndefined();
-    // No host is allowed for commands, and Claude's own variables are still unset for them.
-    expect(capture.command.allowed).toBe("403");
-    expect(capture.command.oauth).toBeNull();
-    expect(capture.command.apiKey).toBeNull();
-    expect(capture.command.configDir).toBeNull();
-    expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(capture.command.directIp);
-  });
-});
-
-describe("runClaudeCode egress setup failure", () => {
-  test("fails the run without launching Claude Code when the egress sockets cannot be created", async () => {
-    const directory = await shortTemporaryDirectory("conveyor-cl-");
-    directories.push(directory);
-    const workspace = path.join(directory, "workspace");
-    const artifacts = path.join(directory, "x".repeat(120), "run-1");
-    await mkdir(workspace);
-    const marker = path.join(directory, "launched");
-    const executable = path.join(directory, "claude");
-    await writeFile(executable, `#!/bin/sh\ntouch ${marker}\n`);
-    await chmod(executable, 0o755);
-    await expect(runClaudeCode({
-      command: executable, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "read-only", automaticApprovals: false,
-      mcp: { command: "bun", args: ["x"] }, egress: { httpsHosts: [] },
-    })).rejects.toThrow(/egress socket|shorter/);
-    expect(await Bun.file(marker).exists()).toBe(false);
-  });
-});

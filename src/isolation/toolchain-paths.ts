@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
@@ -78,4 +78,64 @@ export function resolveToolchainPaths(paths: readonly string[], protectedLocatio
     resolved.push(real);
   }
   return [...new Set(resolved)];
+}
+
+/** The canonical path of a toolchain path that can be mounted read-only beside the run's own material; throws the launch's refusal otherwise. */
+export function checkToolchainPath(declared: string, runMaterial: readonly string[]): string {
+  const source = resolveFilesystemPath(declared);
+  if (!path.isAbsolute(declared) || !existsSync(source) || !statSync(source).isDirectory()) {
+    throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
+  }
+  if (source === "/" || source === "/usr" || source.startsWith("/usr/")) {
+    throw new Error(`agent toolchain path cannot be mounted: ${declared}`);
+  }
+  const overlap = runMaterial.find((run) => run === source || run.startsWith(`${source}/`) || source.startsWith(`${run}/`));
+  if (overlap) throw new Error(`agent toolchain path ${declared} overlaps run path ${overlap}`);
+  return source;
+}
+
+/**
+ * The installation root of a standalone agent release, when the resolved executable is
+ * `<root>/bin/<name>` and `<root>/<manifest>` is a regular file. Some installers keep one release per
+ * directory and the harness finds helpers and resources relative to its own resolved path, so those
+ * siblings must exist. The harness plugin names its manifest (`releaseManifest`); the root itself is
+ * recognised by that file, so it needs no configuration, and a plain single-file executable (no
+ * manifest) keeps mounting only itself. Only this root is mounted, read-only: never the harness's
+ * home, which holds credentials, nor other releases.
+ */
+export function standaloneRelease(executable: string, manifest: string): string | undefined {
+  const resolved = resolveFilesystemPath(executable);
+  const binDirectory = path.dirname(resolved);
+  if (path.basename(binDirectory) !== "bin") return undefined;
+  const root = path.dirname(binDirectory);
+  if (root === "/" || root === "/usr" || root.startsWith("/usr/")) return undefined;
+  try {
+    return statSync(path.join(root, manifest)).isFile() ? root : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function linkedGitPaths(workspace: string): { directories: string[]; files: string[]; commonDir?: string } {
+  const dotGit = path.join(workspace, ".git");
+  const none = { directories: [], files: [] };
+  try {
+    if (!statSync(dotGit).isFile()) return none;
+    const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+    if (!match?.[1]) return none;
+    const gitDir = resolveFilesystemPath(path.resolve(workspace, match[1]));
+    const common = path.join(gitDir, "commondir");
+    const commonDir = existsSync(common)
+      ? resolveFilesystemPath(path.resolve(gitDir, readFileSync(common, "utf8").trim()))
+      : gitDir;
+    const inCommon = (names: string[]) => names.map((name) => path.join(commonDir, name)).filter(existsSync);
+    return {
+      directories: [gitDir, ...inCommon(["objects", "refs", "logs"])],
+      files: inCommon(["packed-refs", "config", "info/exclude"]),
+      commonDir,
+    };
+  } catch {
+    // A non-Git workspace has no administrative paths to expose.
+    return none;
+  }
 }

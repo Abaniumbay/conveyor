@@ -5,7 +5,7 @@ import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
 import type { AgentContainer } from "../../isolation/agent-container";
 import type { CredentialRelayPolicy, EgressInput, RunNetwork } from "../../isolation/run-network";
-import type { AgentFilesystemOptions } from "../../isolation/sandbox";
+import type { AgentFilesystemOptions } from "../../isolation/agent-filesystem";
 import { LoginRefreshUnavailableError, LoginRenewalError, loginAccessToken, type RefreshOptions } from "./login-refresh";
 
 /** Hosts Claude Code itself needs for its model API and authentication. */
@@ -106,7 +106,7 @@ export interface ClaudeLaunchOptions {
   /** What the prefix removes before each command (see claudeCommandUnset). */
   unset?: readonly string[];
   buildArguments: () => string[];
-  /** Set: the harness starts in this container, never in Bubblewrap. */
+  /** Set: the harness starts in this container. */
   container?: AgentContainer | undefined;
   /** The run's own copy of its session records, when it cannot see the service's. */
   sessions?: string | undefined;

@@ -5,8 +5,10 @@ import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { runCodexSteering } from "../../../src/plugins/codex/codex-steering";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { runCodexSteering as realRunCodexSteering } from "../../../src/plugins/codex/codex-steering";
+import { onHost } from "../../support/host-agent-backend";
+
+const runCodexSteering = onHost(realRunCodexSteering);
 
 const temporaryDirectories: string[] = [];
 
@@ -17,9 +19,7 @@ afterEach(async () => {
 });
 
 describe("runCodexSteering", () => {
-  const confinedTest = bwrapUnavailableReason() ? test.skip : test;
-
-  confinedTest("streams Codex events and retains the final agent report", async () => {
+  test("streams Codex events and retains the final agent report", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-"));
     temporaryDirectories.push(directory);
     const workspace = path.join(directory, "workspace");
@@ -78,7 +78,7 @@ describe("runCodexSteering", () => {
 
   for (const sandbox of ["read-only", "workspace-write"] as const) {
     for (const routed of [false, true]) {
-      confinedTest(`a ${routed ? "routed" : "local"} ${sandbox} steering run never asks for approval`, async () => {
+      test(`a ${routed ? "routed" : "local"} ${sandbox} steering run never asks for approval`, async () => {
         const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-"));
         temporaryDirectories.push(directory);
         const workspace = path.join(directory, "workspace");
@@ -107,7 +107,7 @@ describe("runCodexSteering", () => {
     }
   }
 
-  confinedTest("without automaticApprovals a steering run gets no never-ask policy", async () => {
+  test("without automaticApprovals a steering run gets no never-ask policy", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-"));
     temporaryDirectories.push(directory);
     const workspace = path.join(directory, "workspace");
@@ -129,46 +129,7 @@ describe("runCodexSteering", () => {
     expect(args).not.toContain('approval_policy="never"');
   });
 
-  confinedTest("confines a steering run to its fresh scratch directory", async () => {
-    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-confined-"));
-    temporaryDirectories.push(directory);
-    const workspace = path.join(directory, "workspace");
-    const otherHome = path.join(directory, "another-conveyor-home");
-    const database = path.join(otherHome, "conveyor.sqlite");
-    const runtime = path.join(directory, "codex-runtime");
-    const executable = path.join(runtime, "fake-codex");
-    const codexHome = path.join(directory, "codex-home");
-    await mkdir(workspace);
-    await mkdir(otherHome);
-    await mkdir(runtime);
-    await mkdir(codexHome);
-    await writeFile(database, "database that must not be readable");
-    await writeFile(path.join(codexHome, "auth.json"), "credential");
-    await writeFile(executable, `#!/bin/sh
-      test -z "$(ls -A \"$TMPDIR\")" || exit 11
-      if cat "$HOST_DATABASE" >/dev/null 2>&1; then exit 12; fi
-      printf usable > "$TMPDIR/operator-file"
-      test -f "$TMPDIR/operator-file" || exit 13
-      printf '%s\\n' '{"type":"item.completed","item":{"type":"agent_message","text":"confined"}}'
-    `);
-    await chmod(executable, 0o755);
-
-    const result = await runCodexSteering({
-      command: executable,
-      workspace,
-      artifactsDirectory: path.join(directory, "artifacts", "run-1"),
-      prompt: "Inspect the board",
-      sandbox: "read-only",
-      automaticApprovals: false,
-      filesystem: "scratch",
-      env: { ...defaultRunVariables(), HOST_DATABASE: database, CODEX_HOME: codexHome },
-    });
-
-    expect(result.summary).toBe("confined");
-    expect(await Bun.file(database).text()).toBe("database that must not be readable");
-  });
-
-  test("stops before spawning Codex when confinement is unavailable", async () => {
+  test("a run without a container is refused before Codex spawns and leaves no scratch directory", async () => {
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-steering-confined-failure-"));
     temporaryDirectories.push(directory);
     const workspace = path.join(directory, "workspace");
@@ -187,7 +148,7 @@ describe("runCodexSteering", () => {
     const savedTmp = process.env.TMPDIR;
     process.env.TMPDIR = ownTmp;
 
-    await expect(runCodexSteering({
+    await expect(realRunCodexSteering({
       command: executable,
       workspace,
       artifactsDirectory: path.join(directory, "artifacts", "run-1"),
@@ -196,7 +157,7 @@ describe("runCodexSteering", () => {
       automaticApprovals: false,
       filesystem: "scratch",
       env: { PATH: "", CODEX_HOME: codexHome, SPAWN_MARKER: marker },
-    })).rejects.toThrow("requires bubblewrap").finally(() => {
+    })).rejects.toThrow("settings.image").finally(() => {
       if (savedTmp === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = savedTmp;
     });
 

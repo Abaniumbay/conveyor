@@ -15,6 +15,8 @@ afterEach(async () => {
 export type Servers = Record<string, unknown>;
 export interface Levels {
   root?: Servers;
+  /** More root `settings`, for example the container runtime and image. */
+  settings?: Record<string, unknown>;
   repositories?: Record<string, { servers?: Servers; stages?: string[] }>;
   stages?: Record<string, Servers>;
   /** The agent a stage runs, by stage id (default: the first agent). */
@@ -28,7 +30,7 @@ function configuration(levels: Levels): string {
   const stageIds = ["implementation", "review"];
   const repositories = levels.repositories ?? { repo: {} };
   return JSON.stringify({
-    settings: { database: "/tmp/conveyor.sqlite", logs: "/tmp/logs", workspaces: "/tmp/workspaces", artifacts: "/tmp/artifacts", ...(levels.root ? { mcpServers: levels.root } : {}) },
+    settings: { database: "/tmp/conveyor.sqlite", logs: "/tmp/logs", workspaces: "/tmp/workspaces", artifacts: "/tmp/artifacts", ...levels.settings, ...(levels.root ? { mcpServers: levels.root } : {}) },
     labels: { stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
     sources: { github: { type: "github" } },
     runners: {

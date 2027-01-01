@@ -46,7 +46,7 @@ export interface HarnessRunInput {
   onEvent?: (event: unknown) => void;
   /** Network isolation policy for the run; absent keeps the legacy (environment-only) behaviour. */
   egress?: EgressInput;
-  /** Set when the run's effective image is: the harness starts in a container from it, never in Bubblewrap. */
+  /** Set when the run's effective image is: the harness starts in a container from it. */
   container?: AgentContainer;
   /** `false` withholds the shell (only for a harness whose profile allows it); absent keeps it. */
   shell?: false;
@@ -97,7 +97,7 @@ export interface CheckRunInput {
   writableRoots?: string[];
   /** Persistent item scratch, or omitted for disposable runner-owned scratch. */
   temporaryDirectory?: string;
-  /** The harness starts in this container, never in Bubblewrap. */
+  /** The harness starts in this container. */
   container?: AgentContainer;
 }
 
@@ -138,7 +138,7 @@ export interface SteeringRunInput {
   filesystem?: "scratch";
   /** Omit for disposable workspace-free scratch. */
   temporaryDirectory?: string;
-  /** The harness starts in this container, never in Bubblewrap. */
+  /** The harness starts in this container. */
   container?: AgentContainer;
   /** The Operator's runner as its harness plugin's schema completed it, so a harness reads its own runner settings from it. */
   runner?: HarnessRunnerConfig & Record<string, unknown>;

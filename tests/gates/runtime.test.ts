@@ -60,7 +60,6 @@ describe("gate runtime", () => {
       expect(mountsOf(argv!).map((mount) => [mount.target, mount.readOnly])).toEqual([[scripts, true], [expect.stringMatching(/bun/), true]]);
       expect(mountsOf(argv!)[0]!.source).toBe(scripts);
       expect(await engines.holders()).toEqual([]);
-      expect(await engines.bwrap()).toBe("");
       const input = JSON.parse(await engines.stdin(1)) as Record<string, unknown>;
       expect(input).toMatchObject({ name: "ok.js", fn: "f", context, with: { max: 1 } });
       expect(JSON.stringify(argv)).not.toContain("s3cret-value");
@@ -109,7 +108,7 @@ describe("gate runtime", () => {
     expect(await runtime.evaluate("a.js#f", context, {})).toEqual({ kind: "passed", message: "second" });
   });
 
-  test("AC-5.3: a gate that cannot get its container is an error and nothing runs in Bubblewrap or on the host", async () => {
+  test("AC-5.3: a gate that cannot get its container is an error and nothing runs on the host", async () => {
     const files = { "ok.js": "export const f = () => ({ pass: true });" };
     const noRuntime = await home(files, { runtime: false });
     const a = await noRuntime.runtime.evaluate("ok.js#f", context, {});
@@ -130,8 +129,6 @@ describe("gate runtime", () => {
     expect(c.kind).toBe("error");
     expect(c.message).toContain("could not pull image");
     expect(await noPull.engines.runs()).toEqual([]);
-    expect(await noPull.engines.bwrap()).toBe("");
-    for (const engines of [noRuntime.engines, noImage.engines, noPull.engines]) expect(await engines.bwrap()).toBe("");
   });
 
   test("a gate gets a copy of its context and cannot change the stored one", async () => {

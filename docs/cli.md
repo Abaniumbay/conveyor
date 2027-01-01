@@ -98,7 +98,7 @@ Records the home, configuration and executable in the unit; enables but does not
 | Option | Description |
 | --- | --- |
 | `--account <user>` | the account the service runs as (default: the user who ran sudo) |
-| `--path <PATH>` | PATH for the service: where git, gh, bwrap and the agent CLIs are |
+| `--path <PATH>` | PATH for the service: where git, gh, the container engine and the agent CLIs are |
 | `--unit <name>` | the systemd unit name (default: conveyor) |
 
 ### `conveyor service start`

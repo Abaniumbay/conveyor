@@ -6,13 +6,11 @@ import os from "node:os";
 import path from "node:path";
 
 import { removeContainer, renderContainerArgv, withoutInheritedProxies } from "../../src/isolation/container-launch";
-import { bwrapUnavailableReason } from "../support/bwrap";
 import { startContainerNetwork, type ContainerNetworkOptions, type ContainerRunNetwork } from "../../src/isolation/container-network";
 import { hostPlatform } from "../../src/isolation/image-preparation";
 import type { EgressInput } from "../../src/isolation/run-network";
-import { agentFilesystemPlan, dataProxyEndpoint, PROXY_VARIABLES, sandboxCommand } from "../../src/isolation/sandbox";
+import { dataProxyEndpoint, PROXY_VARIABLES, runPortPlan } from "../../src/isolation/run-ports";
 import { startScriptConfinement } from "../../src/isolation/script-launch";
-import { startScriptLaunch } from "../../src/isolation/script-network";
 import { REAL_ENGINES, TEST_IMAGE, unusableReason } from "../support/container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { advance, until as waitUntil } from "../support/wait";
@@ -100,27 +98,13 @@ esac
     const { egress } = await policy(["api.example.com"]);
     const { started } = await net0(egress);
     const viaBuilder = dataProxyEndpoint().env;
-    const viaSandbox = sandboxCommand({ argv: ["true"], env: {}, dataProxySocket: "/x/data.sock" }).dataEnv;
+    const viaPlan = runPortPlan({ dataProxySocket: "/x/data.sock" }).dataEnv;
     for (const name of PROXY_VARIABLES) {
       expect(started.environment[name]).toBe(viaBuilder[name]!);
-      expect(started.environment[name]).toBe(viaSandbox[name]!);
+      expect(started.environment[name]).toBe(viaPlan[name]!);
     }
     expect(started.environment.HTTPS_PROXY).toBe("http://127.0.0.1:3128");
     expect(started.network.mode).toBe("container");
-  });
-
-  (bwrapUnavailableReason() ? test.skip : test)("AC-5.1: the variables equal the ones a Bubblewrap launch of the same policy gives", async () => {
-    {
-      const { egress } = await policy(["api.example.com"]);
-      const { started } = await net0(egress);
-      const root = await directory("cv-cnb-");
-      const parts = Object.fromEntries(["workspace", "artifacts", "home", "scratch"].map((name) => [name, path.join(root, name)])) as Record<"workspace" | "artifacts" | "home" | "scratch", string>;
-      await Promise.all(Object.values(parts).map((dir) => mkdir(dir, { recursive: true })));
-      const env = { PATH: process.env.PATH ?? "" };
-      const launch = await startScriptLaunch({ directory: path.join(await directory("cv-cnn-"), "net"), egress, filesystem: agentFilesystemPlan({ command: "true", env, ...parts }), argv: ["true"], env });
-      cleanups.push(() => launch.close());
-      for (const name of PROXY_VARIABLES) expect(started.environment[name], name).toBe(launch.env[name]!);
-    }
   });
 
   test("AC-4.4: no credential, control-plane or MCP route is built from a policy that carries them", async () => {

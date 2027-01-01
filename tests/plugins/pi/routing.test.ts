@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { exposedLoginMount, planPiRoute, relayedControlPlaneHosts, withoutWithheld } from "../../../src/plugins/pi/routing";
+import { planPiRoute, relayedControlPlaneHosts, withoutWithheld } from "../../../src/plugins/pi/routing";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -111,16 +111,6 @@ describe("a relayed subscription's route", () => {
     expect(relayedControlPlaneHosts(route, {}, defaults)).toEqual(["chatgpt.com"]);
     expect(relayedControlPlaneHosts(route, { controlPlaneHosts: defaults }, defaults)).toEqual(defaults);
     expect(relayedControlPlaneHosts({ routed: false }, {}, defaults)).toEqual(defaults);
-  });
-
-  test("AC-7.5: a bind whose source holds the login file exposes it; a narrow sibling, such as the installer's release directory, does not", () => {
-    const auth = "/srv/pi/agent/auth.json";
-    const bind = (flag: string, source: string) => [flag, source, source];
-    expect(exposedLoginMount(auth, [...bind("--ro-bind", "/work"), ...bind("--ro-bind", "/srv/pi")])).toBe("/srv/pi");
-    expect(exposedLoginMount(auth, bind("--bind", "/srv/pi/agent"))).toBe("/srv/pi/agent");
-    expect(exposedLoginMount(auth, bind("--ro-bind", auth))).toBe(auth);
-    expect(exposedLoginMount("/usr/share/pi/auth.json", bind("--ro-bind", "/usr"))).toBe("/usr");
-    expect(exposedLoginMount(auth, [...bind("--ro-bind", "/srv/pi/agent/install/releases/1.0"), ...bind("--bind", "/srv/pi2"), "--tmpfs", "/srv/pi"])).toBeUndefined();
   });
 
 });

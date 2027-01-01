@@ -138,7 +138,7 @@ export async function remoteWorld(cleanups: (() => unknown)[], options: RemoteWo
   const identity = options.noWorker ? null : await joinCoordinator(connection.url, connection.enroll());
   const worker = identity ? await startWorker(identity) : null;
   let coordinator = connection.coordinator;
-  /** What the coordinator itself starts: only `sandbox: false` steps may; a container, Bubblewrap or an agent here fails the test and is counted. */
+  /** What the coordinator itself starts: only `sandbox: false` steps may; a container or an agent here fails the test and is counted. */
   const startedHere: string[] = [];
   const here: typeof localBackend = {
     ...localBackend,
