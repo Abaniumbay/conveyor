@@ -5,7 +5,7 @@
 import type { PreflightAnswer, PreflightRequestInput } from "../worker/job-protocol";
 import type { AgentContainer } from "../isolation/agent-container";
 import type { AgentNetworkPolicy, RunRelay } from "../isolation/run-network";
-import type { AgentFilesystemOptions } from "../isolation/sandbox";
+import type { AgentFilesystemOptions } from "../isolation/agent-filesystem";
 import type { ScriptConfinement } from "../isolation/script-launch";
 
 /** The machine that ran a job was lost or failed it: nothing is known about how the process ended. */
@@ -95,12 +95,10 @@ export interface AgentJob {
   filesystem: AgentFilesystemOptions;
   /** The run's private directory for its network endpoints and launch files; the backend creates it before `launch`. */
   directory: string;
-  /** Absent: the run keeps the host's network. A container job always has a policy. */
+  /** A container job always has a policy. */
   network?: AgentNetworkPolicy | undefined;
-  /** Set: the harness starts in this container, never in Bubblewrap. */
+  /** The harness starts in this container; a job without one is refused as a configuration error. */
   container?: AgentContainer | undefined;
-  /** Without a network policy, only give the run a private /tmp (a full-access Codex run). */
-  privateTmpOnly?: boolean | undefined;
   /** Paths in the private home, or the result directory, that the caller reads after the run: a run elsewhere brings them back. */
   returns?: readonly string[] | undefined;
   /** Whether stopping the job also signals what the harness started. */

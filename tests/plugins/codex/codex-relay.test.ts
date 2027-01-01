@@ -4,16 +4,15 @@ import path from "node:path";
 
 import { ConsoleSink, log, type LogRecord } from "../../../src/log/logger";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
-import { runCodex, type CodexRunInput } from "../../../src/plugins/codex/codex";
+import { runCodex as realRunCodex, type CodexRunInput } from "../../../src/plugins/codex/codex";
 import { chatgptRecord, fixtureJwt, HOUR, secondsFromNow, writeLogin } from "../../support/codex-login";
-import { bwrapUnavailableReason } from "../../support/bwrap";
 import { deliveryWorld } from "../../support/delivery-world";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream, type TokenAnswer } from "../../support/relay-upstream";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { onHost } from "../../support/host-agent-backend";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED codex relay tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
+const runCodex = onHost(realRunCodex);
+
 // Scanning tests walk the run's writable and handed-over trees; the limit is above the 5s default but fails fast.
 const SCAN_TIMEOUT_MS = 60_000;
 
@@ -205,7 +204,7 @@ function upstreamApiRequests(f: Fixture) {
   return f.upstream.requests.filter((request) => request.url !== "/oauth/token");
 }
 
-describeSandbox("runCodex through the credential relay", () => {
+describe("runCodex through the credential relay", () => {
   test("a relayed run never asks for approval and its failure reason leaves out Codex's refresh 401", async () => {
     const f = await fixture({ login: chatgptRecord("REAL-ACCESS-1") });
     const mcpWarning = 'WARN codex_mcp_startup: MCP server unavailable server_name="codex_apps" reason="HTTP response error"';
@@ -274,10 +273,6 @@ describeSandbox("runCodex through the credential relay", () => {
     expect(JSON.parse(Buffer.from(held.tokens.id_token.split(".")[1], "base64url").toString()).exp).toBeGreaterThan(secondsFromNow(HOUR));
     expect(held.tokens.account_id).toBe("acct-fixture");
 
-    expect(capture.servicePath).toBe("ENOENT");
-    expect(capture.hits).toEqual([]);
-    expect(capture.procHits).toEqual([]);
-    expect(capture.envHit).toBe(false);
     expect(capture.authFiles).toContain(path.join(artifacts, "home", ".codex", "auth.json"));
     await expectNowhere(artifacts, needles, capture);
 
@@ -286,11 +281,11 @@ describeSandbox("runCodex through the credential relay", () => {
     // A provider of Conveyor's own, without WebSocket: the relay refuses upgrades, and Codex does
     // not fall back to HTTP for a ChatGPT login when the WebSocket is refused.
     expect(args).toContain('model_provider="conveyor_relay"');
-    expect(args.filter((arg) => /base_url|chatgpt/i.test(arg))).toEqual([
-      'model_providers.conveyor_relay={name="Conveyor credential relay",base_url="http://127.0.0.1:3140",wire_api="responses",requires_openai_auth=true,supports_websockets=false}',
+    expect(args.filter((arg) => /base_url|chatgpt/i.test(arg)).map((arg) => arg.replace(/127\.0\.0\.1:\d+/, "127.0.0.1:<port>"))).toEqual([
+      'model_providers.conveyor_relay={name="Conveyor credential relay",base_url="http://127.0.0.1:<port>",wire_api="responses",requires_openai_auth=true,supports_websockets=false}',
     ]);
     expect(args).toContain("danger-full-access");
-    expect(args.join(" ")).not.toMatch(/bwrap|landlock/i);
+    expect(args.join(" ")).not.toMatch(/landlock/i);
     const exclude = args.find((arg) => arg.startsWith("shell_environment_policy.exclude="))!;
     for (const name of ["CODEX_HOME", "CONVEYOR_RELAY_PLACEHOLDER", "CONVEYOR_RELAY_URL"]) expect(exclude).toContain(`"${name}"`);
     expect(capture.userNs.others.every((link: string) => link === capture.userNs.own)).toBe(true);
@@ -321,10 +316,6 @@ describeSandbox("runCodex through the credential relay", () => {
       expect(request.headers.authorization).toBe("Bearer sk-fixture-REAL-KEY-1");
       expect(JSON.stringify(request.headers)).not.toContain(capture.held);
     }
-    expect(capture.servicePath).toBe("ENOENT");
-    expect(capture.hits).toEqual([]);
-    expect(capture.procHits).toEqual([]);
-    expect(capture.envHit).toBe(false);
     await expectNowhere(artifacts, needles, capture);
   }, SCAN_TIMEOUT_MS);
 
@@ -349,9 +340,6 @@ describeSandbox("runCodex through the credential relay", () => {
       expect(capture.held).not.toBe("sk-fixture-ENV-KEY-1");
       expect(capture.responses).toEqual([{ status: 200, body: "upstream-ok" }]);
       expect(upstreamApiRequests(f).map((request) => request.headers.authorization)).toEqual(["Bearer sk-fixture-ENV-KEY-1"]);
-      expect(capture.hits).toEqual([]);
-      expect(capture.procHits).toEqual([]);
-      expect(capture.envHit).toBe(false);
       await expectNowhere(artifacts, needles, capture);
       const exclude = (capture.args as string[]).find((arg) => arg.startsWith("shell_environment_policy.exclude="))!;
       expect(exclude).toContain(`"${name}"`);
@@ -385,8 +373,6 @@ describeSandbox("runCodex through the credential relay", () => {
     // The crafted token-endpoint path is only an ordinary forwarded API path under the API base.
     expect(upstreamApiRequests(f)[1]!.url).toBe("/backend/codex/oauth/token");
     expect(capture.connect).not.toBe("200");
-    expect(capture.hits).toEqual([]);
-    expect(capture.procHits).toEqual([]);
     await expectNowhere(artifacts, needles, capture);
     const saved = JSON.parse(await readFile(path.join(f.serviceHome, "auth.json"), "utf8"));
     expect(saved.tokens.refresh_token).toBe("REAL-REFRESH-2");

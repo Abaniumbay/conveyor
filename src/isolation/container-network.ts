@@ -6,11 +6,59 @@
 //
 // The holder itself is `container-holder.ts`.
 
+import { mkdir } from "node:fs/promises";
+import path from "node:path";
+
 import { startHolder, type HolderOptions } from "./container-holder";
 import type { ContainerNetwork } from "./container-launch";
-import type { EgressInput } from "./run-network";
-import { dataProxyEndpoint } from "./sandbox";
-import { startRunForwards } from "./script-network";
+import { startEgressProxy, type EgressProxy } from "./egress-proxy";
+import { MAX_SOCKET_PATH, type EgressInput } from "./run-network";
+import { dataProxyEndpoint } from "./run-ports";
+
+/** Run network directories owned by a live launch: two launches must never share socket names. */
+const ownedDirectories = new Set<string>();
+
+/** The run's host-side forwarding endpoints: the data-plane proxy socket. */
+export interface RunForwards {
+  dataSocket: string;
+  /** Releases the endpoints and the directory; safe to call more than once. */
+  close(): Promise<void>;
+}
+
+/**
+ * Starts what a script's run network is routed to under `directory`: the data-plane proxy limited to the
+ * policy's `httpsHosts`. It never starts a credential relay, a
+ * control-plane proxy or an MCP route, whatever the policy carries. One live set owns a directory at a time.
+ */
+export async function startRunForwards(directoryPath: string, egress: EgressInput): Promise<RunForwards> {
+  const directory = path.resolve(directoryPath);
+  if (ownedDirectories.has(directory)) {
+    throw new Error(`the run network directory ${directory} is already in use by a live script launch; give each run its own directory`);
+  }
+  ownedDirectories.add(directory);
+  const proxies: EgressProxy[] = [];
+  const closeAll = async () => {
+    try {
+      await Promise.all(proxies.map((proxy) => proxy.close()));
+    } finally {
+      ownedDirectories.delete(directory);
+    }
+  };
+  try {
+    const dataSocket = path.join(directory, "data.sock");
+    if (Buffer.byteLength(dataSocket) > MAX_SOCKET_PATH) {
+      throw new Error(`cannot create an egress socket at ${dataSocket}: path is longer than ${MAX_SOCKET_PATH} bytes; use a shorter settings.artifacts directory`);
+    }
+    await mkdir(directory, { recursive: true });
+    const seams = { ...(egress.resolve ? { resolve: egress.resolve } : {}), ...(egress.dial ? { dial: egress.dial } : {}) };
+    proxies.push(await startEgressProxy({ socketPath: dataSocket, allowedHosts: egress.httpsHosts, ...seams }));
+    let closed: Promise<void> | undefined;
+    return { dataSocket, close: () => (closed ??= closeAll()) };
+  } catch (error) {
+    await closeAll();
+    throw error;
+  }
+}
 
 export interface ContainerNetworkOptions {
   /** The run's private network directory; one live network owns it at a time. */
@@ -35,7 +83,7 @@ export interface ContainerRunNetwork {
 
 /**
  * Sets up the network of a containerized script step. Throws when it cannot be set up: the caller never falls
- * back to another network, the host or Bubblewrap, and nothing is left running or on disk from this call.
+ * back to another network, or the host, and nothing is left running or on disk from this call.
  */
 export async function startContainerNetwork(options: ContainerNetworkOptions): Promise<ContainerRunNetwork> {
   const { egress, engine } = options;

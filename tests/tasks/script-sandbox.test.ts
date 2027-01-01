@@ -122,9 +122,7 @@ done({
 });
 `;
 
-/** The setup check never starts a namespace, but needs Bubblewrap installed on the service's PATH. */
-const describeSetup = Bun.which("bwrap") ? describe : describe.skip;
-describeSetup("sandboxed script setup check", () => {
+describe("sandboxed script setup check", () => {
   type Step = { writableRoots?: string[]; toolchainPaths?: string[]; environment?: Record<string, string | null> };
   interface Case { script: string; interpreter?: string[]; readableFiles?: string[]; step?: Step; workspace?: string | null; skip?: boolean }
   const options = (w: World, c: Case) => ({
@@ -253,12 +251,12 @@ describeSetup("sandboxed script setup check", () => {
 });
 
 describe("script.run without an effective image", () => {
-  /** A fake engine and a fake bwrap in front of the real PATH: each logs every call, and nothing is expected to reach them. */
+  /** A fake docker and podman in front of the real PATH: each logs every call, and nothing is expected to reach them. */
   async function fakes(w: World): Promise<string[]> {
     const bin = path.join(w.base, "fake-bin");
     await mkdir(bin, { recursive: true });
-    const logs = ["docker", "podman", "bwrap"].map((name) => path.join(w.base, `${name}.log`));
-    for (const [index, name] of ["docker", "podman", "bwrap"].entries()) {
+    const logs = ["docker", "podman"].map((name) => path.join(w.base, `${name}.log`));
+    for (const [index, name] of ["docker", "podman"].entries()) {
       await writeFile(path.join(bin, name), `#!/bin/sh\necho "$*" >> "${logs[index]}"\nexit 1\n`);
       await chmod(path.join(bin, name), 0o755);
     }
@@ -269,18 +267,17 @@ describe("script.run without an effective image", () => {
   }
   const containerRuntime = { engine: "docker" };
 
-  test("AC-1.3: a step with no image fails naming settings.image and starts neither Bubblewrap nor an engine; sandbox: false stays on the host", async () => {
+  test("AC-1.3: a step with no image fails naming settings.image and starts no engine; sandbox: false stays on the host", async () => {
     const none = await world({ root: { containerRuntime } }, { image: false });
     const logs = await fakes(none);
     const probe = PROBE.replace("pid > 1", "pid >= 1");
     const error = await none.run({ script: await none.script("probe.ts", probe) }).then(() => undefined, (caught: unknown) => caught);
     expect((error as Error | undefined)?.name).toBe("InfrastructureError");
     expect((error as Error).message).toContain("settings.image");
-    expect(logs.map((log) => existsSync(log))).toEqual([false, false, false]);
+    expect(logs.map((log) => existsSync(log))).toEqual([false, false]);
 
     const host = summaryOf(await none.run({ script: await none.script("host.ts", probe), sandbox: false }));
     expect(host.pidns).toBe(readlinkSync("/proc/self/ns/pid"));
-    expect(host.parents).not.toContain("bwrap");
-    expect(logs.map((log) => existsSync(log))).toEqual([false, false, false]);
+    expect(logs.map((log) => existsSync(log))).toEqual([false, false]);
   });
 });

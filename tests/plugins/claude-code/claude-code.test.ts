@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
-import { ClaudeCodeRunnerError, claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { ClaudeCodeRunnerError, claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode as realRunClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
+import { onHost } from "../../support/host-agent-backend";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 import { until as waitUntil } from "../../support/wait";
 
+const runClaudeCode = onHost(realRunClaudeCode);
 const directories: string[] = [];
-const bwrapUnavailable = bwrapUnavailableReason();
 afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -30,13 +30,8 @@ async function runnable(script: string) {
   const command = path.join(bin, "claude");
   await mkdir(workspace, { recursive: true });
   await mkdir(bin);
-  await writeFile(path.join(bin, "bwrap"), `#!/bin/sh
-while [ "$1" != "--" ]; do shift; done
-shift
-exec "$@"
-`);
   await writeFile(command, script);
-  await Promise.all([chmod(path.join(bin, "bwrap"), 0o755), chmod(command, 0o755)]);
+  await chmod(command, 0o755);
   return {
     root, workspace, artifactsDirectory, command,
     run: (env: Record<string, string> = {}, options: Partial<ClaudeCodeRunInput> = {}) => runClaudeCode({
@@ -47,8 +42,8 @@ exec "$@"
 }
 
 /**
- * How long a stopped run may take before it is killed. The `bwrap` of these tests has no process namespace, so killing
- * it before it passed the stop on would leave the fake Claude running with the output open, and the run waiting for it.
+ * How long a stopped run may take before it is killed: the fake Claude runs directly on the host here, and a stop that
+ * came too early would leave it running with the output open, and the run waiting for it.
  */
 const STOP_GRACE_MS = 10_000;
 
@@ -208,7 +203,7 @@ ${successfulResult}
 EVENTS
 `;
 
-  test("a Bash tool result with a bubblewrap setup error is a sandbox error naming it", async () => {
+  test("a Bash tool result with a sandbox setup error is a sandbox error naming it", async () => {
     for (const error of ["bwrap: No permissions to create a new namespace", "bwrap: Can't mount proc on /newroot/proc: Operation not permitted", "error building bubblewrap command: x"]) {
       const run = await runnable(bashRun(`Exit code 1\n${error}`));
       await expect(run.run()).rejects.toMatchObject({ kind: "sandbox", message: expect.stringContaining(error) });
@@ -357,55 +352,9 @@ exec tail -f /dev/null
     });
   });
 
-  test.skipIf(bwrapUnavailable !== null)("parses the result, usage and session, and cannot write the workspace", async () => {
-    const root = await mkdtemp(path.join(process.env.HOME ?? tmpdir(), ".conveyor-claude-test-"));
-    directories.push(root);
-    const workspace = path.join(root, "ws");
-    await mkdir(workspace, { recursive: true });
-    await Bun.write(path.join(workspace, "file.txt"), "keep");
-    const fake = path.join(root, "claude");
-    await writeFile(fake, `#!/bin/sh
-cat > /dev/null
-echo changed > file.txt 2>/dev/null
-echo '{"type":"system","subtype":"init","session_id":"sess-9"}'
-echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-9","usage":{"input_tokens":10,"cache_creation_input_tokens":90,"cache_read_input_tokens":900,"output_tokens":5},"structured_output":{"version":1,"outcome":"success","status":"done","summary":"Reviewed","reason":null,"metrics":{},"artifacts":[]}}'
-`);
-    await chmod(fake, 0o755);
-    const result = await runClaudeCode({
-      ...base, command: fake, workspace, artifactsDirectory: path.join(root, "artifacts", "run-1"),
-      env: { ...defaultRunVariables(), CLAUDE_CONFIG_DIR: path.join(root, "config") },
-    });
-    expect(result.stageResult).toMatchObject({ outcome: "success", status: "done", summary: "Reviewed" });
-    expect(result.sessionId).toBe("sess-9");
-    expect(result.usage).toMatchObject({ inputTokens: 1000, cachedTokens: 900, outputTokens: 5 });
-    expect(await readFile(path.join(workspace, "file.txt"), "utf8")).toBe("keep");
-  });
 
-  test.skipIf(bwrapUnavailable !== null)("a workspace-write agent can change its worktree but nothing beside it", async () => {
-    const root = await mkdtemp(path.join(process.env.HOME ?? tmpdir(), ".conveyor-claude-test-"));
-    directories.push(root);
-    const workspace = path.join(root, "ws");
-    await mkdir(workspace, { recursive: true });
-    await Bun.write(path.join(workspace, "file.txt"), "keep");
-    await Bun.write(path.join(root, "beside.txt"), "keep");
-    const fake = path.join(root, "claude");
-    await writeFile(fake, `#!/bin/sh
-cat > /dev/null
-echo changed > file.txt
-echo changed > ../beside.txt 2>/dev/null
-echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","usage":{"input_tokens":1,"output_tokens":1},"structured_output":{"version":1,"outcome":"success","status":"done","summary":"Done","reason":null,"metrics":{},"artifacts":[]}}'
-`);
-    await chmod(fake, 0o755);
-    const result = await runClaudeCode({
-      ...base, sandbox: "workspace-write", network: true, command: fake, workspace, artifactsDirectory: path.join(root, "artifacts", "run-2"),
-      env: { ...defaultRunVariables(), CLAUDE_CONFIG_DIR: path.join(root, "config") },
-    });
-    expect(result.stageResult).toMatchObject({ status: "done" });
-    expect(await readFile(path.join(workspace, "file.txt"), "utf8")).toBe("changed\n");
-    expect(await readFile(path.join(root, "beside.txt"), "utf8")).toBe("keep");
-  });
 
-  test.skipIf(bwrapUnavailable !== null)("gives a read-only agent writable private scratch", async () => {
+  test("gives a read-only agent writable private scratch", async () => {
     const root = await mkdtemp(path.join(process.env.HOME ?? tmpdir(), ".conveyor-claude-test-"));
     directories.push(root);
     const workspace = path.join(root, "ws");
@@ -429,7 +378,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
     expect(await readFile(path.join(scratch, "from-agent"), "utf8")).toBe("temporary\n");
   });
 
-  test.skipIf(bwrapUnavailable !== null)("writes its resolved private home during a symlinked run and cleans it afterwards", async () => {
+  test("writes its resolved private home during a symlinked run and cleans it afterwards", async () => {
     const root = await mkdtemp(path.join(process.env.HOME ?? tmpdir(), ".conveyor-claude-paths-"));
     directories.push(root);
     const target = path.join(root, "target");

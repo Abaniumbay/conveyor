@@ -80,7 +80,6 @@ describe("a Claude Code run with an image starts in a container", () => {
       expect(command[0]).toBe(w.claude);
       expect(command.slice(1)).toContain("--output-format");
       expect(await w.fake.stdin()).toBe("do it");
-      expect(await w.fake.bwrap()).toBe("");
       expect(existsSync(w.marker)).toBe(false);
     }
   });
@@ -130,7 +129,6 @@ describe("a Claude Code run with an image starts in a container", () => {
     // Neither the harness nor the run network's holder was started: the engine received no run call at all.
     expect((await w.fake.calls()).filter((call) => / run /.test(call))).toEqual([]);
     expect(await w.fake.runs()).toHaveLength(0);
-    expect(await w.fake.bwrap()).toBe("");
   });
 
   test("AC-3.1: the working directory is /workspace, bind-mounted read-write, and its paths are /workspace paths inside", async () => {
@@ -166,6 +164,16 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(await overlapping.fake.runs()).toHaveLength(0);
     const usr = await rejection((await world()).run({ toolchainPaths: ["/usr/lib"] }));
     expect(usr?.message).toContain("agent toolchain path cannot be mounted: /usr/lib");
+
+    // The service's own state is never granted: not as a toolchain path and not as a writable root.
+    for (const [label, grant] of [["agent toolchain path", "toolchainPaths"], ["agent writable root", "writableRoots"]] as const) {
+      const state = await world();
+      const location = resolveFilesystemPath(state.dirs["state/logs"]!);
+      const refused = await rejection(state.run({ [grant]: [state.dirs["state/logs"]!] }));
+      expect(refused?.message).toContain(`${label} ${location} would expose the protected service location ${resolveFilesystemPath(path.join(state.base, "state"))}`);
+      expect(await state.fake.runs()).toHaveLength(0);
+      expect(await state.fake.containers()).toEqual([]);
+    }
   });
 
   test("AC-4.1: the holder forwards the MCP port to the service socket and the harness joins the holder, never the host", async () => {
@@ -244,7 +252,18 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(mountsOf(argv!).some((mount) => mount.target === env.CLAUDE_CODE_SHELL_PREFIX && mount.readOnly)).toBe(true);
   });
 
-  test("AC-6.1: a container that cannot start is an infrastructure error; the harness never runs on the host or in Bubblewrap", async () => {
+  test("AC-4.2: without an MCP route in the policy only the data, control and relay ports exist and no socket is mounted", async () => {
+    const w = await world({ run: { egress: { httpsHosts: [], controlPlaneHosts: ["api.example.com"] } } });
+    await w.run();
+    const [holder] = await w.fake.holders();
+    expect(forwardsOf(holder!).map((forward) => forward.port)).toEqual([3128, 3129, 3140]);
+    expect(holder!.some((argument) => argument.endsWith("mcp.sock"))).toBe(false);
+    const [argv] = await w.fake.runs();
+    expect(valueOf(argv!, "--network")).toBe(`container:${valueOf(holder!, "--name")}`);
+    expect(mountsOf(argv!).some((mount) => mount.source.endsWith(".sock") || mount.target.endsWith(".sock"))).toBe(false);
+  });
+
+  test("AC-6.1: a container that cannot start is an infrastructure error; the harness never runs on the host", async () => {
     const w = await world();
     await w.fake.behave('echo "cannot start" >&2; status=125');
     const error = await rejection(w.run());
@@ -252,7 +271,6 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(error!.message).toContain("docker");
     expect(error!.message).toContain("cannot start");
     expect(existsSync(w.marker)).toBe(false);
-    expect(await w.fake.bwrap()).toBe("");
   });
 
   test("AC-6.3: an image that cannot be prepared, a missing engine or a missing root service fail before anything starts", async () => {
@@ -268,7 +286,6 @@ describe("a Claude Code run with an image starts in a container", () => {
     const absent = await world();
     process.env.PATH = path.join(absent.base, "nowhere");
     expect((await rejection(absent.run()))?.message).toContain("is not installed");
-    expect(await absent.fake.bwrap()).toBe("");
     const rootless = await world();
     await rootless.fake.flag("rootless-docker");
     expect((await rejection(rootless.run()))?.message).toContain("runs rootless or with user-namespace remapping");
@@ -315,7 +332,6 @@ describe("a Claude Code run with an image starts in a container", () => {
     expect(error).toBeInstanceOf(ContainerSetupError);
     expect(error!.message).toContain("absent");
     expect(await missing.fake.runs()).toHaveLength(0);
-    expect(await missing.fake.bwrap()).toBe("");
     const inConfiguration = await world();
     const inRoot = path.join(inConfiguration.dirs.root!, "claude");
     await writeFile(inRoot, "#!/bin/sh\n");

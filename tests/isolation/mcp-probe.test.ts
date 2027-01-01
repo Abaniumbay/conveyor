@@ -1,11 +1,14 @@
 import { afterAll, afterEach, describe, expect, jest, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import os, { tmpdir } from "node:os";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { probeMcpServer, probeMcpServers } from "../../src/isolation/mcp-probe";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { probeAgentMcpServers, probeMcpServer, probeMcpServers } from "../../src/isolation/mcp-probe";
+import type { AgentContainer } from "../../src/isolation/agent-container";
+import { resolveFilesystemPath } from "../../src/core/paths";
+import { ENGINES, fakeEngines, forwardsOf, IMAGE, mountsOf, valueOf } from "../support/fake-container-engine";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { advance, until } from "../support/wait";
 
 const directories: string[] = [];
@@ -98,49 +101,83 @@ describe("probeMcpServer deadline", () => {
   });
 });
 
-const unavailable = bwrapUnavailableReason();
-describe.skipIf(unavailable !== null)("probeAgentMcpServers in the agent sandbox", () => {
-  test("a server runs inside the sandbox and is told apart from one that fails", async () => {
-    const { probeAgentMcpServers } = await import("../../src/isolation/mcp-probe");
-    const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-ws-"));
-    directories.push(workspace);
-    const inline = (code: string) => ({ command: process.execPath, args: ["-e", code], env: {} });
-    const failures = await probeAgentMcpServers(
-      { good: inline(answering), bad: inline(`console.error("sandboxed boom"); process.exit(2);`) },
-      { workspace },
-    );
-    expect(failures.map((f) => f.server)).toEqual(["bad"]);
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+/** The fake engines, answering initialize for every server but the one whose arguments name `bad`. */
+async function engines() {
+  const fake = await fakeEngines(cleanups);
+  // The probe's run network keeps its sockets under the temporary directory, whose path must be short.
+  const before = process.env.TMPDIR;
+  process.env.TMPDIR = "/tmp";
+  cleanups.push(() => { if (before === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = before; });
+  await fake.flag("stdin-line");
+  await fake.behave(`case "$*" in *bad-server*) echo "sandboxed boom" >&2; status=2 ;; *) echo '{"jsonrpc":"2.0","id":1,"result":{}}' ;; esac`);
+  return fake;
+}
+
+async function world() {
+  const root = await shortTemporaryDirectory("cv-mcp-", { visibleInSandbox: true });
+  cleanups.push(() => rm(root, { recursive: true, force: true }));
+  const [workspace, tools, cache] = [path.join(root, "ws"), path.join(root, "tools"), path.join(root, "cache")];
+  await Promise.all([workspace, tools, cache].map((directory) => mkdir(directory)));
+  return { workspace, tools, cache };
+}
+
+const server = (...args: string[]) => ({ command: process.execPath, args, env: {}, startupTimeoutSec: 5 });
+const containerFor = (engine: "docker" | "podman"): AgentContainer => ({
+  engine, ...(engine === "podman" ? { ociRuntime: "crun" } : {}), image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [],
+});
+
+describe.each(ENGINES)("probeAgentMcpServers in the run's container (%s)", (engine) => {
+  test("AC-2.1: each server starts in a container of the run's image, and a failing one is told apart", async () => {
+    const fake = await engines();
+    const { workspace } = await world();
+    const failures = await probeAgentMcpServers({ good: server("good-server"), bad: server("bad-server") }, { workspace, container: containerFor(engine) });
+    expect(failures.map((failure) => failure.server)).toEqual(["bad"]);
     expect(failures[0]!.detail).toContain("sandboxed boom");
-  });
-  test("a server under a toolchain directory answers only when that directory is mounted", async () => {
-    const { probeAgentMcpServers } = await import("../../src/isolation/mcp-probe");
-    const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-ws-"));
-    const tools = await mkdtemp(path.join(os.homedir(), ".conveyor-mcp-tools-"));
-    directories.push(workspace, tools);
-    await writeFile(path.join(tools, "server.js"), answering);
-    const server = { command: process.execPath, args: [path.join(tools, "server.js")], env: {}, startupTimeoutSec: 5 };
-    expect(await probeAgentMcpServers({ s: server }, { workspace })).toHaveLength(1);
-    expect(await probeAgentMcpServers({ s: server }, { workspace, toolchainPaths: [tools] })).toEqual([]);
-  });
-
-  test("a read-only run cannot write to the workspace, a writable one can", async () => {
-    const { probeAgentMcpServers } = await import("../../src/isolation/mcp-probe");
-    const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-ws-"));
-    directories.push(workspace);
-    const writer = { command: process.execPath, args: ["-e", `require("fs").writeFileSync(process.argv[1], "x"); ` + answering.replace(/\n/g, " ").trim(), path.join(workspace, "out")], env: {}, startupTimeoutSec: 5 };
-    expect(await probeAgentMcpServers({ s: writer }, { workspace, readOnly: true })).toHaveLength(1);
-    expect(await probeAgentMcpServers({ s: writer }, { workspace })).toEqual([]);
+    const runs = await fake.runs();
+    expect(runs).toHaveLength(2);
+    for (const argv of runs) {
+      expect(argv).toContain(IMAGE);
+      expect(valueOf(argv, "--network")).toMatch(/^container:/);
+    }
+    const calls = await fake.calls();
+    expect(await fake.holders()).toHaveLength(2);
+    if (engine === "podman") expect(calls.some((call) => call.startsWith("podman --runtime crun "))).toBe(true);
+    expect(fake.containers()).toEqual([]);
   });
 
-  test("a writable root is writable, and the agent's env reaches the server", async () => {
-    const { probeAgentMcpServers } = await import("../../src/isolation/mcp-probe");
-    const workspace = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-ws-"));
-    const cache = await mkdtemp(path.join(os.homedir(), ".conveyor-mcp-cache-"));
-    directories.push(workspace, cache);
-    const code = `require("fs").writeFileSync(process.argv[1] + "/" + process.env.PROBE_MARK, "x"); ` + answering.replace(/\n/g, " ").trim();
-    const server = { command: process.execPath, args: ["-e", code, cache], env: {}, startupTimeoutSec: 5 };
-    expect(await probeAgentMcpServers({ s: server }, { workspace })).toHaveLength(1);
-    expect(await probeAgentMcpServers({ s: server }, { workspace, writableRoots: [cache], env: { PROBE_MARK: "seen" } })).toEqual([]);
-    expect(await Bun.file(path.join(cache, "seen")).exists()).toBe(true);
+  test("AC-2.1: the run's mounts reach the probe: a read-only workspace, toolchain directories and writable roots", async () => {
+    const fake = await engines();
+    const { workspace, tools, cache } = await world();
+    await probeAgentMcpServers({ s: server("good-server", "{workspace}") }, { workspace, container: containerFor(engine), readOnly: true, toolchainPaths: [tools], writableRoots: [cache] });
+    await probeAgentMcpServers({ s: server("good-server") }, { workspace, container: containerFor(engine), writableRoots: [cache] });
+    const [readOnly, writable] = (await fake.runs()).map(mountsOf);
+    const real = (target: string) => resolveFilesystemPath(target);
+    expect(readOnly!.find((mount) => mount.source === real(workspace))?.readOnly).toBe(true);
+    expect(readOnly!.find((mount) => mount.source === real(tools))?.readOnly).toBe(true);
+    expect(writable!.find((mount) => mount.source === real(workspace))?.readOnly).toBe(false);
+    expect(writable!.find((mount) => mount.source === real(cache))?.readOnly).toBe(false);
+  });
+
+  test("AC-2.1: the run's network policy decides the route out: each probe has its own run network, with the policy's forwards", async () => {
+    const fake = await engines();
+    const { workspace } = await world();
+    await probeAgentMcpServers({ a: server("good-server"), b: server("good-server") }, { workspace, container: containerFor(engine), egress: { httpsHosts: ["example.com"], controlPlaneHosts: [] } });
+    const holders = await fake.holders();
+    expect(holders).toHaveLength(2);
+    for (const holder of holders) expect(forwardsOf(holder).map((forward) => forward.port)).toContain(3128);
+    const [first, second] = await fake.runs();
+    expect(valueOf(first!, "--network")).not.toBe(valueOf(second!, "--network"));
+  });
+
+  test("AC-2.1: a command the container cannot be given is a failure of its server, and nothing starts", async () => {
+    const fake = await engines();
+    const { workspace } = await world();
+    const failures = await probeAgentMcpServers({ gone: { command: "/nonexistent/mcp-server", args: [], env: {} } }, { workspace, container: containerFor(engine) });
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.detail).toContain("cannot be made available in the container");
+    expect(await fake.runs()).toEqual([]);
   });
 });

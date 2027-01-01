@@ -4,15 +4,15 @@ import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { ConsoleSink, log, type LogRecord } from "../../../src/log/logger";
-import { runCodexCheck } from "../../../src/plugins/codex/codex-check";
-import { runCodexSteering } from "../../../src/plugins/codex/codex-steering";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { runCodexCheck as realRunCodexCheck } from "../../../src/plugins/codex/codex-check";
+import { runCodexSteering as realRunCodexSteering } from "../../../src/plugins/codex/codex-steering";
 import { writeLogin } from "../../support/codex-login";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { onHost } from "../../support/host-agent-backend";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED codex check and steering routing tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
+const runCodexCheck = onHost(realRunCodexCheck);
+const runCodexSteering = onHost(realRunCodexSteering);
+
 
 const REAL_KEY = "sk-fixture-REAL-KEY-1";
 const ENV_KEY = "sk-fixture-ENV-KEY-1";
@@ -80,7 +80,7 @@ function captureWarnings(): LogRecord[] {
   return records;
 }
 
-describeSandbox("Codex check and steering runs are routed like producer runs", () => {
+describe("Codex check and steering runs are routed like producer runs", () => {
   for (const [name, start] of Object.entries(entries)) {
     test(`${name}: a routed API-key login reaches the run as a placeholder and the host record survives`, async () => {
       const f = await fixture({ auth_mode: "apikey", OPENAI_API_KEY: REAL_KEY });

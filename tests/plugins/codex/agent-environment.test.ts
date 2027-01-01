@@ -6,11 +6,15 @@ import path from "node:path";
 
 import { resolveFilesystemPath } from "../../../src/core/paths";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
-import { runCodex } from "../../../src/plugins/codex/codex";
-import { runCodexCheck } from "../../../src/plugins/codex/codex-check";
-import { runCodexSteering } from "../../../src/plugins/codex/codex-steering";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { runCodex as realRunCodex } from "../../../src/plugins/codex/codex";
+import { runCodexCheck as realRunCodexCheck } from "../../../src/plugins/codex/codex-check";
+import { runCodexSteering as realRunCodexSteering } from "../../../src/plugins/codex/codex-steering";
 import { until } from "../../support/wait";
+import { onHost } from "../../support/host-agent-backend";
+
+const runCodex = onHost(realRunCodex);
+const runCodexCheck = onHost(realRunCodexCheck);
+const runCodexSteering = onHost(realRunCodexSteering);
 
 const directories: string[] = [];
 const saved = { ...process.env };
@@ -84,11 +88,8 @@ const common = {
   mcp: { command: "bun", args: ["mcp.ts"] },
 };
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED agent environment Codex tests: \`bwrap\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
-describeSandbox("agent environment", () => {
+describe("agent environment", () => {
   test("runCodex spawns with a sanitized environment", async () => {
     const files = await fixture();
     await runCodex({

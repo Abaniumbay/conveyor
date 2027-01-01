@@ -8,7 +8,7 @@ import { WorkspaceError } from "../workspace/manager";
 import { isUsageLimitError } from "./retry-policy";
 
 const LOGIN_FAILURE = /\b(?:claude code|codex|claude|harness) login\b|\blogin (?:has )?expired\b|\bnot logged in\b|\bclaude login\b|\bcodex login\b|\blogin (?:failed|is missing|is unreadable)\b/i;
-const MISSING_TOOL = /bubblewrap could not be started|install bubblewrap|not installed or not found on PATH|command not found|spawn \S+ ENOENT|executable file not found/i;
+const MISSING_TOOL = /not installed or not found on PATH|command not found|spawn \S+ ENOENT|executable file not found/i;
 
 const chain = (error: unknown): unknown[] => {
   const links: unknown[] = [];

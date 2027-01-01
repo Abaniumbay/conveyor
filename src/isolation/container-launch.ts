@@ -9,7 +9,7 @@ import path from "node:path";
 
 import type { ProcessLimitWatch } from "../execution/types";
 import type { ContainerEngine } from "./image-preparation";
-import { PROXY_VARIABLES } from "./sandbox";
+import { PROXY_VARIABLES } from "./run-ports";
 
 /** The fixed container path of the working folder; it is also the working directory. */
 export const CONTAINER_WORKSPACE = "/workspace";

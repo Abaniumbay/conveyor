@@ -64,7 +64,6 @@ export interface ReuseInputs {
 /** What of a resolved launch can change what the script sees or does; nothing that differs from one attempt to the next. */
 function launchOf(job: ScriptConfinement | null): unknown {
   if (!job) return null;
-  if (job.confinement === "sandbox") return { confinement: job.confinement, egress: job.egress ?? null, runsScriptItself: job.runsScriptItself };
   return {
     confinement: job.confinement, egress: job.egress ?? null, engine: job.runtime.engine, image: job.image, interpreter: job.interpreter,
     cache: job.cache ?? null, resources: job.resources ?? null, hidden: job.hidden,

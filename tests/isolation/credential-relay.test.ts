@@ -5,6 +5,8 @@ import path from "node:path";
 
 import { startCredentialRelay, type CredentialRelayOptions } from "../../src/isolation/credential-relay";
 import { MAX_SOCKET_PATH, startRunNetwork } from "../../src/isolation/run-network";
+import type { AgentContainer } from "../../src/isolation/agent-container";
+import { fakeEngines, IMAGE } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { startRelayUpstream, throwawayCertificate, type RelayUpstream } from "../support/relay-upstream";
 import { until as waitUntil } from "../support/wait";
@@ -14,6 +16,12 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
+
+/** A container over the fake engines: the run network's holder starts in it. */
+async function containerOf(): Promise<AgentContainer> {
+  await fakeEngines(cleanups);
+  return { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [] };
+}
 
 async function directory(): Promise<string> {
   const dir = await shortTemporaryDirectory("conveyor-relay-", { socketPath: "relay.sock" });
@@ -112,6 +120,7 @@ describe("startRunNetwork with a relay that cannot start", () => {
     const dir = await directory();
     const long = path.join(dir, "x".repeat(MAX_SOCKET_PATH));
     await expect(startRunNetwork({
+      container: await containerOf(),
       directory: long,
       policy: { httpsHosts: [], controlPlaneHosts: [], relay: { upstream: "https://localhost:1/v1", credential: () => "x" } },
     })).rejects.toThrow("longer than");
@@ -122,6 +131,7 @@ describe("startRunNetwork with a relay that cannot start", () => {
     const dir = await directory();
     const run = path.join(dir, "n");
     await expect(startRunNetwork({
+      container: await containerOf(),
       directory: run,
       policy: { httpsHosts: [], controlPlaneHosts: [], relay: { upstream: bad, credential: () => "x" } },
     })).rejects.toThrow(bad);
@@ -231,7 +241,7 @@ describe("credential relay host-set headers", () => {
 describe("a relay placeholder's shape", () => {
   async function placeholderOf(policy: { placeholderPrefix?: string }): Promise<string> {
     const dir = await directory();
-    const network = await startRunNetwork({ directory: path.join(dir, "n"), policy: { httpsHosts: [], controlPlaneHosts: [], relay: { upstream: "https://localhost:1/v1", credential: () => "x", ...policy } } });
+    const network = await startRunNetwork({ container: await containerOf(), directory: path.join(dir, "n"), policy: { httpsHosts: [], controlPlaneHosts: [], relay: { upstream: "https://localhost:1/v1", credential: () => "x", ...policy } } });
     cleanups.push(() => network.close());
     return network.relay!.placeholder;
   }

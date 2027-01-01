@@ -69,12 +69,12 @@ Run these from the repository root.
 | `src/harness/`, `src/runner/` | The harness port (`harness/types.ts`: `Harness`, its `HarnessProfile` and the optional quota reader, legacy-check and Operator runs; `harness/sessions.ts`: lending a run the records of the one session it resumes, taking them back and telling whether they can be resumed; `harness/doctor.ts`: the `conveyor doctor` check a harness plugin supplies) and the shared runner pieces (run envelope, output schemas, JSON-process runner). The Codex and Claude Code runners live in their plugins (`src/plugins/codex/`, `src/plugins/claude-code/`). |
 | `src/execution/` | The execution port (`types.ts`: `ExecutionBackend`, its `AgentJob` and `ScriptJob`), the local backend that starts script steps and agent runs on this host (`local.ts`), the backend that sends placed steps to a worker (`remote.ts` for scripts and the choice between both, `remote-agent.ts` for agent runs, `remote-job.ts` for what they share) and the shared timeout and interrupt handling (`supervise.ts`). |
 | `src/worker/` | Other machines as workers, both ends: the messages (`protocol.ts`), the key proof (`identity.ts`), the multiplexed streams (`multiplexer.ts`), the coordinator's endpoint with presence and leases (`coordinator.ts`), which worker runs a job (`selection.ts`), the worker's connection (`client.ts`), a job's messages (`job-protocol.ts`, `messages.ts`) and its run on the worker (`jobs.ts`, `agent-launch.ts`), an agent run's private files (`private-files.ts`) and its way back to the model and the tools (`run-routes.ts`), a job's code on the wire (`code-exchange.ts`) and the worker's repository caches and job folders (`repositories.ts`), the images and package caches its jobs leave (`storage.ts`) and its upgrades to the coordinator's release (`follower.ts`). Its records are `src/db/workers.ts`; the Git side of code transfer is `src/workspace/transfer.ts`, which runs Git without hooks or filter drivers: never read a returned tree with any other Git call before `acceptResult` took it. |
-| `src/isolation/` | The harness-neutral sandbox: a run's environment (`run-environment.ts`: `settings.environment` resolved level by level, exactly what the configuration lists, never filtered by name; `environment.ts`: the agent process's private home and shell), the empty-root and Operator filesystem plans (`sandbox.ts`), the run network (`run-network.ts`), the confined script launches (`script-launch.ts`) and egress proxies. Nothing here knows a particular harness. |
+| `src/isolation/` | The harness-neutral sandbox: a run's environment (`run-environment.ts`: `settings.environment` resolved level by level, exactly what the configuration lists, never filtered by name; `environment.ts`: the agent process's private home and shell), the container filesystem plan (`agent-filesystem.ts`, `agent-container.ts`, `container-grants.ts`), the run network (`run-network.ts`, `run-ports.ts`), the confined script launches (`script-launch.ts`) and egress proxies. Nothing here knows a particular harness. |
 | `src/web/` | `server.ts` (HTTP routes, SSE), `model.ts` (the live dashboard model and its patches), `render.tsx` (Preact markup), `types.ts` (view models), `styles.ts` (CSS), `app/` (the browser application: `main.tsx`, `store.ts`, `derive.ts`, `behaviour.ts`). |
 | `src/cli/` | `main.ts` (command table) and `commands/*.ts`. |
 | `src/log/` | Structured logging (`log` from `src/log/logger.ts`). |
 | `tests/` | Mirrors `src/`: the test for `src/x/y.ts` is `tests/x/y.test.ts`. |
-| `tests/support/` | Shared fixtures: `delivery-world.ts` (a full delivery with fakes at the edges), `bwrap.ts`, `dashboard.ts` (the dashboard plugin over a test's service). |
+| `tests/support/` | Shared fixtures: `delivery-world.ts` (a full delivery with fakes at the edges), `fake-container-engine.ts`, `dashboard.ts` (the dashboard plugin over a test's service). |
 | `examples/config/` | Packaged default configuration (`builtin:`), including the default agent instructions. |
 | `docs/` | User and operator documentation. `tasks.md`, `cli.md`, `events.md` and `public-surface.txt` are generated; never edit them by hand. |
 
@@ -315,11 +315,9 @@ a service mutation directly.
 - A bug fix comes with a test that fails without the fix.
 - Changed production code that no test executes is a missing test case. Test its behaviour with real
   assertions; never add a test solely to raise coverage.
-- Bubblewrap suites: `tests/isolation/sandbox.test.ts`, `tests/plugins/codex/codex-egress.test.ts`,
-  `tests/plugins/codex/codex-steering.test.ts` and `tests/plugins/claude-code/claude-code.test.ts` exercise a real `bwrap`.
-  `tests/support/bwrap.ts` is the single place that decides availability. Outside CI they skip when
-  `bwrap --unshare-net` does not work; in CI (`CI` set) an unavailable `bwrap` fails the run, and the
-  Check job installs and probes bubblewrap before the tests. These suites must never be skipped in CI.
+- Container suites run against fake `docker` and `podman` executables (`tests/support/fake-container-engine.ts`) and
+  need no engine; the `*-real.test.ts` files run against a real engine and the Podman job of the Check workflow
+  requires one. No test is gated on a host tool other than a container engine.
 - Browser tests (Playwright, `tests/web/refresh-position.test.ts` and `tests/web/app/main.test.ts`)
   are only for behaviour that needs a real browser: layout, scrolling, live refresh. Everything else is a plain unit test of
   `render.tsx` output or `server.ts` responses.

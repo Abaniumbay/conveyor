@@ -7,7 +7,7 @@ import { MAX_SOCKET_PATH } from "../../src/isolation/run-network";
 interface ShortTemporaryDirectoryOptions {
   /** A socket path relative to the created directory that must fit the Unix-socket limit. */
   socketPath?: string;
-  /** Bubblewrap masks /tmp, so fixtures used by a sandboxed child must stay outside it. */
+  /** A container has a /tmp of its own, so fixtures a containerized child must see stay outside it. */
   visibleInSandbox?: boolean;
 }
 
@@ -34,7 +34,7 @@ export async function shortTemporaryDirectory(prefix: string, options: ShortTemp
       if (Buffer.byteLength(socket) > MAX_SOCKET_PATH) {
         failures.push(`${base} leaves ${Buffer.byteLength(socket)} bytes for ${socketPath}`);
       } else if (options.visibleInSandbox && isHiddenBySandbox(resolved)) {
-        failures.push(`${base} is hidden by Bubblewrap's private /tmp`);
+        failures.push(`${base} is hidden by a container's own /tmp`);
       } else {
         return resolved;
       }

@@ -1,7 +1,7 @@
 // The container of a run that starts on the coordinator itself: an Operator or stop-explanation run, a legacy agent
 // stage or verifier check, a function gate, the base tests of a change. The engine is the root `settings.containerRuntime`,
 // the image the effective one of the run. A run that has neither is refused here, before anything starts: nothing falls
-// back to Bubblewrap or to the host.
+// back to the host.
 
 import type { ConveyorConfig } from "../config/load";
 import { resolveAgentImage, resolveResources } from "../config/run-access";

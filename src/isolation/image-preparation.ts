@@ -23,7 +23,7 @@ async function run(executable: string, args: string[]): Promise<{ code: number; 
 
 /**
  * Makes the image present locally for the host platform. Every failure is a thrown setup failure; nothing
- * falls back to Bubblewrap or the host.
+ * falls back to the host.
  */
 export async function prepareImage(options: PrepareImageOptions): Promise<void> {
   const host = hostPlatform();

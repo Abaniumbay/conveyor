@@ -41,12 +41,10 @@ interface Levels {
   /** `settings` of the agent the run uses. */
   agent?: Record<string, unknown>;
   runtime?: boolean;
-  /** `false`: no Bubblewrap on PATH at all; default: one that logs its arguments and fails. */
-  bubblewrap?: boolean;
 }
 
 async function world(levels: Levels = {}) {
-  const fake = await fakeEngines(cleanups, { bubblewrap: levels.bubblewrap !== false });
+  const fake = await fakeEngines(cleanups);
   const base = await shortTemporaryDirectory("cv-agk-", { visibleInSandbox: true, socketPath: "artifacts/run-0000000000000000/net/relay.sock" });
   cleanups.push(() => rm(base, { recursive: true, force: true }));
   const dir = (name: string) => path.join(base, name);
@@ -172,7 +170,6 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(w.started()).toBe(1);
     expect(await w.fake.runs()).toHaveLength(1);
     expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
-    expect(await w.fake.bwrap()).toBe("");
     expect(recorded(w).status).toBe("failed");
   });
 
@@ -183,7 +180,6 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(first).toBeInstanceOf(InfrastructureError);
     expect((await w.run()).status).toBe("pass");
     expect(await w.fake.runs()).toHaveLength(2);
-    expect(await w.fake.bwrap()).toBe("");
   });
 
   test("AC-1.1: the run's container is the harness of an agent task, with the prompt on stdin", async () => {
@@ -220,7 +216,6 @@ describe("an agent run takes its image from the most specific level", () => {
     }
     for (const w of [missing, protectedState, root]) {
       expect((await w.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-      expect(await w.fake.bwrap()).toBe("");
       expect(existsSync(`${w.base}/ran-on-host`)).toBe(false);
       expect(recorded(w).status).toBe("failed");
     }
@@ -252,7 +247,6 @@ describe("an agent run takes its image from the most specific level", () => {
     expect(w.fake.containers()).toEqual([]);
     const sockets = await Array.fromAsync(new Bun.Glob("**/*.sock").scan({ cwd: w.dir("artifacts"), dot: true }));
     expect(sockets.filter((socket) => !socket.endsWith("mcp.sock"))).toEqual([]);
-    expect(await w.fake.bwrap()).toBe("");
     // The same artifacts directory serves a later run.
     expect(recorded(w).status).toBe("failed");
     await rm(path.join(w.fake.dir, "fail-network"));

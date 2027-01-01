@@ -1,4 +1,4 @@
-// Sets up a confined script on this host: the empty-root Bubblewrap launch or the container launch of a job whose
+// Sets up a confined script on this host: the container launch of a job whose
 // grants, network policy and environment are already resolved. Every failure here is a setup failure: nothing is
 // left running or on disk, and no launch falls back to a less confined one.
 
@@ -14,8 +14,6 @@ import { hostPlatform, prepareImage, type ContainerEngine } from "./image-prepar
 import { prepareCacheVolume } from "./package-cache";
 import { serviceValues, startPodServices, type PodService } from "./pod-services";
 import type { EgressInput } from "./run-network";
-import { scriptFilesystemPlan, type ScriptFilesystemOptions } from "./script-filesystem";
-import { startScriptLaunch, type ScriptLaunch } from "./script-network";
 
 /** The step's private directories, created for the launch and removed when it closes. */
 export interface ScriptDirectories {
@@ -37,14 +35,6 @@ interface ConfinementBase {
   directories: ScriptDirectories;
   /** The network policy; absent when the repository declares no `agentEgress`. */
   egress: EgressInput | undefined;
-}
-
-/** A script in the empty-root Bubblewrap sandbox. */
-export interface SandboxScriptJob extends ConfinementBase {
-  confinement: "sandbox";
-  filesystem: ScriptFilesystemOptions;
-  /** No interpreter: the script is the command. */
-  runsScriptItself: boolean;
 }
 
 /** A script in a container of its effective image. */
@@ -98,9 +88,11 @@ export interface RemotePlacement {
   artifacts?: string | undefined;
 }
 
-export type ScriptConfinement = SandboxScriptJob | ContainerScriptJob;
+export type ScriptConfinement = ContainerScriptJob;
 
-export interface ConfinedScript extends ScriptLaunch {
+export interface ConfinedScript {
+  argv: string[];
+  env: Record<string, string>;
   /** Set when the script runs in a container: the engine whose start failures are setup failures. */
   container?: { engine: string; watchProcessLimit?: () => ProcessLimitWatch };
   /** Releases the forwarding endpoints and removes the run's private directories. */
@@ -109,21 +101,12 @@ export interface ConfinedScript extends ScriptLaunch {
 
 /** Prepares the confined launch. Throws, before the script runs, when the confinement cannot be built. */
 export async function startScriptConfinement(job: ScriptConfinement): Promise<ConfinedScript> {
-  const { network, home, scratch } = job.directories;
+  const { home, scratch } = job.directories;
   const release = () => removeScriptDirectories(job.directories);
   await release();
   try {
     await Promise.all([mkdir(home, { recursive: true }), mkdir(scratch, { recursive: true })]);
-    if (job.confinement === "container") return await startContainer(job, release);
-    const plan = scriptFilesystemPlan(job.filesystem);
-    const launch = await startScriptLaunch({
-      directory: network,
-      egress: job.egress,
-      filesystem: plan,
-      argv: job.runsScriptItself ? plan.argv.slice(0, 1) : plan.argv,
-      env: { ...job.filesystem.env, HOME: home, TMPDIR: scratch },
-    });
-    return { ...launch, close: async () => { try { await launch.close(); } finally { await release(); } } };
+    return await startContainer(job, release);
   } catch (error) {
     await release();
     throw error;
@@ -183,7 +166,7 @@ async function makeMemoryCapture(engine: ContainerEngine, folder: string): Promi
 /**
  * The container launch: the image is prepared first, then the engine starts it with the working folder at
  * /workspace, the script as an exact read-only file and private home and scratch. Nothing here falls back
- * to Bubblewrap or the host; every failure is a setup failure.
+ * to the host; every failure is a setup failure.
  */
 async function startContainer(job: ContainerScriptJob, release: () => Promise<void>): Promise<ConfinedScript> {
   const { folder, runtime, image, cache, user, graceMs, signal } = job;

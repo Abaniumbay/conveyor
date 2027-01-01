@@ -16,7 +16,7 @@ export const CLAUDE_RESULT = JSON.stringify({ type: "result", session_id: "s1", 
  * A fake docker and podman. Every call is logged; `run` records its argv (one argument per line) and stdin, registers
  * its container by name and answers like `run.sh` says (default: a Claude Code result); a holder run (the run network)
  * is recorded apart and stays until its stdin closes. Switches are files in the directory: fail-pull, fail-inspect,
- * fail-network, slow-network, rm-fails, rm-hangs, inspect-hangs, inspect-fails, rootless-docker, fail-run-once.
+ * fail-network, slow-network, rm-fails, rm-hangs, inspect-hangs, inspect-fails, rootless-docker, fail-run-once, stdin-line (a run reads one line of stdin, not all of it: an MCP server that answers at once).
  */
 const script = (dir: string, engine: string) => `#!/bin/sh
 echo "${engine} $*" >> "${dir}/calls.log"
@@ -75,7 +75,7 @@ case "$1" in
     [ -n "$mcp" ] && [ -f "$mcp" ] && cat "$mcp" > "${dir}/mcp-$count"
     mkdir -p "${dir}/containers"; : > "${dir}/containers/$name"
     if [ -f "${dir}/fail-run-once" ]; then rm "${dir}/fail-run-once"; echo "cannot start" >&2; rm -f "${dir}/containers/$name"; exit 125; fi
-    cat > "${dir}/stdin-$count"
+    if [ -f "${dir}/stdin-line" ]; then read -r line; printf '%s\\n' "$line" > "${dir}/stdin-$count"; else cat > "${dir}/stdin-$count"; fi
     status=0
     if [ -f "${dir}/run.sh" ]; then . "${dir}/run.sh"; else cat "${dir}/result.json"; fi
     rm -f "${dir}/containers/$name"
@@ -84,8 +84,8 @@ esac
 exit 2
 `;
 
-/** A PATH that holds only the fake engines (and a few tools); `bwrap` too when `bubblewrap` is true: it logs and fails. */
-export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unknown>, options: { bubblewrap?: boolean; result?: string | undefined } = {}) {
+/** A PATH that holds only the fake engines (and a few tools). */
+export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unknown>, options: { result?: string | undefined } = {}) {
   const dir = await shortTemporaryDirectory("cv-eng-", { visibleInSandbox: true });
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
   const bin = path.join(dir, "bin");
@@ -98,10 +98,6 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
   for (const tool of ["sh", "grep", "cat", "rm", "mkdir", "sleep", "env", "bash", "git", "touch", "bun"]) {
     const found = Bun.which(tool, { PATH: original });
     if (found) await symlink(found, path.join(bin, tool));
-  }
-  if (options.bubblewrap !== false) {
-    await writeFile(path.join(bin, "bwrap"), `#!/bin/sh\necho "$*" >> "${dir}/bwrap.log"\necho "PATH=$PATH" >> "${dir}/bwrap-env.log"\nexit 1\n`);
-    await chmod(path.join(bin, "bwrap"), 0o755);
   }
   await writeFile(path.join(dir, "result.json"), options.result ?? CLAUDE_RESULT);
   process.env.PATH = bin;
@@ -118,9 +114,6 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
     /** The MCP configuration file the nth harness run was given (`--mcp-config <file>`), read while the run lived. */
     mcpConfig: async (n = 1) => JSON.parse(await read(`mcp-${n}`) || "null") as { mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }> } | null,
     holders: async () => Promise.all((await read("holders.log")).split("\n").filter(Boolean).map(async (name) => (await read(`holder-${name}`)).split("\n").slice(0, -1))),
-    bwrap: () => read("bwrap.log"),
-    /** The PATH each Bubblewrap was started with, as `PATH=<value>`. */
-    bwrapEnv: async () => (await read("bwrap-env.log")).split("\n").filter(Boolean),
     containers: () => (existsSync(path.join(dir, "containers")) ? readdirSync(path.join(dir, "containers")) : []),
     behave: (shell: string) => writeFile(path.join(dir, "run.sh"), shell),
     flag: (name: string) => writeFile(path.join(dir, name), ""),

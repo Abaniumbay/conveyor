@@ -266,15 +266,9 @@ async function main(): Promise<void> {
     const report = JSON.parse(doctor.stdout) as { checks: Array<{ name: string; status: string }> };
     check(report.checks.some((entry) => entry.name === "repository app" && entry.status === "ok"), "doctor runs and sees the repository checkout");
 
-    // The bridge runs from the executable, directly and inside the sandbox namespace.
+    // The bridge runs from the executable.
     const bridged = await run("__bridge", JSON.stringify({ forwards: [], command: ["sh", "-c", "exit 7"] }));
-    check(bridged.code === 7, "the sandbox bridge mirrors the wrapped command's exit status");
-    if (Bun.which("bwrap") && (await exec(["bwrap", "--unshare-net", "--dev-bind", "/", "/", "true"])).code === 0) {
-      const sandboxed = await exec(["bwrap", "--unshare-net", "--unshare-pid", "--die-with-parent", "--dev-bind", "/", "/", "--proc", "/proc", "--tmpfs", "/tmp", "--", conveyor, "__bridge", JSON.stringify({ forwards: [], command: ["true"] })]);
-      check(sandboxed.code === 0, `the bridge starts inside bwrap: ${sandboxed.stderr.trim()}`);
-    } else {
-      console.log("skip - bwrap cannot create namespaces here");
-    }
+    check(bridged.code === 7, "the bridge mirrors the wrapped command's exit status");
 
     // A steering agent: its harness is a stand-in for Codex that drives the packaged MCP server.
     await installTool(tools, "codex", FAKE_CODEX);

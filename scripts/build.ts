@@ -86,7 +86,7 @@ Install (the release's install.sh does this, and verifies the checksum first):
 Then:
 
   conveyor init        # creates ~/.conveyor: configuration, state, logs
-  conveyor doctor      # lists missing prerequisites (git, gh, bwrap, agent CLIs) with fixes
+  conveyor doctor      # lists missing prerequisites (git, gh, a container engine, agent CLIs) with fixes
   conveyor serve       # or: conveyor service install, then conveyor service start
 
 Documentation: https://github.com/Abaniumbay/conveyor#readme

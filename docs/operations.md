@@ -34,8 +34,7 @@ Upgrades replace only the first. Uninstalling keeps the second and third.
 - Linux on x64 or arm64 with glibc (Alpine and other musl systems are not supported).
 - Git, and the [GitHub CLI](https://cli.github.com/) authenticated for the managed repositories.
 - `bash`: Conveyor sets every agent's `SHELL` to it, whatever your login shell is, so agents build bash command strings on any host. `conveyor doctor` reports a missing bash.
-- `bwrap` (bubblewrap), with unprivileged user namespaces allowed, for the remaining isolation of the coordinator's own probes.
-- Docker or Podman on the coordinator, set as `settings.containerRuntime`, and an image (`settings.image`): the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and the base tests of a change start in a container there and fail as infrastructure errors without one.
+- Docker or Podman, set as `settings.containerRuntime`, and an image (`settings.image`): every agent run, sandboxed script step and MCP server probe starts in a container of that image, and the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and the base tests of a change start in a container there and fail as infrastructure errors without one.
 - For the packaged default configuration, both Codex and Claude Code installed for `conveyor
   doctor` to pass. Sign in to both before running packaged agents. Codex performs refinement;
   Claude Code is the first reviewer and the implementation fallback when Codex cannot run. A
@@ -129,17 +128,12 @@ conveyor config check
 ```
 
 `doctor` checks the home and the configuration. It also checks Git, the GitHub CLI's
-authentication, bubblewrap namespaces, every harness and script interpreter the loaded configuration
+authentication, the container runtime and images, every harness and script interpreter the loaded configuration
 uses (so a custom agent configuration changes which harness executables it checks; it does not
 validate Codex or Claude Code sign-in), each repository checkout, the dashboard account and the
 listen port.
-When any agent runs on a harness (Codex and Claude Code both run in Conveyor's bubblewrap sandbox),
-repositories with `agentEgress` report network and PID namespace support (`Agent sandbox namespaces`)
-and the filesystem mounts required by Conveyor's bubblewrap egress wrapper (`Agent sandbox mounts`).
-Without `agentEgress`, an agent needs no network namespace of its own, so doctor reports neither check
-for it. A denied capability names the requirement and suggests a host permission fix.
 It also starts each MCP server a repository's runs start (`mcpServers`, such as a code index) once per
-repository, inside the sandbox of the runs that use it, and sends it `initialize`. The server is the
+repository, in a container of the image of the run that uses it (through the root `settings.containerRuntime`, with that run's mounts and network policy), and sends it `initialize`. Without a container runtime or an image for that run, the server is reported as not checked (a warning that names the setting to set) and is never started on the host. The server is the
 repository's resolved definition (command, args, env), so the same name with different settings in two
 repositories is probed twice, and a server a repository removed with `false` is not probed there. A server
 that exits or does not answer in its `startupTimeoutSec` (10 seconds by default) is a failing check naming
@@ -173,7 +167,7 @@ own database in its pod, reached on `127.0.0.1:<port>`, so nothing is shared bet
 provisioned on the host, and nothing persists between runs. Agents never receive the Docker socket.
 
 Verify with `bun scripts/check-agent-egress.ts <repository-id> --config <conveyor.yaml>`: it requires
-the Docker socket to be refused from inside the sandbox, along with the other probes below.
+the Docker socket to be refused from inside the container, along with the other probes below.
 
 For a Claude Code runner add `--runner <runner-id>`: it launches probes the way the runner does and
 reports that the process reaches its control-plane host (`controlPlaneHosts` on the runner, default
@@ -192,7 +186,7 @@ bun scripts/check-agent-egress.ts <repository-id> --config <conveyor.yaml> --run
 
 It starts the real Claude Code CLI inside the run's namespace with the runner's sign-in, as a real run
 does: the runner's `configDir` (else `CLAUDE_CONFIG_DIR`, else `~/.claude`) is `CLAUDE_CONFIG_DIR`,
-mounted writable with its `.credentials.json` masked, and the runner's `settings.environment` (such as `ANTHROPIC_API_KEY`) is passed from your environment to the host-side credential relay, never to the sandbox.
+mounted writable with its `.credentials.json` masked, and the runner's `settings.environment` (such as `ANTHROPIC_API_KEY`) is passed from your environment to the host-side credential relay, never to the container.
 **Run it as the account the service runs as**, with the same `PATH`, so it finds the same `claude` and
 sign-in; a CLI that is not signed in fails the check as "the Claude Code CLI is not signed in". It runs
 the runner's configured `command`; if that is not installed the error names it and the `PATH` searched. The CLI is started with a prompt that runs one `Bash`
@@ -472,12 +466,7 @@ or retention has deleted rows.
 - An agent says an MCP server (for example the Serena code index) was unavailable: Conveyor starts every
   configured MCP server once at the start of the run and records a failure as an `mcp.failure` event in the
   run's technical log (server name, exit status, stderr tail), with one Conveyor note in the item's
-  conversation. `conveyor doctor` makes the same check ahead of time. On a host that restricts
-  unprivileged user namespaces (`kernel.apparmor_restrict_unprivileged_userns=1`), Codex's own bubblewrap
-  sandbox cannot start inside Conveyor's sandbox: its shell commands fail and the agent can read no file
-  (conveyor#629 stopped as blocked this way). Allow them for bwrap, for example
-  `sysctl kernel.apparmor_restrict_unprivileged_userns=0` or an AppArmor profile for bwrap, then check
-  `conveyor doctor`.
+  conversation. `conveyor doctor` makes the same check ahead of time, in a container of the run's image.
 - An agent's command or a script fails because a variable or tool is missing (a token, `SSH_AUTH_SOCK`,
   a deploy setting, or a program found through a variable): runs get only the variables their
   configuration lists, never the service's whole environment. List the variable in the
@@ -517,7 +506,7 @@ The steps:
 It never changes your configuration or credentials. With the service stopped, `upgrade` backs up and
 switches directly.
 
-A release that starts the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and base tests in containers needs `settings.containerRuntime` in the root settings and an image before you upgrade: validating the configuration (step 3) fails and nothing switches until `conveyor config check` names no run without them. Those runs no longer fall back to Bubblewrap.
+A release that starts the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and base tests in containers needs `settings.containerRuntime` in the root settings and an image before you upgrade: validating the configuration (step 3) fails and nothing switches until `conveyor config check` names no run without them. Those runs no longer start anywhere else, and `bwrap` is no longer needed: you may uninstall it.
 
 ### Automatic upgrades (opt in)
 

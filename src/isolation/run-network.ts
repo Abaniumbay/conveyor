@@ -12,7 +12,8 @@ import { startPodServices } from "./pod-services";
 import { startCredentialRelay, type RelayAllowance } from "./credential-relay";
 
 import { startEgressProxy, type EgressProxy } from "./egress-proxy";
-import { agentFilesystemPlan, runPortPlan, sandboxCommand, type AgentFilesystemOptions, type SandboxedCommand } from "./sandbox";
+import type { AgentFilesystemOptions, SandboxedCommand } from "./agent-filesystem";
+import { runPortPlan } from "./run-ports";
 
 /** A host-side relay that forwards the run's requests to one HTTPS upstream with a real credential substituted. */
 export interface CredentialRelayPolicy {
@@ -60,10 +61,10 @@ export interface RunRelay {
 export interface RunNetwork {
   /** Present when the policy configures a credential relay. */
   relay?: RunRelay;
-  /** Present when the harness runs in a container: the engine whose start failures are infrastructure errors. */
-  container?: { engine: string; watchProcessLimit?: () => ProcessLimitWatch };
-  /** Runs another command in the harness's container; only with one. */
-  execute?: (command: readonly string[]) => Promise<void>;
+  /** The engine whose start failures are infrastructure errors. */
+  container: { engine: string; watchProcessLimit?: () => ProcessLimitWatch };
+  /** Runs another command in the harness's container. */
+  execute: (command: readonly string[]) => Promise<void>;
   /** The data-plane proxy variables for the commands the harness runs. */
   commandEnvironment: Record<string, string>;
   /** Wraps the harness command; `build` receives the data-plane proxy environment for its commands. */
@@ -79,9 +80,8 @@ export const DEFAULT_RELAY_PORT = 3140;
  * Per-run network plumbing under `directory`: a data-plane proxy for commands, a token-protected
  * control-plane proxy for the harness's own endpoint, and the sandbox launcher that wires both.
  */
-export async function startRunNetwork(options: { directory: string; policy: AgentNetworkPolicy; container?: AgentContainer | undefined; /** A container run's filesystem: checked before anything starts. */ filesystem?: AgentFilesystemOptions | undefined }): Promise<RunNetwork> {
-  if (!options.container) return startNetwork(options);
-  // In a container, whatever cannot be set up (a port collision, a socket path, a proxy or holder that does not start) is an infrastructure error.
+export async function startRunNetwork(options: { directory: string; policy: AgentNetworkPolicy; container: AgentContainer; /** A container run's filesystem: checked before anything starts. */ filesystem?: AgentFilesystemOptions | undefined }): Promise<RunNetwork> {
+  // Whatever cannot be set up (a port collision, a socket path, a proxy or holder that does not start) is an infrastructure error.
   try {
     return await startNetwork(options);
   } catch (error) {
@@ -154,8 +154,8 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
     }
   }
   // Whatever can fail before anything starts (service user, image, engine) fails first.
-  const prepared = container ? await prepareAgentContainer(container) : undefined;
-  if (container && options.filesystem) validateAgentMounts(container, options.filesystem);
+  const prepared = await prepareAgentContainer(container);
+  if (options.filesystem) validateAgentMounts(container, options.filesystem);
   await mkdir(directory, { recursive: true });
   const token = randomBytes(32).toString("base64url");
   const seams = { ...(policy.resolve ? { resolve: policy.resolve } : {}), ...(policy.dial ? { dial: policy.dial } : {}) };
@@ -189,54 +189,30 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
     ...(policy.mcp ? { mcp: policy.mcp } : {}),
     ...(relay ? { relay: { port: relayPort, socket: relaySocket } } : {}),
   };
-  let launch: ReturnType<typeof agentContainerLaunch> | undefined;
-  let holder: Awaited<ReturnType<typeof startAgentHolder>> | undefined;
-  if (container && prepared) {
-    const { forwards } = runPortPlan(portOptions);
-    holder = await startPodAndHolder({ container, prepared, directory, forwards, proxies });
-    launch = agentContainerLaunch({ container, prepared, holder, directory, forwarded: forwards.map((forward) => forward.socket) });
-  }
+  const { forwards } = runPortPlan(portOptions);
+  const holder = await startPodAndHolder({ container, prepared, directory, forwards, proxies });
+  const launch = agentContainerLaunch({ container, prepared, holder, directory, forwarded: forwards.map((forward) => forward.socket) });
   let closed: Promise<void> | undefined;
   return {
     ...(relay ? { relay } : {}),
-    ...(container ? { container: containerOf(container.engine, launch) } : {}),
-    ...(launch ? { execute: launch.execute } : {}),
+    container: containerOf(container.engine, launch),
+    execute: launch.execute,
     commandEnvironment: runPortPlan(portOptions).dataEnv,
     wrap(env, build, filesystem) {
-      if (launch) {
-        if (!filesystem) throw new Error("a containerized run needs the filesystem of its harness");
-        const plan = runPortPlan(portOptions);
-        const environment = resolvePathEnvironment({
-          ...env,
-          ...(relay ? { CONVEYOR_RELAY_URL: relay.url, CONVEYOR_RELAY_PLACEHOLDER: relay.placeholder } : {}),
-          ...plan.commandEnv,
-        });
-        return { ...launch.command({ environment, argv: build(plan.dataEnv), filesystem }), dataEnv: plan.dataEnv };
-      }
-      const commandEnvironment = {
+      if (!filesystem) throw new Error("a containerized run needs the filesystem of its harness");
+      const plan = runPortPlan(portOptions);
+      const environment = resolvePathEnvironment({
         ...env,
         ...(relay ? { CONVEYOR_RELAY_URL: relay.url, CONVEYOR_RELAY_PLACEHOLDER: relay.placeholder } : {}),
-      };
-      const forwards = {
-        ...(relay ? { relay: { port: relayPort, socket: relaySocket } } : {}),
-      };
-      const probe = sandboxCommand({ argv: [], env: commandEnvironment, dataProxySocket: dataSocket, ...(policy.mcp ? { mcp: policy.mcp } : {}), ...forwards });
-      return sandboxCommand({
-        argv: build(probe.dataEnv),
-        env: commandEnvironment,
-        dataProxySocket: dataSocket,
-        controlProxySocket: controlSocket,
-        controlToken: token,
-        ...(policy.mcp ? { mcp: policy.mcp } : {}),
-        ...forwards,
-        ...(filesystem ? { filesystem: agentFilesystemPlan(filesystem) } : {}),
+        ...plan.commandEnv,
       });
+      return { ...launch.command({ environment, argv: build(plan.dataEnv), filesystem }), dataEnv: plan.dataEnv };
     },
     close() {
       closed ??= (async () => {
         // Every step runs; the first failure is the one reported (a container that may still run must not look finished).
         const failures: unknown[] = [];
-        for (const step of [() => launch?.close(), () => holder?.close(), () => Promise.all(proxies.map((proxy) => proxy.close()))]) {
+        for (const step of [() => launch.close(), () => holder.close(), () => Promise.all(proxies.map((proxy) => proxy.close()))]) {
           try {
             await step();
           } catch (error) {
@@ -253,14 +229,3 @@ async function startNetwork(options: Parameters<typeof startRunNetwork>[0]): Pro
 }
 
 export type EgressInput = Omit<AgentNetworkPolicy, "controlPlaneHosts"> & { controlPlaneHosts?: readonly string[] | undefined };
-
-/**
- * The filesystem plus the host sockets the in-namespace bridge forwards to. A harness launch passes
- * its filesystem through this before wrapping it in the run network.
- */
-export function withBridgeSockets(filesystem: AgentFilesystemOptions, policy: AgentNetworkPolicy): AgentFilesystemOptions {
-  const bridgeSockets = [
-    ...(policy.mcp ? [policy.mcp.socket] : []),
-  ];
-  return bridgeSockets.length > 0 ? { ...filesystem, readable: [...(filesystem.readable ?? []), ...bridgeSockets] } : filesystem;
-}

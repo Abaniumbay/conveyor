@@ -183,7 +183,7 @@ describe("removeContainer", () => {
   afterEach(async () => { jest.useRealTimers(); for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
   /** The fake engine and what removes a container from it; a test whose removal hangs moves the clock itself. */
   const setup = async (engine: Engine, flags: string[] = [], registered = false) => {
-    const fake = await fakeEngines(cleanups, { bubblewrap: false });
+    const fake = await fakeEngines(cleanups);
     for (const flag of flags) await fake.flag(flag);
     if (registered) { await mkdir(path.join(fake.dir, "containers"), { recursive: true }); await writeFile(path.join(fake.dir, "containers", "conveyor-net-aaaa"), ""); }
     const run = () => removeContainer(engine, path.join(fake.bin, engine), "conveyor-net-aaaa", { PATH: fake.bin }, 300).then(() => null, (error: Error) => error.message);

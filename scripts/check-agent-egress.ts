@@ -33,7 +33,9 @@ import path from "node:path";
 import { resolveFilesystemPath } from "../src/core/paths";
 import { loadConfig, type ConveyorConfig } from "../src/config/load";
 import { PLUGINS } from "../src/plugins";
-import { startEgressProxy } from "../src/isolation/egress-proxy";
+import { containerHarnessCommand, type AgentContainer } from "../src/isolation/agent-container";
+import { coordinatorContainer } from "../src/isolation/coordinator-container";
+import { startRunNetwork, type EgressInput } from "../src/isolation/run-network";
 import { agentEgressFor } from "../src/isolation/agent-egress";
 import { resolveBash } from "../src/isolation/environment";
 import { resolveRunEnvironment } from "../src/isolation/run-environment";
@@ -42,7 +44,7 @@ import { preparePiAgentDirectory, servicePiAgentDirectory, syncPiAgentDirectory 
 import { piRunnerSchema } from "../src/plugins/pi/config";
 import { piCommandEnvironmentFile, piControlPlaneHosts, piInstallation, piLaunch, piMountRoot, piShellCommandPrefix } from "../src/plugins/pi/launch";
 import { piProcessVariables, piSettings } from "../src/plugins/pi/pi";
-import { agentLaunchCommand, sandboxCommand, type AgentFilesystemOptions } from "../src/isolation/sandbox";
+import { agentLaunchCommand, type AgentFilesystemOptions } from "../src/isolation/agent-filesystem";
 
 export interface RestoreStep {
   name: string;
@@ -166,13 +168,17 @@ export function checkPassed(check: Pick<SandboxCheck, "expectFailure">, exitCode
 
 export interface SandboxedCheckOptions {
   check: Pick<SandboxCheck, "argv" | "expectFailure">;
-  /** Working directory of the probe. */
+  /** The folder the probe starts in and sees at /workspace. */
   cwd: string;
   /** Sanitized environment, merged with `env`. */
   base: Record<string, string>;
   env?: Record<string, string>;
-  /** Unix socket of the data-plane egress proxy. */
-  proxySocket: string;
+  /** The container every probe of the run starts in. */
+  container: AgentContainer;
+  /** The network policy of the run: the data-plane proxy is limited to its `httpsHosts`. */
+  egress: EgressInput;
+  /** A private folder under which the probe keeps its run network, home and scratch. */
+  scratch: string;
 }
 
 export interface SandboxedCheckResult {
@@ -181,21 +187,28 @@ export interface SandboxedCheckResult {
   output: string;
 }
 
-/** Runs one probe inside the same sandbox as agent commands and decides whether it behaved as required. */
+/** Runs one probe in a container with the run network of agent commands and decides whether it behaved as required. */
 export async function runSandboxedCheck(options: SandboxedCheckOptions): Promise<SandboxedCheckResult> {
-  const sandboxed = sandboxCommand({
-    argv: options.check.argv,
-    env: { ...options.base, ...options.env },
-    dataProxySocket: options.proxySocket,
-  });
-  const child = Bun.spawn(sandboxed.argv, { cwd: options.cwd, env: sandboxed.env, stdout: "pipe", stderr: "pipe" });
-  const [out, err, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  return { passed: checkPassed(options.check, exitCode), exitCode, output: err || out };
+  const directory = await mkdtemp(path.join(options.scratch, "probe-"));
+  const [artifacts, home, temporary, net] = ["artifacts", "home", "tmp", "net"].map((name) => path.join(directory, name)) as [string, string, string, string];
+  await Promise.all([artifacts, home, temporary].map((target) => mkdir(target, { recursive: true })));
+  const environment = { ...options.base, ...options.env, HOME: home, TMPDIR: temporary };
+  const filesystem: AgentFilesystemOptions = { command: options.check.argv[0]!, env: environment, workspace: options.cwd, artifacts, home, scratch: temporary };
+  const network = await startRunNetwork({ directory: net, policy: { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? [] }, container: options.container, filesystem });
+  try {
+    const [, ...rest] = options.check.argv;
+    const wrapped = network.wrap(environment, () => [containerHarnessCommand(filesystem), ...rest], filesystem);
+    const child = Bun.spawn(wrapped.argv, { cwd: directory, env: wrapped.env, stdout: "pipe", stderr: "pipe" });
+    const [out, err, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { passed: checkPassed(options.check, exitCode), exitCode, output: err || out };
+  } finally {
+    await network.close();
+  }
 }
 
 /** Runs one Claude Code probe in the network sandbox exactly as the runner launches Claude Code. */
 async function runClaudeCodeCheck(options: {
-  check: SandboxCheck; scratch: string; workspace: string; base: Record<string, string>;
+  check: SandboxCheck; container: AgentContainer; scratch: string; workspace: string; base: Record<string, string>;
   egress: NonNullable<ReturnType<typeof agentEgressFor>>;
 }): Promise<SandboxedCheckResult> {
   const directory = await mkdtemp(path.join(options.scratch, "claude-"));
@@ -210,6 +223,7 @@ async function runClaudeCodeCheck(options: {
     egress: { ...options.egress, relay: { upstream: CLAUDE_UPSTREAM, credential: () => "" } },
     filesystem: { command: options.check.argv[0]!, env: environment, workspace: options.workspace, artifacts, home, scratch: temporary },
     buildArguments: () => options.check.argv.slice(1),
+    container: options.container,
   });
   try {
     const child = Bun.spawn(launch.argv, { cwd: options.workspace, env: launch.env, stdout: "pipe", stderr: "pipe" });
@@ -222,7 +236,7 @@ async function runClaudeCodeCheck(options: {
 
 /** Runs one pi probe in the network sandbox exactly as the pi runner launches pi, with the command environment pi's commands source. */
 export async function runPiCheck(options: {
-  check: SandboxCheck; scratch: string; workspace: string; base: Record<string, string>;
+  check: SandboxCheck; container: AgentContainer; scratch: string; workspace: string; base: Record<string, string>;
   egress: NonNullable<ReturnType<typeof agentEgressFor>>; controlPlaneHosts: readonly string[];
   /** The pi process's own variables, set to a probe value for the process so its commands can prove they lose them. */
   programVariables: readonly string[];
@@ -245,6 +259,7 @@ export async function runPiCheck(options: {
     filesystem: { command: shell, env: environment, workspace: options.workspace, artifacts, home, scratch: temporary },
     argv: [shell, ...options.check.argv.slice(1)],
     unset,
+    container: options.container,
   });
   try {
     const child = Bun.spawn(launch.argv, { cwd: options.workspace, env: launch.env, stdout: "pipe", stderr: "pipe" });
@@ -344,7 +359,7 @@ export function liveFilesystemOptions(options: {
 
 /** Starts the real Claude Code CLI in the run's network namespace, exactly as the runner launches it, and judges its two `Bash` calls. */
 export async function runLiveClaudeCheck(options: {
-  cli: string; scratch: string; workspace: string; base: Record<string, string>;
+  cli: string; container: AgentContainer; scratch: string; workspace: string; base: Record<string, string>;
   egress: NonNullable<ReturnType<typeof agentEgressFor>>; hosts: LiveHosts;
   /** Credentials the CLI needs for its own control-plane connection. */
   credentials?: Record<string, string>; configDir?: string | undefined; serviceHome?: string | undefined; timeoutMs?: number;
@@ -364,6 +379,7 @@ export async function runLiveClaudeCheck(options: {
     unset: claudeCommandUnset(Object.keys(options.credentials ?? {})),
     filesystem: { ...filesystem, env: credentials.environment },
     buildArguments: liveArguments,
+    container: options.container,
   });
   try {
     const child = Bun.spawn(launch.argv, { cwd: options.workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -443,7 +459,7 @@ export function piLiveArguments(options: { provider?: string | undefined; model?
  * synchronised back to the service's agent directory, as after a run.
  */
 export async function runLivePiCheck(options: {
-  cli: string; scratch: string; workspace: string; base: Record<string, string>;
+  cli: string; container: AgentContainer; scratch: string; workspace: string; base: Record<string, string>;
   egress: NonNullable<ReturnType<typeof agentEgressFor>>; controlPlaneHosts: readonly string[]; hosts: LiveHosts;
   /** The service's pi agent directory (the runner's configDir, else PI_CODING_AGENT_DIR, else ~/.pi/agent). */
   serviceDirectory: string;
@@ -482,6 +498,7 @@ export async function runLivePiCheck(options: {
       },
       argv: [...launched, ...piLiveArguments(options)],
       unset,
+      container: options.container,
     });
     try {
       const child = Bun.spawn(launch.argv, { cwd: options.workspace, env: launch.env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
@@ -531,13 +548,9 @@ async function main(): Promise<number> {
     throw new Error(`repository ${repositoryId} declares no agentEgress block, so its agents are not sandboxed`);
   }
 
+  // The container every probe starts in: the root `settings.containerRuntime` and the repository's effective image.
+  const container = coordinatorContainer(config, { repositoryId }, { label: "the agent egress check" });
   const scratch = await mkdtemp(path.join(tmpdir(), "egress-check-"));
-  const denied = new Set<string>();
-  const proxy = await startEgressProxy({
-    socketPath: path.join(scratch, "data.sock"),
-    allowedHosts: repository.agentEgress.httpsHosts,
-    onDeny: (target, reason) => denied.add(`${target} (${reason})`),
-  });
   let failures = 0;
   try {
     const work = path.join(scratch, "work");
@@ -552,7 +565,7 @@ async function main(): Promise<number> {
     const base = { ...repositoryVariables, HOME: privateHome, SHELL: bash };
 
     const run = async (name: string, argv: string[], env: Record<string, string> = {}, expectFailure = false): Promise<void> => {
-      const result = await runSandboxedCheck({ check: { argv, expectFailure }, cwd: work, base, env, proxySocket: proxy.socketPath });
+      const result = await runSandboxedCheck({ check: { argv, expectFailure }, cwd: work, base, env, container, egress: { httpsHosts: repository.agentEgress!.httpsHosts }, scratch });
       if (!result.passed) failures += 1;
       console.log(`${result.passed ? "PASS" : "FAIL"} ${name}${result.passed ? "" : ` (exit ${result.exitCode})`}`);
       if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -569,7 +582,7 @@ async function main(): Promise<number> {
       const controlPlaneHosts = egress.controlPlaneHosts ?? CLAUDE_CONTROL_PLANE_HOSTS;
       console.log(`claude-code runner ${runnerId}: control-plane hosts ${controlPlaneHosts.join(", ")}`);
       for (const check of claudeCodeChecks({ httpsHosts: repository.agentEgress.httpsHosts, controlPlaneHosts })) {
-        const result = await runClaudeCodeCheck({ check, scratch, workspace: work, base, egress });
+        const result = await runClaudeCodeCheck({ check, container, scratch, workspace: work, base, egress });
         if (!result.passed) failures += 1;
         console.log(`${result.passed ? "PASS" : "FAIL"} ${check.name}${result.passed ? "" : ` (exit ${result.exitCode})`}`);
         if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -582,7 +595,7 @@ async function main(): Promise<number> {
         if (!hosts) throw new Error("--live needs an httpsHosts entry that is not a control-plane host");
         // The harness entry's settings.environment, which reaches Claude Code only.
         const credentials = resolveRunEnvironment([{ values: runner.environment ?? {} }]).variables;
-        const result = await runLiveClaudeCheck({ cli: runner.command, scratch, workspace: work, base, egress, hosts, credentials, configDir: runner.configDir ?? process.env.CLAUDE_CONFIG_DIR, serviceHome: process.env.HOME });
+        const result = await runLiveClaudeCheck({ cli: runner.command, container, scratch, workspace: work, base, egress, hosts, credentials, configDir: runner.configDir ?? process.env.CLAUDE_CONFIG_DIR, serviceHome: process.env.HOME });
         if (!result.passed) failures += 1;
         console.log(`${result.passed ? "PASS" : "FAIL"} live claude-code: Bash reaches ${hosts.allowed} and is refused ${hosts.refused}`);
         if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -598,7 +611,7 @@ async function main(): Promise<number> {
       if (controlPlaneHosts.length === 0) throw new Error(`pi runner ${runnerId} names no controlPlaneHosts and pi has no default hosts for its provider`);
       console.log(`pi runner ${runnerId}: control-plane hosts ${controlPlaneHosts.join(", ")}`);
       for (const check of piChecks({ httpsHosts: repository.agentEgress.httpsHosts, controlPlaneHosts, unset: piProcessVariables(programVariables) })) {
-        const result = await runPiCheck({ check, scratch, workspace: work, base, egress, controlPlaneHosts, programVariables });
+        const result = await runPiCheck({ check, container, scratch, workspace: work, base, egress, controlPlaneHosts, programVariables });
         if (!result.passed) failures += 1;
         console.log(`${result.passed ? "PASS" : "FAIL"} ${check.name}${result.passed ? "" : ` (exit ${result.exitCode})`}`);
         if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -616,7 +629,7 @@ async function main(): Promise<number> {
           ...Object.fromEntries(settings.credentialVariables.flatMap((name) => (process.env[name] ? [[name, process.env[name]!]] : []))),
         };
         const serviceDirectory = resolveFilesystemPath(settings.configDir ?? servicePiAgentDirectory());
-        const result = await runLivePiCheck({ cli: settings.command, scratch, workspace: work, base, egress, controlPlaneHosts, hosts, serviceDirectory, provider: settings.provider, model, credentials });
+        const result = await runLivePiCheck({ cli: settings.command, container, scratch, workspace: work, base, egress, controlPlaneHosts, hosts, serviceDirectory, provider: settings.provider, model, credentials });
         if (!result.passed) failures += 1;
         console.log(`${result.passed ? "PASS" : "FAIL"} live pi: its model answers, bash reaches ${hosts.allowed} and is refused ${hosts.refused} and the control plane, without pi's credentials`);
         if (!result.passed) console.log(result.output.split("\n").slice(-15).join("\n"));
@@ -626,10 +639,8 @@ async function main(): Promise<number> {
       await run(check.name, check.argv, {}, check.expectFailure);
     }
   } finally {
-    await proxy.close();
     await rm(scratch, { recursive: true, force: true });
   }
-  if (denied.size > 0) console.log(`\nRefused by the proxy:\n${[...denied].map((entry) => `  ${entry}`).join("\n")}`);
   console.log(failures === 0 ? "\nagent egress check passed" : `\nagent egress check FAILED (${failures})`);
   return failures === 0 ? 0 : 1;
 }

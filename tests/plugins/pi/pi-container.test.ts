@@ -215,7 +215,7 @@ function expectClean(report: { scan: Record<string, { scanned: number; hits: str
 const OTHER_LOGINS = { anthropic: apiKey("REAL-ANT-KEY"), google: apiKey("REAL-GOOGLE-KEY"), "openai-codex": codexEntry() };
 
 describe("a pi run with an image starts in a container", () => {
-  test("AC-1.1: an authenticated run starts pi in a container from the image, never on the host or in Bubblewrap", async () => {
+  test("AC-1.1: an authenticated run starts pi in a container from the image, never on the host", async () => {
     const w = await piWorld({ provider: "openai", auth: { openai: apiKey("sk-real-openai") }, process: false });
     expect(w.error).toBeUndefined();
     expect(w.envelope!.stageResult.summary).toBe("Done");
@@ -232,7 +232,6 @@ describe("a pi run with an image starts in a container", () => {
     }
     expect(valueOf(argv, "--workdir")).toBe("/workspace");
     expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(w.workspace), target: "/workspace", readOnly: false });
-    expect(await w.fake.bwrap()).toBe("");
     expect(existsSync(path.join(w.base, "ran-on-host"))).toBe(false);
   });
 
@@ -451,7 +450,6 @@ describe("a pi login that cannot be routed fails a container run's setup", () =>
     expect(w.error!.message).toContain(provider);
     expect(await w.fake.runs()).toHaveLength(0);
     expect((await w.fake.calls()).some((call) => / run /.test(call) && !/conveyor-net-/.test(call))).toBe(false);
-    expect(await w.fake.bwrap()).toBe("");
     expect(w.fake.containers()).toEqual([]);
     expect(await w.given()).not.toContain(secret);
     expect(existsSync(path.join(w.base, "ran-on-host"))).toBe(false);
@@ -508,29 +506,6 @@ describe("a pi login that cannot be routed fails a container run's setup", () =>
       egress: { httpsHosts: [], controlPlaneHosts: ["model.example.com"] }, container,
     }).then(() => undefined, (failure: Error) => failure);
     expect(error).toBeInstanceOf(ContainerSetupError);
-    expect((await fake.calls()).some((call) => / run /.test(call))).toBe(false);
-    expect(await fake.bwrap()).toBe("");
-  });
-});
-
-describe("a pi run without an image", () => {
-  test("AC-6.4: the same unroutable login is not refused; the run goes to Bubblewrap and no engine starts", async () => {
-    const fake = await fakeEngines(cleanups);
-    const base = await shortTemporaryDirectory("cv-pib-", { visibleInSandbox: true });
-    cleanups.push(() => rm(base, { recursive: true, force: true }));
-    const [workspace, artifacts, service] = ["ws", "artifacts/run", "service-pi"].map((name) => path.join(base, name)) as [string, string, string];
-    await Promise.all([workspace, artifacts, service].map((directory) => mkdir(directory, { recursive: true })));
-    await writeFile(path.join(service, "auth.json"), JSON.stringify({ google: apiKey("REAL-GOOGLE-KEY") }));
-    const pi = await installFakePi(path.join(base, "pi"), "");
-    const error = await runPi({
-      command: pi.command, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "workspace-write", automaticApprovals: false,
-      mcp: { command: pi.command, args: ["mcp"] }, runner: { type: "pi", command: pi.command, provider: "google", credentialVariables: [] } as never,
-      env: { ...defaultRunVariables(), PI_CODING_AGENT_DIR: service },
-    }).then(() => undefined, (failure: Error) => failure);
-    expect(error).toBeDefined();
-    expect(error).not.toBeInstanceOf(ContainerSetupError);
-    expect(await fake.bwrap()).not.toBe("");
-    expect(await fake.runs()).toHaveLength(0);
     expect((await fake.calls()).some((call) => / run /.test(call))).toBe(false);
   });
 });
@@ -602,7 +577,6 @@ describe("a pi agent run takes its image from the configured launch path", () =>
       expect(String(result)).toContain("settings.image");
       expect(await bare.fake.runs()).toHaveLength(0);
       expect((await bare.fake.calls()).some((call) => / run /.test(call))).toBe(false);
-      expect(await bare.fake.bwrap()).toBe("");
     }
   });
 });

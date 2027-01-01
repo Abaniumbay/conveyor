@@ -111,7 +111,6 @@ describe("stop-summary run on the Codex harness, in a container", () => {
     expect(path.dirname(path.dirname(calls[0]!.cwd))).toBe(f.artifacts);
     expect(await Bun.file(path.join(calls[0]!.cwd, ".git")).exists()).toBe(false);
     expect(calls[0]!.args).toContain(IMAGE);
-    expect(await f.fake.bwrap()).toBe("");
     expect(existsSync(f.marker)).toBe(false);
     const events = f.failures();
     expect(events.every((event) => !String((event.payload as { reason: string }).reason).includes("Not inside a trusted directory"))).toBe(true);

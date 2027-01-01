@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 
 import net from "node:net";
 import path from "node:path";
@@ -10,12 +10,13 @@ import {
   PI_PROBE_PREFIX, piChecks, piCredentialCommand, piLiveArguments, piLiveCommands, piLivePrompt, runLiveClaudeCheck, runLivePiCheck, runPiCheck, unlistedHost,
   dockerSocketChecks, restoreSteps, runSandboxedCheck,
 } from "../../scripts/check-agent-egress";
+import { agentLaunchCommand } from "../../src/isolation/agent-filesystem";
 import { piProcessVariables } from "../../src/plugins/pi/pi";
 import { installFakePi } from "../support/fake-pi";
-import { startEgressProxy, type EgressProxy } from "../../src/isolation/egress-proxy";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import type { AgentContainer } from "../../src/isolation/agent-container";
+import { resolveFilesystemPath } from "../../src/core/paths";
+import { ENGINES, fakeEngines, IMAGE, mountsOf, valueOf } from "../support/fake-container-engine";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
-import { agentFilesystemPlan, agentLaunchCommand } from "../../src/isolation/sandbox";
 import { resolveBash } from "../../src/isolation/environment";
 
 describe("restoreSteps", () => {
@@ -160,9 +161,6 @@ describe("live Claude Code check", () => {
         expect(options.env.CLAUDE_CONFIG_DIR).toBe(dirs.config!);
         expect(options.env.HOME).toBe(dirs.home!);
         expect(options.writable).toEqual([dirs.config!]);
-        const mounts = agentFilesystemPlan(options).mounts;
-        const at = mounts.findIndex((mount, index) => mount === dirs.config! && mounts[index + 1] === dirs.config!);
-        expect(mounts[at - 1]).toBe("--bind");
       } finally { await rm(root, { recursive: true, force: true }); }
     });
 
@@ -188,7 +186,6 @@ describe("live Claude Code check", () => {
       try {
         const options = liveFilesystemOptions({ ...common(dirs), cli: "claude-missing", configDir: dirs.config!, base: { PATH: "/nowhere/bin" } });
         expect(() => agentLaunchCommand(options)).toThrow(/not installed: claude-missing \(searched PATH: \/nowhere\/bin\)/);
-        expect(() => agentFilesystemPlan(options)).toThrow(/claude-missing.*\/nowhere\/bin/);
       } finally { await rm(root, { recursive: true, force: true }); }
     });
   });
@@ -203,80 +200,48 @@ describe("live Claude Code check", () => {
     expect(verdict.passed).toBe(false);
     expect(verdict.problems).toHaveLength(2);
   });
-
-  const unavailableLive = bwrapUnavailableReason();
-  test.skipIf(unavailableLive !== undefined)("starts the CLI binary in the run's namespace and fails when the refused command is not refused", async () => {
-    const directory = await shortTemporaryDirectory("egress-live-", { socketPath: "artifacts/live-x/artifacts/net/control.sock", visibleInSandbox: true });
-    const servers: net.Server[] = [];
-    try {
-      const cli = path.join(directory, "claude");
-      // Stub CLI: runs both commands through the real command prefix (one string argument) and reports them as stream-json.
-      await writeFile(cli, `#!/usr/bin/env bun
-const prompt = await new Response(Bun.stdin.stream()).text();
-const out = (event) => console.log(JSON.stringify(event));
-const probe = (host) => 'bun -e \'const s=require("node:net").connect(Number(new URL(process.env.HTTPS_PROXY).port),"127.0.0.1");let r="";s.on("data",c=>{r+=c;process.exit(r.split(" ")[1]==="200"?0:1)});s.write("CONNECT ${"$"}{host}:443 HTTP/1.1\\r\\nHost: ${"$"}{host}:443\\r\\n\\r\\n")\'';
-let id = 0;
-for (const line of prompt.split("\n").filter((line) => /^[12]\. /.test(line))) {
-  const command = line.slice(3);
-  const host = new URL(command.slice(command.indexOf("https://"))).hostname;
-  const key = String(id++);
-  out({ type: "assistant", message: { content: [{ type: "tool_use", id: key, name: "Bash", input: { command } }] } });
-  const result = Bun.spawnSync([process.env.CLAUDE_CODE_SHELL_PREFIX, probe(host).replaceAll("${"$"}{host}", host)], { env: process.env });
-  out({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: key, is_error: result.exitCode !== 0 }] } });
-}
-if (!prompt.includes("registry.fake.test") || !process.argv.includes("Bash")) process.exit(3);
-`);
-      await chmod(cli, 0o755);
-      const model = net.createServer((socket) => socket.on("error", () => {}));
-      servers.push(model);
-      await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
-      const port = (model.address() as net.AddressInfo).port;
-      const workspace = path.join(directory, "workspace");
-      await mkdir(workspace);
-      await mkdir(path.join(directory, "claude-config"));
-      const egress = { httpsHosts: ["registry.fake.test"], resolve: async () => ["203.0.113.1"], dial: () => net.connect(port, "127.0.0.1") };
-      const result = await runLiveClaudeCheck({ cli, scratch: directory, workspace, base: { PATH: process.env.PATH ?? "", SHELL: resolveBash()! }, egress, hosts: { allowed: "registry.fake.test", refused: "api.github.com" }, configDir: path.join(directory, "claude-config") });
-      expect(result.problems).toEqual([]);
-      expect(result.passed).toBe(true);
-      const permissive = await runLiveClaudeCheck({ cli, scratch: directory, workspace, base: { PATH: process.env.PATH ?? "", SHELL: resolveBash()! }, egress: { ...egress, httpsHosts: ["registry.fake.test", "api.github.com"] }, hosts: { allowed: "registry.fake.test", refused: "api.github.com" }, configDir: path.join(directory, "claude-config") });
-      expect(permissive.passed).toBe(false);
-    } finally {
-      for (const server of servers) server.close();
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
 });
 
-const unavailable = bwrapUnavailableReason();
-const describeSandbox = unavailable ? describe.skip : describe;
-if (unavailable) console.warn(`SKIPPED sandbox tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
+describe("runSandboxedCheck in a container", () => {
+  const cleanups: Array<() => Promise<unknown> | unknown> = [];
+  afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
-describeSandbox("egress checks run in the real sandbox", () => {
-  let directory: string;
-  let proxy: EgressProxy;
-  const servers: net.Server[] = [];
+  async function run(engine: "docker" | "podman", behaviour: string, check: Parameters<typeof runSandboxedCheck>[0]["check"]) {
+    const fake = await fakeEngines(cleanups);
+    await fake.behave(behaviour);
+    const directory = await shortTemporaryDirectory("egress-chk-", { socketPath: "net/data.sock", visibleInSandbox: true });
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const cwd = path.join(directory, "cwd");
+    await mkdir(cwd);
+    const container: AgentContainer = { engine, ...(engine === "podman" ? { ociRuntime: "crun" } : {}), image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [] };
+    const result = await runSandboxedCheck({ check, cwd, base: { PATH: process.env.PATH ?? "" }, container, egress: { httpsHosts: [] }, scratch: directory });
+    return { fake, result, cwd };
+  }
 
-  beforeAll(async () => {
-    directory = await shortTemporaryDirectory("egress-chk-", { socketPath: "data.sock", visibleInSandbox: true });
-    proxy = await startEgressProxy({ socketPath: path.join(directory, "data.sock"), allowedHosts: [] });
+  test.each(ENGINES)("AC-3.4: the probe starts in a container of the image (%s) and its exit status decides the check", async (engine) => {
+    const refused = await run(engine, "status=7", { argv: ["sh", "-c", "probe"], expectFailure: true });
+    expect(refused.result).toMatchObject({ passed: true, exitCode: 7 });
+    const [argv] = await refused.fake.runs();
+    expect(argv).toContain(IMAGE);
+    expect(valueOf(argv!, "--network")).toMatch(/^container:/);
+    expect(mountsOf(argv!).some((mount) => mount.source === resolveFilesystemPath(refused.cwd))).toBe(true);
+    expect(await refused.fake.holders()).toHaveLength(1);
+    expect(refused.fake.containers()).toEqual([]);
+    const allowed = await run(engine, "status=0", { argv: ["sh", "-c", "probe"], expectFailure: false });
+    expect(allowed.result).toMatchObject({ passed: true, exitCode: 0 });
+    const wrong = await run(engine, "status=0", { argv: ["sh", "-c", "probe"], expectFailure: true });
+    expect(wrong.result).toMatchObject({ passed: false, exitCode: 0 });
   });
 
-  afterAll(async () => {
-    await proxy?.close();
-    await Promise.all(servers.map((server) => new Promise((resolve) => server.close(resolve))));
-    if (directory) await rm(directory, { recursive: true, force: true });
+  test("AC-3.4: a probe that cannot get a container is an error before anything runs", async () => {
+    const fake = await fakeEngines(cleanups);
+    await fake.flag("fail-network");
+    const directory = await shortTemporaryDirectory("egress-chk-", { socketPath: "net/data.sock", visibleInSandbox: true });
+    cleanups.push(() => rm(directory, { recursive: true, force: true }));
+    const container: AgentContainer = { engine: "docker", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [] };
+    await expect(runSandboxedCheck({ check: { argv: ["sh"], expectFailure: false }, cwd: directory, base: {}, container, egress: { httpsHosts: [] }, scratch: directory })).rejects.toThrow();
+    expect(await fake.runs()).toEqual([]);
   });
-
-  const run = (check: Parameters<typeof runSandboxedCheck>[0]["check"]) =>
-    runSandboxedCheck({ check, cwd: directory, base: { PATH: process.env.PATH ?? "" }, proxySocket: proxy.socketPath });
-
-  test("a Docker socket that refuses connections passes the check", async () => {
-    const absent = path.join(directory, "no-docker.sock");
-    for (const check of dockerSocketChecks([absent])) {
-      expect((await run(check)).passed).toBe(true);
-    }
-  });
-
 });
 
 describe("liveModeNote", () => {
@@ -357,87 +322,5 @@ describe("live pi check", () => {
       { type: "tool_execution_end", toolCallId: String(index), toolName: "bash", isError: false },
     ]).flat().concat([{ type: "message_end", message: { role: "assistant", stopReason: "stop" } } as never]).map((event) => JSON.stringify(event)).join("\n");
     expect(judgePiLiveOutput(changed, commands).problems).toHaveLength(4);
-  });
-
-  const unavailablePi = bwrapUnavailableReason();
-  test.skipIf(unavailablePi !== undefined)("runs pi's probes as the runner launches pi: its commands source the command environment", async () => {
-    const directory = await shortTemporaryDirectory("egress-pi-", { socketPath: "pi-x/artifacts/net/control.sock", visibleInSandbox: true });
-    try {
-      const workspace = path.join(directory, "workspace");
-      await mkdir(workspace);
-      const base = { PATH: process.env.PATH ?? "", SHELL: resolveBash()! };
-      const egress = { httpsHosts: ["registry.fake.test"], resolve: async () => ["203.0.113.1"], dial: () => net.connect(9, "127.0.0.1") };
-      const credentialCheck = piChecks({ httpsHosts: [], controlPlaneHosts: [], unset: piProcessVariables(["EXAMPLE_API_KEY"]) }).find((check) => check.name.includes("does not receive"))!;
-      const processHolds = { name: "the process holds its credentials", argv: ["sh", "-c", 'test -n "$EXAMPLE_API_KEY" && test -n "$PI_CODING_AGENT_DIR" && case "$HTTPS_PROXY" in *conveyor:*) exit 0;; esac; exit 1'], expectFailure: false };
-      for (const check of [credentialCheck, processHolds]) {
-        const result = await runPiCheck({ check, scratch: directory, workspace, base, egress, controlPlaneHosts: ["model.fake.test"], programVariables: ["EXAMPLE_API_KEY"] });
-        expect({ name: check.name, passed: result.passed, output: result.passed ? "" : result.output }).toEqual({ name: check.name, passed: true, output: "" });
-      }
-    } finally {
-      await rm(directory, { recursive: true, force: true });
-    }
-  });
-
-  test.skipIf(unavailablePi !== undefined)("starts pi in the run's namespace with a private copy of the runner's login, and fails when a refused command is not refused", async () => {
-    const directory = await shortTemporaryDirectory("egress-pl-", { socketPath: "live-pi-x/artifacts/net/control.sock", visibleInSandbox: true });
-    const servers: net.Server[] = [];
-    try {
-      const workspace = path.join(directory, "workspace");
-      const service = path.join(directory, "service-pi");
-      await Promise.all([mkdir(workspace), mkdir(service)]);
-      await writeFile(path.join(service, "auth.json"), '{"old":true}');
-      // Run inside the namespace instead of curl: CONNECT through the command's proxy, exit 0 on 200.
-      const probe = path.join(workspace, "probe.js");
-      await writeFile(probe, [
-        "const host = process.argv[2];",
-        'const s = require("node:net").connect(Number(new URL(process.env.HTTPS_PROXY).port), "127.0.0.1");',
-        'let r = "";',
-        's.on("data", (c) => { r += c; process.exit(r.split(" ")[1] === "200" ? 0 : 1); });',
-        "s.on(\"error\", () => process.exit(2));",
-        's.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\n\\r\\n");',
-      ].join("\n"));
-      // Stub pi: refreshes its login, runs each numbered command as pi's bash tool does and reports pi's JSON events.
-      const { command: cli } = await installFakePi(path.join(directory, "install"), [
-        'import { readFileSync, writeFileSync } from "node:fs";',
-        "const prompt = await Bun.stdin.text();",
-        "const out = (event) => console.log(JSON.stringify(event));",
-        "const agentDir = process.env.PI_CODING_AGENT_DIR;",
-        'const settings = JSON.parse(readFileSync(agentDir + "/settings.json", "utf8"));',
-        'writeFileSync(agentDir + "/auth.json", JSON.stringify({ refreshed: true }));',
-        "const nl = String.fromCharCode(10);",
-        "let id = 0;",
-        "for (const line of prompt.split(nl).filter((line) => /^[0-9]+[.] /.test(line))) {",
-        '  const command = line.slice(line.indexOf(" ") + 1);',
-        "  const url = command.match(/https:[/][/]([^ ]+)/);",
-        `  const run = url ? '"' + process.execPath + '" ${probe} ' + url[1] : command;`,
-        "  const key = String(id++);",
-        '  out({ type: "tool_execution_start", toolCallId: key, toolName: "bash", args: { command } });',
-        "  const result = Bun.spawnSync([settings.shellPath, \"-c\", settings.shellCommandPrefix + nl + run], { env: process.env });",
-        '  out({ type: "tool_execution_end", toolCallId: key, toolName: "bash", isError: result.exitCode !== 0 });',
-        "}",
-        'out({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], stopReason: "stop" } });',
-        'if (!process.argv.includes("bash") || !process.argv.includes("--no-session")) process.exit(3);',
-      ].join("\n"));
-      const model = net.createServer((socket) => socket.on("error", () => {}));
-      servers.push(model);
-      await new Promise<void>((resolve) => model.listen(0, "127.0.0.1", resolve));
-      const port = (model.address() as net.AddressInfo).port;
-      const egress = { httpsHosts: ["registry.fake.test"], resolve: async () => ["203.0.113.1"], dial: () => net.connect(port, "127.0.0.1") };
-      const common = {
-        cli, scratch: directory, workspace, base: { PATH: process.env.PATH ?? "", SHELL: resolveBash()! }, controlPlaneHosts: ["model.fake.test"],
-        hosts: { allowed: "registry.fake.test", refused: "api.github.com" }, serviceDirectory: service, credentials: { EXAMPLE_API_KEY: "secret" },
-      };
-      const result = await runLivePiCheck({ ...common, egress });
-      expect(result.problems).toEqual([]);
-      expect(result.passed).toBe(true);
-      // The login pi refreshed goes back to the service, as after a run.
-      expect(JSON.parse(await readFile(path.join(service, "auth.json"), "utf8"))).toEqual({ refreshed: true });
-      const permissive = await runLivePiCheck({ ...common, egress: { ...egress, httpsHosts: ["registry.fake.test", "api.github.com"] } });
-      expect(permissive.passed).toBe(false);
-      expect(permissive.problems).toEqual([`the bash command that is refused api.github.com succeeded: ${liveCommand("api.github.com")}`]);
-    } finally {
-      for (const server of servers) server.close();
-      await rm(directory, { recursive: true, force: true });
-    }
   });
 });

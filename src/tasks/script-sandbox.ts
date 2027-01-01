@@ -20,7 +20,7 @@ import { agentEgressFor } from "../isolation/agent-egress";
 import { containerGrantMounts } from "../isolation/container-grants";
 import { assertServiceUser } from "../isolation/container-launch";
 import { packageCacheMount } from "../isolation/package-cache";
-import { PROXY_VARIABLES } from "../isolation/sandbox";
+import { PROXY_VARIABLES } from "../isolation/run-ports";
 import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories, type RemotePlacement } from "../isolation/script-launch";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
@@ -116,7 +116,7 @@ function hiddenInWorkingFolder(options: SetupOptions, at: ResolvedSetup, locatio
   return hidden;
 }
 
-/** The working-folder and script checks of a container launch: the same refusals as the plan's, without Bubblewrap or a host interpreter. */
+/** The working-folder and script checks of a container launch: the same refusals as the plan's, without a host interpreter. */
 function containerSetup(options: SetupOptions, at: ResolvedSetup, skipWorkingFolderChecks = false) {
   const { folder } = at;
   const script = resolveFilesystemPath(at.script);
@@ -125,7 +125,7 @@ function containerSetup(options: SetupOptions, at: ResolvedSetup, skipWorkingFol
   const clash = locations.find((location) => overlaps(script, location));
   if (clash) throw new Error(`script file "${options.script}" would expose the protected service location ${clash}`);
   if (!existsSync(script) || !statSync(script).isFile()) throw new Error(`script file does not exist or is not a regular file: ${options.script}`);
-  // The declared grants: mounted at their own paths under the guards of the Bubblewrap launch.
+  // The declared grants: mounted at their own paths under the guards of `scriptGrantGuards`.
   const grants = containerGrantMounts({
     folder,
     writableRoots: at.access.writableRoots,

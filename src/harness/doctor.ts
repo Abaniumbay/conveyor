@@ -1,7 +1,7 @@
 // What `conveyor doctor` asks a harness plugin: whether a configured runner of its type can start.
 
 import type { HarnessRunnerConfig } from "../config/schema";
-import { agentLaunchCommand } from "../isolation/sandbox";
+import { agentLaunchCommand } from "../isolation/agent-filesystem";
 
 /** One doctor finding about a runner. */
 export interface HarnessDoctorCheck {

@@ -5,7 +5,8 @@ import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
 import type { AgentContainer } from "../../isolation/agent-container";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
-import { PROXY_VARIABLES, type AgentFilesystemOptions } from "../../isolation/sandbox";
+import type { AgentFilesystemOptions } from "../../isolation/agent-filesystem";
+import { PROXY_VARIABLES } from "../../isolation/run-ports";
 import type { CodexRoute } from "./routing";
 
 /** Hosts Codex itself needs for its model backend and authentication. */
@@ -65,8 +66,6 @@ export interface CodexLaunchOptions {
   environment: Record<string, string>;
   artifactsDirectory: string;
   egress: EgressInput | undefined;
-  /** Full-access Codex must still receive a private /tmp when it has no egress sandbox. */
-  privateTmp?: boolean;
   /** Required narrow filesystem for every normal Codex launch. */
   filesystem: AgentFilesystemOptions;
   /** Variables for Codex itself that its commands must not inherit (the harness level's environment). */
@@ -74,7 +73,7 @@ export interface CodexLaunchOptions {
   /** How the run authenticates; a routed one is pointed at the credential relay and holds a placeholder. */
   route?: CodexRoute | undefined;
   buildArguments: (extra: string[]) => string[];
-  /** Set: Codex starts in this container, never in Bubblewrap; the run always has a network. */
+  /** Set: Codex starts in this container; the run always has a network. */
   container?: AgentContainer | undefined;
   /** Whether stopping the run also signals what Codex started. */
   stopDescendants?: boolean;
@@ -96,7 +95,6 @@ export function codexJob(options: CodexLaunchOptions): AgentJob {
     const exclusion = shellExclusionArguments(["CODEX_HOME", ...programVariables]);
     return {
       ...base,
-      privateTmpOnly: options.privateTmp,
       launch: ({ command }) => ({ argv: [command, ...options.buildArguments(exclusion)], environment: options.environment }),
     };
   }

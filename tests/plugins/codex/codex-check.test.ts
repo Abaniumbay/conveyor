@@ -6,15 +6,14 @@ import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { CodexRunnerError } from "../../../src/plugins/codex/codex";
-import { checkResultSchema, runCodexCheck } from "../../../src/plugins/codex/codex-check";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { checkResultSchema, runCodexCheck as realRunCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 import { until as waitUntil } from "../../support/wait";
+import { onHost } from "../../support/host-agent-backend";
+
+const runCodexCheck = onHost(realRunCodexCheck);
 
 const temporaryDirectories: string[] = [];
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED Codex check egress tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
 async function fixture(source: string) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-codex-check-"));
@@ -44,7 +43,7 @@ afterEach(async () => {
   );
 });
 
-describeSandbox("runCodexCheck", () => {
+describe("runCodexCheck", () => {
   test("uses an output schema accepted by the Codex structured-output API", async () => {
     const files = await fixture(`
       const args = process.argv.slice(2);

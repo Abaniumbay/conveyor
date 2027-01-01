@@ -2,7 +2,7 @@
 // (read-only) and the runner's executable, has no network, no environment and no view of Conveyor's process, and
 // gets a copy of the context on its standard input. Its answer comes back as JSON and is checked here: anything
 // but `{ pass: boolean, message?: string }` is an error, never a pass. A gate that cannot get its container is an
-// error too: it never runs in Bubblewrap or on the host.
+// error too: it never runs on the host.
 
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";

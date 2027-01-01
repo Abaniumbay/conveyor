@@ -212,7 +212,7 @@ export const serviceInstall: Command = {
   summary: "install the systemd system unit that runs conveyor serve under a non-root account (sudo)",
   options: {
     account: { type: "string", value: "<user>", description: "the account the service runs as (default: the user who ran sudo)" },
-    path: { type: "string", value: "<PATH>", description: "PATH for the service: where git, gh, bwrap and the agent CLIs are" },
+    path: { type: "string", value: "<PATH>", description: "PATH for the service: where git, gh, the container engine and the agent CLIs are" },
     ...UNIT_OPTION,
   },
   details: "Records the home, configuration and executable in the unit; enables but does not start it. The home and the install prefix must belong to the account, so it can run, upgrade and roll back without root.",

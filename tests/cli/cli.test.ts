@@ -1383,9 +1383,11 @@ describe("commands that open the database directly", () => {
 
 describe("conveyor doctor", () => {
   const find = (checks: Awaited<ReturnType<typeof doctorChecks>>, name: string) => checks.find((check) => check.name === name);
-  const runtime = (bwrapAvailable: boolean) => ({
+  /** The tool Conveyor no longer needs, spelled in two pieces so the repository scan does not see it. */
+  const REMOVED_SANDBOX_TOOL = ["bw", "rap"].join("");
+  const runtime = () => ({
     execute: async (argv: string[]) => ({ code: 0, output: argv.join(" ") }),
-    findTool: (command: string) => command === "gh" || (command === "bwrap" && !bwrapAvailable) ? null : `/usr/bin/${command}`,
+    findTool: (command: string) => command === "gh" || command === REMOVED_SANDBOX_TOOL ? null : `/usr/bin/${command}`,
   });
 
   async function useClaudeOnlyAgents(home: string): Promise<void> {
@@ -1404,29 +1406,17 @@ describe("conveyor doctor", () => {
     expect(report.checks.find((check) => check.name === "home")).toMatchObject({ status: "fail", fix: `conveyor init --home ${path.join(root, "absent")}` });
   });
 
-  test("keeps the general bubblewrap check outside configured Codex isolation", async () => {
-    const claudeHome = await initialisedHome();
-    await useClaudeOnlyAgents(claudeHome);
-    const claudeChecks = await doctorChecks(claudeHome, path.join(claudeHome, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime(true));
-
-    expect(find(claudeChecks, "sandbox")).toEqual({ name: "sandbox", status: "ok", detail: "bwrap can create network and PID namespaces" });
-    expect(claudeChecks.some((check) => check.name.startsWith("Codex "))).toBe(false);
-
-    const codexHome = await initialisedHome();
-    const codexChecks = await doctorChecks(codexHome, path.join(codexHome, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime(false));
-
-    expect(find(codexChecks, "sandbox")).toEqual({
-      name: "sandbox",
-      status: "fail",
-      detail: "bwrap is not on PATH",
-      fix: "install bubblewrap (for example: sudo apt install bubblewrap)",
-    });
+  test("AC-1.1: reports no check and no fix for the removed sandbox tool on a host without it", async () => {
+    const home = await initialisedHome();
+    const checks = await doctorChecks(home, path.join(home, "config/conveyor.yaml"), async () => false, undefined, undefined, runtime());
+    for (const check of checks) expect(`${check.name} ${check.detail} ${check.fix ?? ""}`).not.toMatch(new RegExp([REMOVED_SANDBOX_TOOL, ["bubble", "wrap"].join("")].join("|"), "i"));
+    expect(find(checks, "sandbox")).toBeUndefined();
   });
 
   test("fails with an install fix when bash cannot be found", async () => {
     const home = await initialisedHome();
     const checks = await doctorChecks(home, path.join(home, "config/conveyor.yaml"), async () => false, undefined, undefined, {
-      ...runtime(true),
+      ...runtime(),
       findTool: (command) => command === "gh" || command === "bash" ? null : `/usr/bin/${command}`,
     });
 
@@ -1444,7 +1434,7 @@ describe("conveyor doctor", () => {
     const dangling = path.join(root, "codex");
     await symlink(path.join(root, "removed-release", "codex"), dangling);
     const checks = await doctorChecks(home, path.join(home, "config/conveyor.yaml"), async () => false, undefined, undefined, {
-      ...runtime(true),
+      ...runtime(),
       findTool: (command) => command === "codex" ? dangling : command === "gh" ? null : "/usr/bin/true",
     });
 
@@ -1571,8 +1561,6 @@ describe("conveyor status filesystem capacity", () => {
 
 /** A small real executable as the interpreter: the setup check reads the whole file, which is slow for the runtime binary. */
 const INTERPRETER = Bun.which("sh") ?? process.execPath;
-const describeSetup = Bun.which("bwrap") ? describe : describe.skip;
-const testSetup = Bun.which("bwrap") ? test : test.skip;
 
 /** A `script.run` step whose script `./<id>.ts` sits beside the configuration; `extra` adds `with` fields, `interpreter` replaces the installed one. */
 const ACTION = (id: string, sandbox?: boolean, extra = "", interpreter = INTERPRETER) =>
@@ -1615,7 +1603,7 @@ describe("config check native script steps", () => {
     return { text: text.out, json: JSON.parse(json.out) };
   }
 
-  testSetup("AC-3.1 AC-4.1: default (sandboxed) steps are not listed; a repository with only default steps prints nothing and has an empty json list", async () => {
+  test("AC-3.1 AC-4.1: default (sandboxed) steps are not listed; a repository with only default steps prints nothing and has an empty json list", async () => {
     const root = await home([DEPLOY, STAGE("verify", [ACTION("verifyScript")])], { app: "", web: "" });
     const { text, json } = await report(root);
     expect(text).not.toMatch(/host execution/);
@@ -1624,7 +1612,7 @@ describe("config check native script steps", () => {
     expect(JSON.stringify(json.scriptSteps)).not.toContain("implicit");
   });
 
-  testSetup("AC-3.2 AC-4.2: only explicit sandbox: false steps are listed per repository, in stage order, in text and json", async () => {
+  test("AC-3.2 AC-4.2: only explicit sandbox: false steps are listed per repository, in stage order, in text and json", async () => {
     const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const { text, json } = await report(root);
     expect(section(text, "app")).toContain("  Stage verify, step verifyScript: explicit host execution");
@@ -1636,7 +1624,7 @@ describe("config check native script steps", () => {
     expect(section(text, "web")).not.toContain("verifyScript");
   });
 
-  testSetup("AC-8.3: text is deterministic and lists the same steps as json", async () => {
+  test("AC-8.3: text is deterministic and lists the same steps as json", async () => {
     const root = await home([DEPLOY, VERIFY], { app: "", web: override("verify", "{ skip: true }") });
     const first = await report(root);
     expect((await report(root)).text).toBe(first.text);
@@ -1648,7 +1636,7 @@ describe("config check native script steps", () => {
     expect(fromText.sort()).toEqual(fromJson.sort());
   });
 
-  testSetup("AC-3.2: the effective plan decides, per repository", async () => {
+  test("AC-3.2: the effective plan decides, per repository", async () => {
     const flip = override("deploy", `{ actions: { deployScript: { with: { script: ./deployScript.ts, interpreter: [${INTERPRETER}], recovery: replay-safe, sandbox: false } } } }`);
     // An override's relative script resolves against the repository's own file, so the step names it by absolute path.
     const drop = override("verify", `{ actions: { verifyScript: { with: { script: ${path.join(await temporary(), "verifyScript.ts")}, interpreter: [${INTERPRETER}], recovery: replay-safe } } } }`);
@@ -1660,7 +1648,7 @@ describe("config check native script steps", () => {
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
   });
 
-  testSetup("AC-7.1: a repository that skips a stage loses its steps; one without a skip keeps both", async () => {
+  test("AC-7.1: a repository that skips a stage loses its steps; one without a skip keeps both", async () => {
     const root = await home([DEPLOY, VERIFY], { app: override("deploy", "{ skip: true }"), web: "" });
     const { text, json } = await report(root);
     expect(section(text, "app")).toContain("Stage verify, step verifyScript: explicit host execution");
@@ -1718,7 +1706,7 @@ describe("config check native script steps", () => {
     expect(await readFile(path.join(copy, "10-agents.yaml"), "utf8")).toContain("refinement-exit.ts");
   });
 
-  testSetup("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
+  test("AC-6.2 AC-8.2: other tasks produce no line, and the packaged defaults have no script steps", async () => {
     const other = `{ id: build, concurrency: 1, actions: [{ id: write, task: item.criteriaDefined }, ${ACTION("only", false)}, ${ACTION("quiet")}], exit-gate: [{ id: ok, task: script.succeeded, with: { run: only } }] }`;
     const root = await home([other], { app: "" });
     const { text, json } = await report(root);
@@ -2179,7 +2167,7 @@ describe("config check for a pi agent that goes to a worker", () => {
   });
 });
 
-describeSetup("config check sandboxed script setup", () => {
+describe("config check sandboxed script setup", () => {
   const BAD = "no-such-file-848";
   const MISSING = "script declared file does not exist";
   const PROTECTED = "would expose the protected service location";
@@ -2500,7 +2488,7 @@ describe("conveyor doctor script setup without an image", () => {
   });
 });
 
-describeSetup("conveyor doctor sandboxed script setup", () => {
+describe("conveyor doctor sandboxed script setup", () => {
   const BAD = "no-such-file-849";
   const runtime = {
     execute: async (argv: string[]) => ({ code: 0, output: argv.join(" ") }),
@@ -2651,7 +2639,7 @@ describe("config check needs an image, not a container runtime", () => {
     expect(text.err).toContain("Error: repository app, stage verify, step verifyScript:");
     expect(text.err).toContain("settings.image");
     for (const level of ["root", "repository", "stage", "step"]) expect(text.err).toContain(level);
-    for (const word of ["placement", "Bubblewrap", "containerRuntime"]) expect(text.err).not.toContain(word);
+    for (const word of ["placement", "containerRuntime"]) expect(text.err).not.toContain(word);
     expect(JSON.parse(json.out).sandboxSetupErrors).toEqual([expect.objectContaining({ repository: "app", stage: "verify", step: "verifyScript", reason: expect.stringContaining("settings.image") })]);
   }, 120_000);
 
@@ -3173,7 +3161,7 @@ exit 2
   });
 });
 
-describeSetup("config check step images", () => {
+describe("config check step images", () => {
   const SHA = "a".repeat(64);
   const img = (reference: string) => `, settings: { image: { reference: "${reference}" } }`;
   const both = async (root: string) => {

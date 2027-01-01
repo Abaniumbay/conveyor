@@ -1,4 +1,4 @@
-// pi under agentEgress with a real bwrap: the pi process reaches only its control-plane hosts through
+// pi under agentEgress: the pi process reaches only its control-plane hosts through
 // the token-protected proxy, while its bash commands (run as pi runs them: `<shellPath> -c
 // "<shellCommandPrefix>\n<command>"`) and its MCP servers (started as pi starts them: no shell, pi's own
 // environment) get only the data-plane proxy, without pi's agent directory or credentials.
@@ -10,13 +10,9 @@ import path from "node:path";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 
 import { runPi } from "../../../src/plugins/pi/pi";
-import { bwrapUnavailableReason } from "../../support/bwrap";
 import { VALID_RESULT, installFakePi } from "../../support/fake-pi";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED pi egress tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 
 const directories: string[] = [];
 const servers: net.Server[] = [];
@@ -160,68 +156,3 @@ async function run(options: { sandbox?: "read-only" | "workspace-write"; mcp?: b
   return { envelope, capture: JSON.parse(await readFile(capture, "utf8")), artifacts };
 }
 
-describeSandbox("runPi with agent egress", () => {
-  test("pi gets the control-plane proxy for itself; its commands get the data-plane proxy without its agent directory or credentials", async () => {
-    const { envelope, capture, artifacts } = await run();
-    expect(envelope).toMatchObject({ sessionId: "egress-1", stageResult: { status: "done" } });
-    // pi's own connection reaches only its control-plane hosts, and it keeps its credential.
-    expect(capture.proxy).toMatch(/^http:\/\/conveyor:[A-Za-z0-9_%-]{20,}@127\.0\.0\.1:\d+$/);
-    expect(capture.credential).toBe("key-secret");
-    expect(capture.controlModel).toBe("200");
-    expect(capture.controlRegistry).toBe("403");
-    expect(capture.controlGithub).toBe("403");
-    // Its commands source the run's command environment, which they cannot rewrite.
-    expect(capture.commandEnvironment).toBe(path.join(artifacts, "net", "command-environment"));
-    expect(capture.echo).toBe("ok");
-    expect(capture.rewriteExit).not.toBe(0);
-    expect(capture.command.proxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(capture.command.agentDir).toBeNull();
-    expect(capture.command.credential).toBeNull();
-    expect(capture.command.allowed).toBe("200");
-    for (const refused of ["model", "unlisted", "github", "ipLiteral"]) expect(capture.command[refused]).toBe("403");
-    expect(["ENETUNREACH", "EHOSTUNREACH", "ECONNREFUSED", "timeout"]).toContain(capture.command.directIp);
-    // Per-run network state is removed after the run.
-    expect(await readdir(path.join(artifacts, "net"))).toEqual([]);
-  });
-
-  test("an MCP server pi starts gets the same data-plane environment as its commands", async () => {
-    const { capture } = await run();
-    expect(capture.mcpServer.proxy).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    expect(capture.mcpServer.agentDir).toBeNull();
-    expect(capture.mcpServer.credential).toBeNull();
-    expect(capture.mcpServer.allowed).toBe("200");
-    expect(capture.mcpServer.model).toBe("403");
-  });
-
-  test("exposes the MCP loopback forward only when granted; host loopback services stay unreachable", async () => {
-    const granted = await run({ mcp: true });
-    expect(granted.capture.command.mcp).toBe("mcp-ok");
-    expect(granted.capture.command.hostLoopback).toBe("ECONNREFUSED");
-    const withheld = await run();
-    expect(withheld.capture.command.mcp).toBeNull();
-    expect(withheld.capture.command.hostLoopback).toBe("ECONNREFUSED");
-  });
-
-  test("keeps file confinement: a read-only agent cannot write its worktree, a workspace-write agent can", async () => {
-    expect((await run({ sandbox: "read-only" })).capture.workspaceWritable).toBe(false);
-    expect((await run({ sandbox: "workspace-write" })).capture.workspaceWritable).toBe(true);
-  });
-});
-
-describe("runPi egress setup failure", () => {
-  test("fails the run without launching pi when the egress sockets cannot be created", async () => {
-    const directory = await shortTemporaryDirectory("conveyor-pe-");
-    directories.push(directory);
-    const marker = path.join(directory, "launched");
-    const { command } = await installFakePi(path.join(directory, "install"), `await Bun.write(${JSON.stringify(marker)}, "x");`);
-    const workspace = path.join(directory, "workspace");
-    const service = path.join(directory, "service-pi");
-    await Promise.all([mkdir(workspace), mkdir(service)]);
-    await expect(runPi({
-      command, workspace, artifactsDirectory: path.join(directory, "x".repeat(120), "run-1"), prompt: "go", sandbox: "read-only", automaticApprovals: false,
-      mcp: { command: "bun", args: ["x"] }, runner: { type: "pi", command }, env: { ...defaultRunVariables(), PI_CODING_AGENT_DIR: service },
-      egress: { httpsHosts: [], controlPlaneHosts: ["model.fake.test"] },
-    })).rejects.toThrow(/egress socket|shorter/);
-    expect(await Bun.file(marker).exists()).toBe(false);
-  });
-});

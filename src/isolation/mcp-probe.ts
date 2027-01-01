@@ -8,8 +8,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { resolvePathEnvironment } from "../core/paths";
+import { resolveContainerCommand, type AgentContainer } from "./agent-container";
 import { startRunNetwork, type EgressInput } from "./run-network";
-import { agentFilesystemCommand, withoutVanishedMask } from "./sandbox";
 
 export interface McpServerSpec {
   command: string;
@@ -27,7 +27,7 @@ export const DEFAULT_MCP_STARTUP_TIMEOUT_SEC = 10;
 
 const STDERR_TAIL_CHARS = 1_000;
 
-/** Wraps the server command (for example in the agent's filesystem sandbox) before it is spawned. */
+/** Wraps the server command (for example in the run's container) before it is spawned. */
 export type McpLaunchWrapper = (argv: string[], env: Record<string, string>) => { argv: string[]; env: Record<string, string> };
 
 function tail(text: string): string {
@@ -122,23 +122,15 @@ export async function probeMcpServer(
   const timeoutSec = server.startupTimeoutSec ?? DEFAULT_MCP_STARTUP_TIMEOUT_SEC;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), timeoutSec * 1_000); });
-  let argv: string[] | undefined = launch.argv;
   let run: ReturnType<typeof startServer> | undefined;
   try {
-    while (argv) {
-      try {
-        run = startServer(argv, options.cwd, launch.env);
-      } catch (error) {
-        return { ok: false, reason: "spawn", detail: messageOf(error) };
-      }
-      const attempt = await awaitAttempt(run, timeout, timeoutSec);
-      if ("result" in attempt) return attempt.result;
-      // A socket of another run that vanished while bubblewrap made its mounts is dropped from the launch, which starts again.
-      argv = attempt.exited !== 0 ? withoutVanishedMask(argv, attempt.text) : undefined;
-      if (!argv) return exitedResult(attempt.exited, attempt.text);
-      kill(run);
+    try {
+      run = startServer(launch.argv, options.cwd, launch.env);
+    } catch (error) {
+      return { ok: false, reason: "spawn", detail: messageOf(error) };
     }
-    return { ok: false, reason: "spawn", detail: "no launch" };
+    const attempt = await awaitAttempt(run, timeout, timeoutSec);
+    return "result" in attempt ? attempt.result : exitedResult(attempt.exited, attempt.text);
   } finally {
     if (timer) clearTimeout(timer);
     if (run) {
@@ -162,10 +154,12 @@ export async function probeMcpServers(
   return results.flatMap(({ server, result }) => (result.ok ? [] : [{ server, detail: result.detail }]));
 }
 
-/** What the agent's own run mounts and sets, so the probe starts a server in the same sandbox. */
+/** What the agent's own run mounts and sets, so the probe starts a server in the same container. */
 export interface AgentMcpProbeOptions {
   /** The run's worktree (doctor passes a scratch directory); `{workspace}` in server arguments is replaced by it. */
   workspace: string;
+  /** The container the run starts in: its engine, OCI runtime, image and the service state no mount may expose. */
+  container: AgentContainer;
   /** The agent's configured environment. */
   env?: Record<string, string> | undefined;
   /** The agent's writable roots (package caches, state directories). */
@@ -174,59 +168,77 @@ export interface AgentMcpProbeOptions {
   toolchainPaths?: readonly string[] | undefined;
   /** Folders of the worktree the servers may write although it is read-only. */
   writableFolders?: readonly string[] | undefined;
-  /** The repository's egress policy; without it the agent has the host network, with it the probe uses the same restricted one. */
+  /** The repository's egress policy; without it the run has no route out, as in a run without `agentEgress`. */
   egress?: EgressInput | undefined;
   /** Whether the agent may write to its workspace. */
   readOnly?: boolean | undefined;
 }
 
-/** Probes an agent's servers inside the filesystem (and, with egress, network) sandbox the agent itself runs in. */
+/**
+ * Probes an agent's servers in the container the agent itself runs in: each server in a container of the run's image,
+ * in a run network of its own with the run's mounts and network policy. Nothing starts on the host; a server that cannot
+ * be started there is a failure of that server.
+ */
 export async function probeAgentMcpServers(
   servers: Record<string, McpServerSpec>,
   options: AgentMcpProbeOptions,
 ): Promise<McpFailure[]> {
   if (Object.keys(servers).length === 0) return [];
   const scratchRoot = await mkdtemp(path.join(tmpdir(), "conveyor-mcp-probe-"));
-  let network: Awaited<ReturnType<typeof startRunNetwork>> | null = null;
   try {
     const home = path.join(scratchRoot, "home");
     const scratch = path.join(scratchRoot, "scratch");
     await Promise.all([mkdir(home), mkdir(scratch)]);
     const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, TMPDIR: scratch, ...(options.env ?? {}) };
-    if (options.egress) {
-      const directory = path.join(scratchRoot, "net");
-      await mkdir(directory);
-      network = await startRunNetwork({ directory, policy: { ...options.egress, controlPlaneHosts: options.egress.controlPlaneHosts ?? [] } });
+    async function probeInContainer(name: string, server: McpServerSpec, index: number): Promise<McpFailure | undefined> {
+      const directory = path.join(scratchRoot, `net-${index}`);
+      let network: Awaited<ReturnType<typeof startRunNetwork>> | undefined;
+      try {
+        await mkdir(directory);
+        network = await startRunNetwork({
+          directory,
+          policy: { httpsHosts: [], ...options.egress, controlPlaneHosts: options.egress?.controlPlaneHosts ?? [] },
+          container: options.container,
+        });
+        const running = network;
+        const wrap: McpLaunchWrapper = (argv, serverEnv) => {
+          const merged = { ...env, ...serverEnv };
+          const filesystem = {
+            command: argv[0]!,
+            env: merged,
+            workspace: options.workspace,
+            artifacts: scratchRoot,
+            home,
+            scratch,
+            writable: options.readOnly ? [] : [options.workspace, ...(options.writableRoots ?? [])],
+            runtime: [argv[0]!],
+            ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}), ...writableFoldersOption(options.writableFolders),
+          };
+          const launch = running.wrap(merged, () => argv, filesystem);
+          return { argv: launch.argv, env: launch.env };
+        };
+        const resolved: McpServerSpec = {
+          ...server,
+          command: resolveContainerCommand(server.command, `MCP server ${name}`, options.container.stateLocations),
+          args: server.args.map((arg) => arg.replaceAll("{workspace}", options.workspace)),
+        };
+        const result = await probeMcpServer(resolved, { cwd: scratchRoot, wrap });
+        return result.ok ? undefined : { server: name, detail: result.detail };
+      } catch (error) {
+        return { server: name, detail: messageOf(error) };
+      } finally {
+        await network?.close().catch(() => undefined);
+      }
     }
-    const bridgeSockets = options.egress
-      ? (options.egress.mcp ? [options.egress.mcp.socket] : [])
-      : [];
-    const wrap: McpLaunchWrapper = (argv, serverEnv) => {
-      const merged = { ...env, ...serverEnv };
-      const filesystem = {
-        command: argv[0]!,
-        env: merged,
-        workspace: options.workspace,
-        artifacts: scratchRoot,
-        home,
-        scratch,
-        writable: options.readOnly ? [] : [options.workspace, ...(options.writableRoots ?? [])],
-        runtime: [argv[0]!],
-        ...(bridgeSockets.length > 0 ? { readable: bridgeSockets } : {}),
-        ...(options.toolchainPaths?.length ? { toolchain: options.toolchainPaths } : {}), ...writableFoldersOption(options.writableFolders),
-      };
-      const launch = network
-        ? network.wrap(merged, () => argv, filesystem)
-        : agentFilesystemCommand(filesystem, argv);
-      return { argv: launch.argv, env: launch.env };
-    };
-    const resolved = Object.fromEntries(Object.entries(servers).map(([name, server]) => [
-      name,
-      { ...server, args: server.args.map((arg) => arg.replaceAll("{workspace}", options.workspace)) },
-    ]));
-    return await probeMcpServers(resolved, { cwd: options.workspace, wrap });
+
+    const failures: McpFailure[] = [];
+    // One server at a time: each has its own run network, so the container the engine started is the one that is removed.
+    for (const [index, [name, server]] of Object.entries(servers).entries()) {
+      const failure = await probeInContainer(name, server, index);
+      if (failure) failures.push(failure);
+    }
+    return failures;
   } finally {
-    await network?.close();
     await rm(scratchRoot, { recursive: true, force: true });
   }
 }

@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 describe("a Codex run with an image starts in a container", () => {
-  test("AC-1.4: one engine run from the image whose command is Codex, no Bubblewrap, and the result is read as for a Bubblewrap run", async () => {
+  test("AC-1.4: one engine run from the image whose command is Codex, and the result is read as for any Codex run", async () => {
     const fake = await fakeEngines(cleanups);
     const base = await shortTemporaryDirectory("cv-cdx-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
     cleanups.push(() => rm(base, { recursive: true, force: true }));
@@ -52,7 +52,6 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
     expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: false });
     // The schema and the result directory are the only parts of the artifacts the container is given besides its own home and scratch.
     expect(mountsOf(argv).some((mount) => mount.target === resolveFilesystemPath(path.join(artifacts, "container-output")) && !mount.readOnly)).toBe(true);
-    expect(await fake.bwrap()).toBe("");
   });
 
   test("AC-1.2: the Operator's Codex launch starts in the container too, and reports what the engine printed", async () => {
@@ -77,7 +76,6 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
     expect(argv[argv.indexOf("--env-file") + 2]).toBe(IMAGE);
     expect(commandOf("podman", argv.slice(argv.indexOf("--env-file") + 3))[0]).toBe(resolveFilesystemPath(codex));
     expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: true });
-    expect(await fake.bwrap()).toBe("");
     expect(existsSync(path.join(base, "ran-on-host"))).toBe(false);
   });
 
@@ -104,7 +102,6 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
     expect(runs).toHaveLength(1);
     expect(runs[0]![runs[0]!.indexOf("--env-file") + 2]).toBe(IMAGE);
     expect(mountsOf(runs[0]!)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: true });
-    expect(await fake.bwrap()).toBe("");
     expect(existsSync(path.join(base, "ran-on-host"))).toBe(false);
   });
 

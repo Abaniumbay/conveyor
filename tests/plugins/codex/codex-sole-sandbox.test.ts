@@ -4,16 +4,16 @@ import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import net from "node:net";
 import path from "node:path";
 
-import { runCodex } from "../../../src/plugins/codex/codex";
-import { runCodexCheck } from "../../../src/plugins/codex/codex-check";
-import { bwrapUnavailableReason } from "../../support/bwrap";
+import { runCodex as realRunCodex } from "../../../src/plugins/codex/codex";
+import { runCodexCheck as realRunCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
+import { onHost } from "../../support/host-agent-backend";
+
+const runCodex = onHost(realRunCodex);
+const runCodexCheck = onHost(realRunCodexCheck);
 
 type Mode = "read-only" | "workspace-write" | "danger-full-access";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED codex sole-sandbox egress tests: \`bwrap --unshare-net\` is unavailable (${unavailable})`);
-const describeWrapped = unavailable ? describe.skip : describe;
 
 const directories: string[] = [];
 const servers: net.Server[] = [];
@@ -79,7 +79,7 @@ function sandboxFlag(args: string[]): string | undefined {
   return args[args.indexOf("--sandbox") + 1];
 }
 
-describeWrapped("Codex sandbox selection", () => {
+describe("Codex sandbox selection", () => {
   test("fresh workspace-write run with agentEgress disables Codex's own sandbox", async () => {
     const args = await launch("run", "workspace-write", true);
     expect(sandboxFlag(args)).toBe("danger-full-access");

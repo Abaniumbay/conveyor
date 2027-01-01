@@ -98,7 +98,7 @@ describe("docs/tasks.md", () => {
     const text = section.replaceAll(/\s+/g, " ");
     expect(text).toContain("`with: { sandbox: false }`");
     expect(text).toContain("runs on a [worker]");
-    expect(text).toContain("It never starts in Bubblewrap or in a container on the coordinator");
+    expect(text).toContain("It never starts on the coordinator, in a container or otherwise");
     expect(text).toContain("`agentEgress`");
     expect(text).toContain("`readableFiles`");
     expect(text).toContain("`conveyor config migrate --preserve-script-host --to <dir>`");

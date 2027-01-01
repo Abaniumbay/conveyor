@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { BRIDGE_READY, bridge as runInProcess } from "../../src/isolation/bridge";
-import { confinedBridgeCommand, sandboxCommand } from "../../src/isolation/sandbox";
+import { confinedBridgeCommand } from "../../src/isolation/container-holder";
 import { BUILD } from "../../src/version";
 
 const cli = path.join(import.meta.dir, "../../src/cli.ts");
@@ -14,44 +14,30 @@ const compiledBefore = BUILD.compiled;
 
 beforeEach(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "confined-bridge-"));
-  await writeFile(path.join(root, "bwrap"), "#!/bin/sh\n");
-  await chmod(path.join(root, "bwrap"), 0o755);
 });
 afterEach(async () => {
   BUILD.compiled = compiledBefore;
   await rm(root, { recursive: true, force: true });
 });
 
-function confinedArgv(compiled: boolean): { argv: string[]; mounts: string[] } {
-  BUILD.compiled = compiled;
-  const mounts = ["--ro-bind", "/usr", "/usr"];
-  const launch = sandboxCommand({ argv: ["codex"], env: { PATH: root }, dataProxySocket: "/run/d.sock", filesystem: { mounts } as never });
-  return { argv: launch.argv, mounts };
-}
+const SPEC = JSON.stringify({ forwards: [], command: ["codex"] });
 
 describe("the confined egress wrapper's bridge command", () => {
-  test("a compiled build ends the argv with `<executable> __bridge <spec>`", () => {
-    const { argv } = confinedArgv(true);
-    const separator = argv.indexOf("--");
-    expect(argv.slice(separator + 1, separator + 3)).toEqual([process.execPath, "__bridge"]);
-    expect(JSON.parse(argv[argv.length - 1]!)).toMatchObject({ command: ["codex"] });
-    expect(argv.length).toBe(separator + 4);
+  test("a compiled build is `<executable> __bridge <spec>`", () => {
+    BUILD.compiled = true;
+    const argv = confinedBridgeCommand(SPEC);
+    expect(argv).toEqual([process.execPath, "__bridge", SPEC]);
+    expect(argv).not.toContain("-e");
   });
 
-  test("a compiled build's argv contains no -e", () => {
-    expect(confinedArgv(true).argv).not.toContain("-e");
-  });
-
-  test("a source checkout keeps `process.execPath -e <inline bridge>`", () => {
-    const { argv } = confinedArgv(false);
-    const separator = argv.indexOf("--");
-    expect(argv.slice(separator + 1, separator + 3)).toEqual([process.execPath, "-e"]);
-    expect(argv[separator + 3]).toContain("sandbox bridge failed");
-  });
-
-  test("a source checkout adds no checkout path to the mounts", () => {
-    const { argv, mounts } = confinedArgv(false);
-    expect(argv.slice(0, argv.indexOf("--"))).toEqual([path.join(root, "bwrap"), "--unshare-net", "--unshare-pid", "--die-with-parent", ...mounts]);
+  test("a source checkout keeps `process.execPath -e <inline bridge>` and names no checkout path", () => {
+    BUILD.compiled = false;
+    const argv = confinedBridgeCommand(SPEC);
+    expect(argv.slice(0, 2)).toEqual([process.execPath, "-e"]);
+    expect(argv[2]).toContain("sandbox bridge failed");
+    expect(argv[3]).toBe(SPEC);
+    expect(argv).toHaveLength(4);
+    expect(argv.join(" ")).not.toContain(path.join(import.meta.dir, "../.."));
   });
 });
 

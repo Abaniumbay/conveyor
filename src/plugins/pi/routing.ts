@@ -93,20 +93,6 @@ export function relayedControlPlaneHosts(route: PiRoute, runner: { controlPlaneH
   return route.routed && route.login === "oauth" && !runner.controlPlaneHosts ? hosts.filter((host) => host !== SUBSCRIPTION_REFRESH_HOST) : hosts;
 }
 
-/**
- * The source of the first bind in `mounts` (a bubblewrap argument list: the effective filesystem plan)
- * that would show `authFile`, the real file the relayed login is stored in.
- */
-export function exposedLoginMount(authFile: string, mounts: readonly string[]): string | undefined {
-  for (let index = 0; index < mounts.length - 2; index += 1) {
-    if (mounts[index] !== "--bind" && mounts[index] !== "--ro-bind") continue;
-    const source = mounts[index + 1]!;
-    const relative = path.relative(source, authFile);
-    if (relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))) return source;
-  }
-  return undefined;
-}
-
 /** What the run's private `auth.json` holds in place of a routed login. */
 export function routedLogin(route: Extract<PiRoute, { routed: true }>): { type: "oauth"; accountId?: string | undefined } | { type: "api_key"; authHeader: boolean } {
   return route.login === "oauth" ? { type: "oauth", accountId: route.accountId } : { type: "api_key", authHeader: route.authHeader };
