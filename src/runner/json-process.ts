@@ -27,6 +27,8 @@ export class RunnerProcessError extends Error {
     readonly stderr: string,
     /** What the process wrote to stdout before it exited non-zero. */
     readonly stdout: string = "",
+    /** Its container's command wrapper never ended: the image has no working /bin/sh, whatever the engine said. */
+    readonly shellMissing: boolean = false,
   ) {
     super(message);
   }
@@ -82,7 +84,7 @@ export async function collectProcess(started: ExecutionProcess, limits: Supervis
 
   if (timedOut) throw new RunnerProcessError(processErrorMessage(`process timed out after ${limits.timeoutMs}ms`, stderr), exitCode, stderr);
   if (interrupted) throw new RunnerProcessError(processErrorMessage("process was interrupted", stderr), exitCode, stderr);
-  if (exitCode !== 0) throw new RunnerProcessError(processErrorMessage(`process exited with code ${exitCode}${processLimitCause(started.processLimit)}`, stderr), exitCode, stderr, stdout);
+  if (exitCode !== 0) throw new RunnerProcessError(processErrorMessage(`process exited with code ${exitCode}${processLimitCause(started.processLimit)}`, stderr), exitCode, stderr, stdout, started.shellMissing === true);
   return { stdout, stderr, exitCode, durationMs };
 }
 

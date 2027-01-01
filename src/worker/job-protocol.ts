@@ -169,8 +169,8 @@ export const outputSchema = z.union([
   z.object({ stdout: count.max(OUTPUT_CHUNK) }).strict(),
   z.object({ stderr: count.max(OUTPUT_CHUNK) }).strict(),
   /** The process ended and its container is gone. */
-  /** `processLimit`: its container reached this process limit during the run; sent only for a run that ended non-zero. `memoryKilled`: its container killed a process of it for exceeding the container's memory limit, whatever the exit code; sent only then. `memoryPeak`: the highest memory use in bytes the container recorded; sent only together with `memoryKilled`, and absent when none was recorded or the worker is older. */
-  z.object({ exit: z.number().int(), processLimit: z.number().int().positive().optional(), memoryKilled: z.literal(true).optional(), memoryPeak: z.number().int().positive().optional() }).strict(),
+  /** `processLimit`: its container reached this process limit during the run; sent only for a run that ended non-zero. `memoryKilled`: its container killed a process of it for exceeding the container's memory limit, whatever the exit code; sent only then. `memoryPeak`: the highest memory use in bytes the container recorded; sent only together with `memoryKilled`, and absent when none was recorded or the worker is older. `shellMissing`: the run ended non-zero and its container never wrote the capture its command wrapper writes when it ends; sent only then. */
+  z.object({ exit: z.number().int(), processLimit: z.number().int().positive().optional(), memoryKilled: z.literal(true).optional(), memoryPeak: z.number().int().positive().optional(), shellMissing: z.literal(true).optional() }).strict(),
 ]);
 
 const commandName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/);

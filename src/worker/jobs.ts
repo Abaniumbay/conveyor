@@ -33,7 +33,7 @@ type StreamName = (typeof STREAMS)[number];
 /** A run's output on disk, so a connection that was lost can read on where it stopped. */
 class Output {
   readonly written = { stdout: 0, stderr: 0 };
-  end: { exit: number; processLimit?: number; memoryKilled?: true; memoryPeak?: number } | { error: string } | null = null;
+  end: { exit: number; processLimit?: number; memoryKilled?: true; memoryPeak?: number; shellMissing?: true } | { error: string } | null = null;
   #changed = Promise.withResolvers<void>();
 
   private constructor(private readonly files: Record<StreamName, FileHandle>, private readonly limit: number) {}
@@ -546,7 +546,7 @@ export class WorkerJobs {
         // Asked before the close, which removes what is left of the container; only a run that failed is told.
         const limit = await watch?.finish();
         await prepared.close();
-        output.finish({ exit, ...(exit !== 0 && limit ? { processLimit: limit } : {}), ...(watch?.killedForMemory ? { memoryKilled: true as const, ...(watch.memoryPeak !== null ? { memoryPeak: watch.memoryPeak } : {}) } : {}) });
+        output.finish({ exit, ...(exit !== 0 && limit ? { processLimit: limit } : {}), ...(exit !== 0 && watch?.shellMissing ? { shellMissing: true as const } : {}), ...(watch?.killedForMemory ? { memoryKilled: true as const, ...(watch.memoryPeak !== null ? { memoryPeak: watch.memoryPeak } : {}) } : {}) });
       } catch (error) {
         await watch?.finish().catch(() => undefined);
         process.kill();

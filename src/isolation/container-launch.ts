@@ -364,6 +364,7 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
   let rejected = false;
   let killed = false;
   let peak: number | null = null;
+  let wrapperEnded: boolean | null = null;
   const sample = async (): Promise<void> => {
     if (folder === null) return;
     const [events, max] = await Promise.all([
@@ -407,7 +408,10 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
       // The container wrote its own events when its command ended, before it exited: the file is complete now that the process has ended.
       const captured = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder) : null;
       if (captured !== null && recordShowsKill(captured)) killed = true;
-      const recorded = engine === "podman" && captureFolder !== undefined ? recordedPeak(readMemoryCapture(captureFolder, MEMORY_PEAK_FILE)) : null;
+      const recordedText = engine === "podman" && captureFolder !== undefined ? readMemoryCapture(captureFolder, MEMORY_PEAK_FILE) : null;
+      // The wrapper writes both files just before it exits; with neither, its shell never ran (or ran without a readable cgroup).
+      if (engine === "podman" && captureFolder !== undefined) wrapperEnded = wrapperEnded === true || captured !== null || recordedText !== null;
+      const recorded = recordedPeak(recordedText);
       if (recorded !== null) peak = recorded;
       // Read: the folder has done its work. The run's own cleanup must not remove it before this, so removing it is the reader's job (the job's folder holds what is left).
       if (captureFolder !== undefined && engine === "podman") rmSync(captureFolder, { recursive: true, force: true });
@@ -418,6 +422,9 @@ export function watchProcessLimit(engine: ContainerEngine, executable: string, n
     },
     get memoryPeak() {
       return peak;
+    },
+    get shellMissing() {
+      return wrapperEnded === false;
     },
   };
 }
