@@ -23,6 +23,7 @@ import type {
   RecentActivityType,
   RepositoryDashboardSummary,
   SetupRepositoryViewModel,
+  SetupGateViewModel,
   SetupStageViewModel,
   SetupStepViewModel,
   SetupViewModel,
@@ -1836,6 +1837,45 @@ function SetupSteps({ label, steps, names }: { label: string; steps: readonly Se
   );
 }
 
+function GateSettings({ values }: { values: Record<string, unknown> | null }) {
+  return values ? <pre class="setup-gate-with"><code>{JSON.stringify(values, null, 2)}</code></pre> : <span class="setup-gate-none">No settings</span>;
+}
+
+function SetupGateEntry({ gate }: { gate: SetupGateViewModel }) {
+  return (
+    <li class="setup-gate" data-gate-kind={gate.kind}>
+      <div class="setup-gate-head">
+        <code>{gate.name}</code>
+        <span class="setup-chip">{gate.kind === "function" ? "Function gate" : "Built-in check"}</span>
+        <small>id {gate.id}</small>
+      </div>
+      {gate.description && <p class="setup-gate-description">{gate.description}</p>}
+      <GateSettings values={gate.with} />
+      <small>On failure {gate.onFail}</small>
+      {gate.repositories.map((entry) => (
+        <div class="setup-gate-repository" key={entry.repository}>
+          <strong>{entry.repository}</strong> overrides this entry{entry.file ? <> in <code>{entry.file}</code></> : null}: <GateSettings values={entry.with} /> <small>On failure {entry.onFail}</small>
+        </div>
+      ))}
+      {gate.file && <small>Defined in <code>{gate.file}</code>.</small>}
+      {gate.gateFile && <small>To change the code, edit <code>{gate.gateFile}</code>.{gate.gateFileNote ? ` ${gate.gateFileNote}` : ""}</small>}
+      {gate.kind === "function" && (gate.code !== null
+        ? <pre class="setup-gate-code"><code>{gate.code}</code></pre>
+        : <p class="setup-gate-problem">{gate.codeProblem}</p>)}
+    </li>
+  );
+}
+
+function SetupGates({ label, gates }: { label: string; gates: readonly SetupGateViewModel[] }) {
+  if (gates.length === 0) return null;
+  return (
+    <div class="setup-steps setup-gates">
+      <h4>{label}</h4>
+      <ol>{gates.map((gate) => <SetupGateEntry key={gate.id} gate={gate} />)}</ol>
+    </div>
+  );
+}
+
 function SetupStage({ stage, names }: { stage: SetupStageViewModel; names: ReadonlyMap<string, string> }) {
   return (
     <li class="setup-stage" id={`setup-stage-${stage.id}`}>
@@ -1850,7 +1890,8 @@ function SetupStage({ stage, names }: { stage: SetupStageViewModel; names: Reado
         {stage.skippedBy.length > 0 && <span>Skipped by {stage.skippedBy.join(", ")}</span>}
       </p>
       <SetupSteps label="Does" steps={stage.actions} names={names} />
-      <SetupSteps label="Exit gate" steps={stage.gate} names={names} />
+      <SetupGates label="Enter gates" gates={stage.enterGates} />
+      {stage.exitGates.length > 0 ? <SetupGates label="Exit gates" gates={stage.exitGates} /> : <SetupSteps label="Exit gate" steps={stage.gate} names={names} />}
     </li>
   );
 }

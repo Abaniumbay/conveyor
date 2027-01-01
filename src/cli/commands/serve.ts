@@ -123,7 +123,7 @@ export const serve: Command = {
     const plugins = new PluginRegistry(PLUGINS, pluginContext(config));
     const { client: itemSource, calls: githubCalls, waitEvents } = githubItems(plugins.context);
     let workers: WorkerCoordinator | undefined;
-    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: await gateRuntime(context.paths.home), ...(waitEvents ? { waitEvents } : {}) });
+    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: await gateRuntime(context.paths.home), home: context.paths.home, ...(waitEvents ? { waitEvents } : {}) });
     // The presentations (web routes, control socket, operator MCP) take narrow sources, never the service.
     const web = service.webSources();
     const control = service.controlSources();

@@ -8,7 +8,7 @@ import { OperatorChat, viewTitle } from "../../src/web/render";
 import { GateEvaluations } from "../../src/web/app/details";
 import { BUILD } from "../../src/version";
 import { dashboardCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
-import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportTrendPoint, ReportViewModel, SetupViewModel } from "../../src/web/types";
+import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportTrendPoint, ReportViewModel, SetupGateViewModel, SetupStageViewModel, SetupViewModel } from "../../src/web/types";
 
 /** The markup of one Summary section, from its opening <details> to the matching close (rows nest their own). */
 function sectionOf(html: string, key: string): string {
@@ -2014,7 +2014,8 @@ describe("renderDashboard", () => {
     expect(profile).not.toContain('method="post"');
   });
 
-  test("Setup shows the line, the repositories, the team, the runners and the rules, read-only", () => {
+  /** The Setup view model and a repository card; `gates` fills the build stage enter and exit gates. */
+  function setupFixture(gates: Pick<SetupStageViewModel, "enterGates" | "exitGates"> = { enterGates: [], exitGates: [] }) {
     const setup: SetupViewModel = {
       pipelines: [{
         id: "delivery",
@@ -2023,6 +2024,7 @@ describe("renderDashboard", () => {
           id: "build", name: "Build", icon: "🛠️", description: "Writes the <change>.", concurrency: 2, retries: 3, manualApproval: true, skippedBy: [],
           actions: [{ task: "agent.run", agents: ["kaveh", "darya"], manual: false, when: null, onFail: null }],
           gate: [{ task: "change.merged", agents: [], manual: true, when: "ci.required", onFail: "returns to Build" }],
+          ...gates,
         }],
       }],
       repositories: [{ id: "sample", pipeline: "delivery", baseBranch: "main", source: "github", ci: "github · required", concurrency: 4, inFlight: null, services: ["postgres"], systemLabels: [], egressHosts: 1 }],
@@ -2038,6 +2040,11 @@ describe("renderDashboard", () => {
       trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
       report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
     };
+    return { setup, sample };
+  }
+
+  test("Setup shows the line, the repositories, the team, the runners and the rules, read-only", () => {
+    const { setup, sample } = setupFixture();
     const html = renderDashboard({ ...dashboard, view: "setup", setup, team: [], repositories: [sample] });
     const page = html.slice(html.indexOf('<section class="setup"'));
     expect(page).toContain('<section class="fold-panel fold-panel--static setup-panel" id="setup-line-delivery" aria-labelledby="setup-line-delivery-heading">');
@@ -2045,6 +2052,7 @@ describe("renderDashboard", () => {
     expect(page).toContain('href="/team/kaveh"');
     expect(page).toContain('title="When kaveh cannot"');
     expect(page).toContain("On failure returns to Build");
+    expect(page).not.toContain("Enter gates");
     expect(page).toContain('<span class="setup-chip setup-chip--wait">Approval to enter</span>');
     expect(page).toContain('<section class="fold-panel fold-panel--static setup-panel" id="repositories" aria-labelledby="repositories-heading">');
     expect(page).toContain('<li class="setup-repository repo-color-2">');
@@ -2056,6 +2064,44 @@ describe("renderDashboard", () => {
     // Nothing on the page changes anything, and every panel stays open.
     expect(page).not.toContain("<form");
     expect(page).not.toContain("data-fold-toggle");
+  });
+
+  test("Setup shows each stage's gates and their code, read-only", () => {
+    const hostile = "</pre><script>alert(1)</script>";
+    const gate = (over: Partial<SetupGateViewModel>): SetupGateViewModel => ({
+      id: "x", kind: "function", name: "x.js#x", description: null, with: null, onFail: "retries", code: null, codeProblem: null, file: null, gateFile: null, gateFileNote: null, repositories: [], ...over,
+    });
+    const { setup, sample } = setupFixture({
+      enterGates: [
+        gate({ id: "started", name: "todos.js#started", onFail: "stops", code: "// started code" }),
+        gate({ id: "ready", name: "todos.js#ready", onFail: "stops", codeProblem: `no such gate file: ${hostile}` }),
+      ],
+      exitGates: [
+        gate({ id: "finished", name: "todos.js#finished", with: { limit: 3, note: hostile }, onFail: "returns to Build", code: hostile, file: "stages/delivery.yaml", gateFile: "scripts/todos.js", gateFileNote: "Packaged gate: a file scripts/todos.js replaces it.", repositories: [{ repository: "sample", with: { limit: 5 }, onFail: "stops", file: "repositories/sample.yaml" }] }),
+        gate({ id: "change.merged", kind: "check", name: "change.merged", description: "Passes when the change is merged.", with: { after: "ship" } }),
+        gate({ id: "custom", name: "custom.js#check", code: "// custom code" }),
+      ],
+    });
+    const html = renderDashboard({ ...dashboard, view: "setup", setup, team: [], repositories: [sample] });
+    const page = html.slice(html.indexOf('<section class="setup"'));
+    expect(page).toContain("<h4>Enter gates</h4>");
+    expect(page).toContain("<h4>Exit gates</h4>");
+    const order = ["todos.js#started", "todos.js#ready", "<h4>Exit gates</h4>", "todos.js#finished", "change.merged", "custom.js#check"].map((text) => page.indexOf(text));
+    expect(order.every((position, index) => position > (order[index - 1] ?? -1))).toBe(true);
+    expect(page).toContain("Function gate");
+    expect(page).toContain("Built-in check");
+    expect(page).toContain("Passes when the change is merged.");
+    expect(page).toContain("On failure returns to Build");
+    expect(page).toContain("// started code");
+    expect(page).toContain("<strong>sample</strong> overrides this entry in <code>repositories/sample.yaml</code>");
+    expect(page).toContain("scripts/todos.js");
+    expect(page).toContain("stages/delivery.yaml");
+    // Gate code, settings and reasons are text: nothing of them is markup.
+    expect(page).toContain("&lt;/pre>&lt;script>alert(1)&lt;/script>");
+    expect(page).not.toContain("<script>alert(1)");
+    expect(page).not.toContain("</pre><script>");
+    const gatePart = page.slice(page.indexOf("<h4>Enter gates</h4>"), page.indexOf('id="repositories"'));
+    for (const control of ["<form", "<input", "<button", "draggable", "<a "]) expect(gatePart).not.toContain(control);
   });
 
   test("Setup draws the repositories and the team while the configuration loads", () => {

@@ -41,4 +41,13 @@ describe("dashboard documentation", () => {
     expect(specification).toContain("a stream silent for twelve seconds or closed by the browser is reopened from the last applied patch");
     expect(specification).toContain("A page whose session ended goes to the sign-in form");
   });
+
+  test("documents the gates part of Setup", async () => {
+    const dashboard = await readFile(path.join(root, "docs/dashboard.md"), "utf8");
+    const start = dashboard.indexOf("## Setup");
+    const section = dashboard.slice(start, dashboard.indexOf("\n## ", start + 1));
+    for (const phrase of ["Enter gates", "Exit gates", "function gate", "built-in check", "labelled with the repository", "next evaluation", "`scripts/`", "replaces it", "overrides.stages"]) {
+      expect(section).toContain(phrase);
+    }
+  });
 });
