@@ -10,6 +10,18 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.41.0] - 2027-01-01
+
+Stages can now be guarded by your own rules. A stage takes JavaScript or TypeScript functions as enter and exit gates, and the packaged stages use them to limit acceptance criteria, planned cases, linked tests and open todos. The Setup page shows every gate with its settings and code, read-only. A verify stage can wait until the merged change is deployed with a built-in check instead of a script of its own. Existing configurations without function gates behave as before.
+
+### Added
+
+- Stages take JavaScript or TypeScript function gates. An `enter-gate` list (before the actions) and an `exit-gate` list accept entries `{ id, gate: "<file>#<function>", with?, onFail? }`, with the file in `<home>/scripts/`. The service evaluates them itself, with no worker job, in a confined process with no network, environment or filesystem access, against a versioned, secret-free context; the failures of a list are reported together and the first failing entry's `onFail` routes. Every evaluation is recorded in the item's history and shown on the dashboard, the agent's handover lists the stage's gates, `conveyor config check` validates the gate files and `conveyor gate try <item> <stage> <gate>` runs one gate without moving the item. The packaged stages now limit criteria per item (15, refinement), planned cases per criterion (5, planning), linked tests per criterion (5) and open todos (implementation, which also needs a finished todo list before it can leave). Configurations without function gates keep their plan hash. See docs/configuration.md.
+
+- The dashboard's Setup page shows each stage's enter and exit gates, read-only, in the order Conveyor evaluates them. A function gate shows its reference, `with` values, what a failure does and the code of the gate file the next evaluation loads (a file in `<home>/scripts/` in place of the packaged one, or the reason it cannot be read); a built-in check shows its description and settings; a repository's overrides appear next to the pipeline's values; each entry names the files to edit, relative to the home. The code is shown as plain text and travels only over `/api/v1/views/setup` to signed-in accounts. See docs/dashboard.md.
+
+- A verify stage can wait for the merged change to be deployed without a script: the new exit-gate check `deploy.deployed` passes when a deploy workflow (`with.workflow`, such as `cd.yml`) or a commit status (`with.status`, such as `deploy/production`) succeeded on the merge commit or on a later commit that contains it, optionally rerunning the failed jobs (`with.reruns`). It needs no `sandbox: false`, holds no runner while it waits, and shows the deployed commit and a link in the item's history.
+
 ## [0.40.1] - 2026-12-31
 
 A patch release with two fixes. The CI gate now acts on a failed check as soon as its workflow run has finished, instead of waiting up to an hour on a stale copy of GitHub's workflow-run list. Bubblewrap launches no longer fail when another run releases its socket while the launch's mounts are being made.
