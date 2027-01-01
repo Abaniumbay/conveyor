@@ -173,6 +173,20 @@ describe("docs/tasks.md", () => {
     expect(specification).toContain("Reviewers approve every non-manual criterion they verified for the current head in one `change.checkCriterion` call");
   });
 
+  test("AC-5.1: the Base-test run section shows scripts/base-tests.ts for a Bun repository", async () => {
+    const configuration = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const start = configuration.indexOf("### Base-test run");
+    const section = configuration.slice(start, configuration.indexOf("\n### ", start + 1));
+    const block = /```yaml\n([\s\S]*?)```/.exec(section)?.[1] ?? "";
+    expect(block).toContain("baseTests:");
+    expect(block).toContain("command: ./scripts/base-tests.ts");
+    expect(block).toContain("report:");
+    expect(block).toContain("testFiles:");
+    expect(section).toContain("Bun repository");
+    expect(section).toContain("frozen lock file");
+    expect(section).toContain("registry.npmjs.org");
+  });
+
   test("explains the semantics an operator needs", () => {
     const text = renderTaskDocs(new TaskRegistry());
     for (const word of ["load", "check", "act", "tool", "pass", "pending", "fail", "instance id", "implicit", "when", "wait", "onFail", "exit gate"]) {
