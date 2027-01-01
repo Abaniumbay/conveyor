@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
 import type { FindingViewModel, IssueActivityViewModel, IssueGateEvaluationViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
-import { stageTimes } from "../stage-time";
+import { stageRounds, stageTimes, type RoundCause } from "../stage-time";
+import { ESTIMATE_INCOMPLETE, ESTIMATE_NOTE, PRICE_UNKNOWN } from "../format";
 import { formatClock, formatDateTime, formatElapsed } from "./format";
 
 type Load<T> = { status: "idle" | "loading" | "ready" | "failed"; data: T | null };
@@ -234,11 +235,13 @@ function journeySteps(stages: readonly JourneyStage[], data: IssueJourneyViewMod
   const finished = data.now.state === "done" || data.now.state === "completed";
   const current = finished ? stages.length : stages.findIndex((stage) => stage.id === data.now.stage);
   const { seconds: spent, waited } = stageTimes(data.transitions, data.now, nowMs);
+  const rounds = stageRounds(data.transitions, data.now, nowMs);
   return stages.map((stage, index) => ({
     ...stage,
     status: (index < current ? "passed" : index === current ? "current" : "ahead") as StepStatus,
     seconds: spent.get(stage.id) ?? null,
     waited: waited?.stage === stage.id ? waited.seconds : null,
+    rounds: rounds.get(stage.id) ?? [],
     returns: data.transitions.filter((transition) => transition.kind === "correction" && transition.fromStage === stage.id).length,
   }));
 }
@@ -246,6 +249,16 @@ function journeySteps(stages: readonly JourneyStage[], data: IssueJourneyViewMod
 function tokens(value: number): string {
   return value >= 1_000_000 ? `${(value / 1_000_000).toFixed(1)}M` : value >= 1_000 ? `${Math.round(value / 1_000)}k` : String(value);
 }
+
+/** What sent the item back into a stage, in a few words. */
+function causeText(cause: RoundCause): string {
+  const detail = (text: string) => (text ? `: ${text}` : "");
+  if (cause.kind === "review-finding") return `sent back by a review finding${detail(cause.text)}`;
+  if (cause.kind === "failed-gate") return `sent back by ${cause.gate ? `the failed gate ${cause.gate}` : "a failed check"}${detail(cause.text)}`;
+  return `returned by ${cause.actor}${detail(cause.text ?? "")}`;
+}
+
+const OUTPUT_INCOMPLETE = "This output count is incomplete: a run ended without a final report, or was recorded before counts were exact. The real number is higher.";
 
 /** Where an item's time and tokens went, stage by stage: time in each stage from its moves, tokens from its agents' runs. */
 export function StageUsagePanel({ issueId, active, revision, stages = [] }: { issueId: string; active: boolean; revision: unknown; stages?: readonly JourneyStage[] }) {
@@ -256,6 +269,8 @@ export function StageUsagePanel({ issueId, active, revision, stages = [] }: { is
   if (rows.length === 0) return <p class="stage-usage-status" data-stage-usage-status>No stage has recorded time or usage yet.</p>;
   const longest = Math.max(1, ...rows.map((row) => row.seconds ?? 0));
   return (
+    <>
+    <p class="stage-usage-note">Each stage's time and usage cover all its rounds. A stage entered more than once lists its rounds. Amounts are estimates at API prices, not what a subscription pays.</p>
     <ol class="stage-usage" data-stage-usage>
       {rows.map((row, index) => {
         const used = usage.get(row.id);
@@ -269,15 +284,25 @@ export function StageUsagePanel({ issueId, active, revision, stages = [] }: { is
             </span>
             {used
               ? <span class="stage-usage-tokens">
-                <strong>{tokens(used.inputTokens)} in · {tokens(used.outputTokens)} out</strong>
+                <strong>{tokens(used.inputTokens)} in · {tokens(used.outputTokens)} out{used.outputIncomplete && <abbr class="stage-usage-incomplete" title={OUTPUT_INCOMPLETE}>incomplete</abbr>}</strong>
                 <small>{used.cachedTokens > 0 ? `${tokens(used.cachedTokens)} cached · ` : ""}{used.runs} run{used.runs === 1 ? "" : "s"} · {formatElapsed(used.runSeconds)} working</small>
               </span>
               : <span class="stage-usage-tokens stage-usage-tokens--none"><small>No agent tokens</small></span>}
-            <span class="stage-usage-cost">{used ? used.amount === null ? "price unknown" : `$${used.amount.toFixed(2)}` : ""}</span>
+            {used && used.amount === null
+              ? <span class="stage-usage-cost">{PRICE_UNKNOWN}</span>
+              : used
+                ? <span class="stage-usage-cost" title={used.unpricedRuns > 0 ? ESTIMATE_INCOMPLETE : ESTIMATE_NOTE}>{`$${used.amount!.toFixed(2)}`}<small>{used.unpricedRuns > 0 ? "incomplete" : "estimate"}</small></span>
+                : <span class="stage-usage-cost" />}
+            {row.rounds.length > 1 && (
+              <ol class="stage-usage-rounds" data-stage-rounds>
+                {row.rounds.map((round, number) => <li key={number}>Round {number + 1}: {formatElapsed(Math.round(round.seconds))}{round.cause ? ` · ${causeText(round.cause)}` : ""}</li>)}
+              </ol>
+            )}
           </li>
         );
       })}
     </ol>
+    </>
   );
 }
 

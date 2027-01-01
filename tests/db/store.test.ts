@@ -65,7 +65,7 @@ describe("ConveyorStore", () => {
 
     expect(store.pragma("journal_mode")).toEqual([{ journal_mode: "wal" }]);
     expect(store.pragma("foreign_keys")).toEqual([{ foreign_keys: 1 }]);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
 
     store.close();
   });
@@ -118,7 +118,7 @@ describe("ConveyorStore", () => {
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
     // The load table is back, the worker kept its row and has no load.
     expect(store.workers().get(id)).toMatchObject({ name: "pi", load: null });
     expect(store.workers().recordLoad(id, { cpuLoad: 1, memoryUsedBytes: 1, memoryTotalBytes: 2, diskFreeBytes: 1, diskTotalBytes: 2 }, new Date().toISOString())).toBe(true);
@@ -195,7 +195,7 @@ describe("ConveyorStore", () => {
     store.close();
 
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
     expect(new ReviewFindings(store.sqlite()).get("issue", "finding")).toMatchObject({ state: "open", priority: null, escalation: null });
     expect(store.reviewRounds().decided("issue")).toBe(0);
     // The tool the implementer reads it through reports the same row: open, unprioritized, and blocking.
@@ -214,6 +214,37 @@ describe("ConveyorStore", () => {
     ) as { findings: Array<{ id: string; state: string; priority: string | null; blocking?: boolean }> };
     expect(listed.findings).toHaveLength(1);
     expect(listed.findings[0]).toMatchObject({ id: "finding", state: "open", priority: null, blocking: true });
+    store.close();
+  });
+
+  test("AC-4.1: usage rows stored before exact output counts keep their numbers and count as not exact", async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-output-exact-migration-"));
+    temporaryDirectories.push(directory);
+    const database = path.join(directory, "conveyor.sqlite");
+    let store = await ConveyorStore.open(database);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository", configHash: "config-hash" });
+    store.upsertIssue({ id: "issue", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.test/1", title: "Title", body: "Body", sourceState: "open", labels: [], sourceUpdatedAt: "2026-10-20T00:00:00.000Z" });
+    const run = (id: string) => store.createRun({ id, issueId: "issue", stageId: "implementation", attempt: 1, kind: "agent", status: "running", configHash: "h", startedAt: "2026-10-20T00:00:00.000Z" });
+    for (const id of ["r1", "r2", "r3"]) run(id);
+    store.sqlite().exec(`
+      DROP INDEX usage_cost_entries_totals_idx; ALTER TABLE usage_cost_entries DROP COLUMN output_exact; DELETE FROM schema_migrations WHERE version >= 85;
+      INSERT INTO usage_cost_entries(id, run_id, input_tokens, output_tokens, cached_tokens, amount, currency, source, duration_ms, created_at)
+      VALUES ('u1', 'r1', 10, 5, 1, 0.25, 'USD', 'reported', 100, '2026-10-20T00:00:00.000Z'),
+             ('u2', 'r2', 7, 2, 0, 0, 'USD', 'unavailable', 100, '2026-10-20T00:00:00.000Z');
+    `);
+    store.close();
+
+    store = await ConveyorStore.open(database);
+    expect(store.schemaVersion()).toBe(85);
+    const rows = () => store.sqlite().query("SELECT run_id, input_tokens, output_tokens, cached_tokens, amount, currency, source, output_exact FROM usage_cost_entries ORDER BY run_id").all();
+    expect(rows()).toEqual([
+      { run_id: "r1", input_tokens: 10, output_tokens: 5, cached_tokens: 1, amount: 0.25, currency: "USD", source: "reported", output_exact: 0 },
+      { run_id: "r2", input_tokens: 7, output_tokens: 2, cached_tokens: 0, amount: 0, currency: "USD", source: "unavailable", output_exact: 0 },
+    ]);
+    expect(store.costSummaryByStage({ issueId: "issue" }).get("implementation")).toMatchObject({ runs: 2, inputTokens: 17, outputTokens: 7, amount: 0.25, inexactOutputRuns: 2 });
+    store.finishRun("r3", { status: "succeeded", exitCode: 0, result: {}, sessionId: null, usage: { inputTokens: 1, outputTokens: 40, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 1, outputExact: true } });
+    expect(rows().at(-1)).toMatchObject({ run_id: "r3", output_exact: 1 });
+    expect(store.costSummaryByStage({ issueId: "issue" }).get("implementation")).toMatchObject({ runs: 3, inexactOutputRuns: 2 });
     store.close();
   });
 
@@ -495,7 +526,7 @@ describe("ConveyorStore", () => {
     store.sqlite().exec("ALTER TABLE stage_transitions DROP COLUMN cause; ALTER TABLE stage_transitions DROP COLUMN gate; ALTER TABLE step_executions DROP COLUMN code_ref; DROP TABLE check_executions; DROP INDEX issues_live_idx; DROP INDEX issue_relationships_child_idx; DROP INDEX issues_source_updated_idx; DROP INDEX enrollments_active_idx; DROP INDEX stage_transitions_pending_idx; DROP INDEX stage_states_status_idx; DROP INDEX github_mirror_updated_idx; ALTER TABLE github_mirror DROP COLUMN owners_json; DROP INDEX worker_leases_unconfirmed; ALTER TABLE worker_leases DROP COLUMN unconfirmed; ALTER TABLE criterion_test_evidence DROP COLUMN base_satisfied_reason; ALTER TABLE source_events DROP COLUMN repository_id; ALTER TABLE source_events DROP COLUMN item_number; DROP TABLE criterion_test_evidence_lookups; DROP TABLE release_lookups; ALTER TABLE step_executions DROP COLUMN reused_from; ALTER TABLE findings DROP COLUMN priority; ALTER TABLE findings DROP COLUMN escalation; DROP TABLE review_gate_decisions; ALTER TABLE review_thread_evidence DROP COLUMN finding_id; ALTER TABLE review_thread_evidence DROP COLUMN unanswered; DELETE FROM schema_migrations WHERE version >= 60;");
     store.close();
     store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
     expect(store.criterionTestEvidence("issue")).toMatchObject([{ criterionId: "a", baseSatisfiedReason: null, tests: [{ name: "old", file: "tests/a.test.ts" }] }]);
     store.close();
   });
@@ -539,7 +570,7 @@ describe("ConveyorStore", () => {
       expect(store.schemaVersion()).toBe(63);
       store.close();
       const upgraded = await ConveyorStore.open(database);
-      expect(upgraded.schemaVersion()).toBe(84);
+      expect(upgraded.schemaVersion()).toBe(85);
       expect(upgraded.criterionTestEvidence("issue")).toEqual([entry("a")]);
       upgraded.close();
     });
@@ -1547,6 +1578,7 @@ describe("ConveyorStore", () => {
       outputTokens: 20,
       cachedTokens: 5,
       unavailableRuns: 1,
+      inexactOutputRuns: 0,
     });
     store.close();
   });
@@ -1886,7 +1918,7 @@ describe("the indexes of migration 67 (#966)", () => {
     first.close();
 
     const store = await ConveyorStore.open(database);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
     const recorder = recordStatements(store);
     try {
       store.listSchedulableIssues();

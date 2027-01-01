@@ -4056,7 +4056,7 @@ describe("time and usage by stage on the Journey", () => {
     const run = (id: string, issueId: string, stageId: string, inputTokens: number, source: "reported" | "unavailable" = "reported") => {
       store.createRun({ id, issueId, stageId, attempt: 1, kind: "producer", status: "running", configHash: config.hash, startedAt: "2026-10-01T10:00:00.000Z" });
       store.finishRun(id, { status: "succeeded", exitCode: 0, result: {}, sessionId: null, finishedAt: "2026-10-01T10:01:00.000Z",
-        usage: { inputTokens, outputTokens: 2, cachedTokens: 1, amount: 0.5, currency: "USD", source, durationMs: 4000 } });
+        usage: { inputTokens, outputTokens: 2, cachedTokens: 1, amount: source === "reported" ? 0.5 : 0, currency: "USD", source, durationMs: 4000 } });
     };
     const service = new ConveyorService(config, store, {} as never);
     return { store, run, usage: () => dashboardViews(service).issueJourney("item")!.usage };
@@ -4066,18 +4066,32 @@ describe("time and usage by stage on the Journey", () => {
     const { store, run, usage } = await usageWorld();
     run("mine", "item", "build", 100);
     run("theirs", "other", "build", 5000);
-    expect(usage()).toEqual([{ stageId: "build", runs: 1, runSeconds: 4, inputTokens: 100, outputTokens: 2, cachedTokens: 1, amount: 0.5 }]);
+    expect(usage()).toEqual([{ stageId: "build", runs: 1, runSeconds: 4, inputTokens: 100, outputTokens: 2, cachedTokens: 1, amount: 0.5, unpricedRuns: 0, outputIncomplete: false }]);
     store.close();
   });
 
-  test("has no amount for a stage where one run's price is unavailable", async () => {
+  test("AC-6: a stage with some unpriced runs keeps the known amount and counts them; one with none priced has no amount", async () => {
     const { store, run, usage } = await usageWorld();
     run("priced", "item", "build", 100);
     run("unpriced", "item", "check", 10, "unavailable");
     run("priced-check", "item", "check", 10);
     const byStage = new Map(usage().map((row) => [row.stageId, row]));
     expect(byStage.get("build")?.amount).toBe(0.5);
-    expect(byStage.get("check")).toMatchObject({ runs: 2, amount: null });
+    expect(byStage.get("check")).toMatchObject({ runs: 2, amount: 0.5, unpricedRuns: 1 });
+    run("none-priced", "item", "verify", 5, "unavailable");
+    expect(new Map(usage().map((row) => [row.stageId, row])).get("verify")).toMatchObject({ amount: null, unpricedRuns: 1 });
+    store.close();
+  });
+
+  test("AC-5.1: a stage is marked incomplete when any of its runs has a not-exact output count", async () => {
+    const { store, run, usage } = await usageWorld();
+    run("a", "item", "build", 100);
+    run("b", "item", "build", 100);
+    run("c", "item", "check", 100);
+    store.sqlite().query("UPDATE usage_cost_entries SET output_exact = 0 WHERE run_id = 'b'").run();
+    const byStage = new Map(usage().map((row) => [row.stageId, row]));
+    expect(byStage.get("build")).toMatchObject({ runs: 2, inputTokens: 200, outputTokens: 4, outputIncomplete: true });
+    expect(byStage.get("check")).toMatchObject({ outputIncomplete: false });
     store.close();
   });
 });

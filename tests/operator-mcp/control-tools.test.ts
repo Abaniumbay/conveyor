@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 
 import { CommandBus } from "../../src/commands/bus";
 import type { CommandName } from "../../src/commands/registry";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { eventLog } from "../../src/db/event-log";
 import { OPERATOR_TOOLS } from "../../src/operator-mcp/registry";
 import type { OperatorFacade } from "../../src/operator-mcp/tool";
@@ -16,7 +16,7 @@ const ITEMS: Record<string, { issueId: string; running: boolean }> = {
 
 function setup() {
   const database = new Database(":memory:");
-  for (const migration of migrations) database.exec(migration.sql);
+  for (const migration of migrations) applyMigrationSql(database, migration);
   const commands = new CommandBus(eventLog(database));
   const received: Array<[string, unknown]> = [];
   commands.handle("item.retry", (input) => { received.push(["item.retry", input]); return { status: "queued" as const, stageId: "implementation" }; });

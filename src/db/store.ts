@@ -16,7 +16,7 @@ import { parseStopFacts, type StopFacts } from "../core/stop-facts";
 import { eventLog, type EventLog } from "./event-log";
 import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
-import { migrations } from "./migrations";
+import { applyMigrationSql, migrations, type Migration } from "./migrations";
 import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
 import { CriterionApprovals, ReviewBaselines, StageEntryBaselines } from "./review-records";
@@ -122,6 +122,8 @@ export interface CostSummary {
   outputTokens: number;
   cachedTokens: number;
   unavailableRuns: number;
+  /** Runs whose output count is partial: no final event, or recorded before output counts were exact. */
+  inexactOutputRuns: number;
 }
 
 /** What the Done lane counts: closed outside workflow, or a finished roll-up parent. `$workflow` is the workflow clause. */
@@ -327,6 +329,8 @@ export interface StoredStageTransition extends StageTransitionDetail {
   toStage: string | null;
   kind: string;
   status: string;
+  /** The gate or step that sent the item back; null unless this is a correction that named one. */
+  gate: string | null;
   sourceMutationId: string | null;
   error: string | null;
   createdAt: string;
@@ -1019,18 +1023,18 @@ export class ConveyorStore {
         applied_at TEXT NOT NULL
       )
     `);
-    const apply = this.#database.transaction((version: number, sql: string) => {
-      this.#database.exec(sql);
+    const apply = this.#database.transaction((migration: Migration) => {
+      applyMigrationSql(this.#database, migration);
       this.#database
         .query("INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)")
-        .run(version, now());
+        .run(migration.version, now());
     });
     const current = this.schemaVersion();
     if (current > LATEST_SCHEMA_VERSION) {
       throw new NewerSchemaError(current);
     }
     for (const migration of migrations) {
-      if (migration.version > current) apply(migration.version, migration.sql);
+      if (migration.version > current) apply(migration);
     }
   }
 
@@ -2829,6 +2833,7 @@ export class ConveyorStore {
         toStage: row.to_stage === null ? null : String(row.to_stage),
         kind: String(row.kind),
         status: String(row.status),
+        gate: row.gate === null || row.gate === undefined ? null : String(row.gate),
         sourceMutationId:
           row.source_mutation_id === null ? null : String(row.source_mutation_id),
         error: row.source_error === null ? null : String(row.source_error),
@@ -3227,8 +3232,8 @@ export class ConveyorStore {
           .query(
             `INSERT INTO usage_cost_entries(
                id, run_id, input_tokens, output_tokens, cached_tokens, amount,
-               currency, source, duration_ms, created_at
-             ) VALUES (?, ?, 0, 0, 0, 0, 'USD', 'unavailable', ?, ?)`,
+               currency, source, duration_ms, created_at, output_exact
+             ) VALUES (?, ?, 0, 0, 0, 0, 'USD', 'unavailable', ?, ?, 0)`,
           )
           .run(randomUUID(), run.id, durationMs, timestamp);
         this.#events.append("run.finished", { runId: run.id, status: "interrupted" }, { issueId: run.issue_id });
@@ -3292,6 +3297,8 @@ export class ConveyorStore {
         currency: string;
         source: string;
         durationMs: number;
+        /** False when the output count is partial; absent means exact. */
+        outputExact?: boolean;
       };
     },
   ): void {
@@ -3320,8 +3327,8 @@ export class ConveyorStore {
         .query(
           `INSERT INTO usage_cost_entries(
              id, run_id, input_tokens, output_tokens, cached_tokens, amount,
-             currency, source, duration_ms, created_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             currency, source, duration_ms, created_at, output_exact
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           randomUUID(),
@@ -3334,6 +3341,7 @@ export class ConveyorStore {
           finish.usage.source,
           finish.usage.durationMs,
           timestamp,
+          finish.usage.outputExact === false ? 0 : 1,
         );
     })();
   }
@@ -3721,7 +3729,8 @@ export class ConveyorStore {
            COALESCE(SUM(input_tokens), 0) AS input_tokens,
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-           COALESCE(SUM(CASE WHEN source = 'unavailable' THEN 1 ELSE 0 END), 0) AS unavailable_runs
+           COALESCE(SUM(CASE WHEN source = 'unavailable' THEN 1 ELSE 0 END), 0) AS unavailable_runs,
+           COALESCE(SUM(CASE WHEN output_exact = 0 THEN 1 ELSE 0 END), 0) AS inexact_output_runs
          FROM usage_cost_entries u JOIN runs r ON r.id = u.run_id ${where}`,
       )
       .get(...bindings) as Record<string, SQLQueryBindings>;
@@ -3734,6 +3743,7 @@ export class ConveyorStore {
       outputTokens: Number(row.output_tokens),
       cachedTokens: Number(row.cached_tokens),
       unavailableRuns: Number(row.unavailable_runs),
+      inexactOutputRuns: Number(row.inexact_output_runs),
     };
   }
 
@@ -3748,7 +3758,8 @@ export class ConveyorStore {
            COALESCE(SUM(input_tokens), 0) AS input_tokens,
            COALESCE(SUM(output_tokens), 0) AS output_tokens,
            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
-           COALESCE(SUM(CASE WHEN source = 'unavailable' THEN 1 ELSE 0 END), 0) AS unavailable_runs
+           COALESCE(SUM(CASE WHEN source = 'unavailable' THEN 1 ELSE 0 END), 0) AS unavailable_runs,
+           COALESCE(SUM(CASE WHEN output_exact = 0 THEN 1 ELSE 0 END), 0) AS inexact_output_runs
          FROM usage_cost_entries u JOIN runs r ON r.id = u.run_id ${where}
          GROUP BY r.stage_id`,
       )
@@ -3762,6 +3773,7 @@ export class ConveyorStore {
       outputTokens: Number(row.output_tokens),
       cachedTokens: Number(row.cached_tokens),
       unavailableRuns: Number(row.unavailable_runs),
+      inexactOutputRuns: Number(row.inexact_output_runs),
     }]));
   }
 

@@ -5,7 +5,7 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { CommandBus } from "../../src/commands/bus";
 import type { CommandName } from "../../src/commands/registry";
 import { Database } from "bun:sqlite";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { eventLog } from "../../src/db/event-log";
 import { operatorItemTarget } from "../../src/control/server";
 import { createOperatorMcpHandler, OPERATOR_MCP_PATH } from "../../src/operator-mcp/server";
@@ -113,7 +113,7 @@ describe("AC-47.2 the operator MCP offers no approving tool", () => {
   test("only item_require_approval mentions approval and it dispatches only the requirement command", async () => {
     expect(OPERATOR_TOOLS.map((tool) => tool.name).filter((name) => name.includes("approv"))).toEqual(["item_require_approval"]);
     const database = new Database(":memory:");
-    for (const migration of migrations) database.exec(migration.sql);
+    for (const migration of migrations) applyMigrationSql(database, migration);
     const commands = new CommandBus(eventLog(database));
     const dispatched: string[] = [];
     commands.handle("gate.setItemApproval", () => ({ changed: true }));

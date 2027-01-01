@@ -59,14 +59,14 @@ describe("the owner's report of an environment problem", () => {
 describe("migration 77", () => {
   test("keeps the push events, subscriptions and deliveries of an earlier database; a subscriber then receives the new category", async () => {
     const { Database } = await import("bun:sqlite");
-    const { migrations } = await import("../../src/db/migrations");
+    const { applyMigrationSql, migrations } = await import("../../src/db/migrations");
     const directory = await mkdtemp(path.join(tmpdir(), "conveyor-env-push-migrate-"));
     directories.push(directory);
     const file = path.join(directory, "old.sqlite");
     const old = new Database(file, { create: true });
     old.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
     for (const migration of migrations.filter((m) => m.version <= 76)) {
-      old.exec(migration.sql);
+      applyMigrationSql(old, migration);
       old.query("INSERT INTO schema_migrations VALUES (?, 'x')").run(migration.version);
     }
     old.exec(`INSERT INTO dashboard_accounts(id, username, password_hash, role, created_at) VALUES ('a1', 'u', 'h', 'user', 'x');
@@ -79,7 +79,7 @@ describe("migration 77", () => {
       INSERT INTO push_withheld(event_id) VALUES ('e1');`);
     old.close();
     const store = await ConveyorStore.open(file);
-    expect(store.schemaVersion()).toBe(84);
+    expect(store.schemaVersion()).toBe(85);
     expect(store.getPushPreferences("a1")).toMatchObject({ questions: true });
     const count = (table: string) => (store.sqlite().query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     expect([count("push_events"), count("push_event_subscriptions"), count("push_deliveries")]).toEqual([1, 1, 1]);

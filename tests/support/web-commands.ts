@@ -5,13 +5,13 @@ import { Database } from "bun:sqlite";
 
 import { CommandBus, type CommandActor, type CommandResults } from "../../src/commands/bus";
 import type { CommandInput, CommandName } from "../../src/commands/registry";
-import { migrations } from "../../src/db/migrations";
+import { applyMigrationSql, migrations } from "../../src/db/migrations";
 import { eventLog, type EventLog } from "../../src/db/event-log";
 
 /** A command bus whose handlers call the fake service functions present in `service`, and its event log. */
 export function fakeCommandBus(service: Record<string, unknown>): { commands: CommandBus; events: EventLog } {
   const database = new Database(":memory:");
-  for (const migration of migrations) database.exec(migration.sql);
+  for (const migration of migrations) applyMigrationSql(database, migration);
   const events = eventLog(database);
   const commands = new CommandBus(events);
   const register = <N extends CommandName>(

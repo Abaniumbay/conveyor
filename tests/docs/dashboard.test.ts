@@ -51,3 +51,20 @@ describe("dashboard documentation", () => {
     }
   });
 });
+
+describe("dashboard documentation of usage", () => {
+  test("AC-8.1: describes output tokens, estimates, incomplete totals and rounds", async () => {
+    const dashboard = await readFile(path.join(root, "docs/dashboard.md"), "utf8");
+    for (const phrase of [
+      "output tokens come from the run's final event",
+      "ended without one",
+      "recorded before this was kept",
+      "marks its output tokens as incomplete",
+      "estimate at API prices, not what a subscription pays",
+      "marked incomplete",
+      "price unknown",
+      "stage's time is the sum of its rounds",
+      "lists each round",
+    ]) expect(dashboard).toContain(phrase);
+  });
+});

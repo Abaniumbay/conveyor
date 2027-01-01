@@ -50,6 +50,10 @@ export class ClaudeCodeRunnerError extends Error {
   cleanupError?: string;
   /** The session that produced an invalid result, so the same session can be asked to correct it. */
   sessionId?: string;
+  /** What the run used before it failed: the final event's counts, or the message sums with an incomplete output count. */
+  usage?: RunEnvelope["usage"];
+  /** The cost the final event reported, when the run had one. */
+  cost?: RunEnvelope["cost"];
 
   constructor(
     message: string,
@@ -81,6 +85,7 @@ interface ClaudeEvent {
   structured_output?: unknown;
   message?: { id?: string; content?: unknown; usage?: ClaudeUsage };
   usage?: ClaudeUsage;
+  total_cost_usd?: number;
 }
 
 interface ClaudeUsage {
@@ -296,15 +301,31 @@ function withCleanup(cleanupError: string | undefined): { cleanupError?: string 
   return cleanupError ? { cleanupError } : {};
 }
 
-/** The run's token usage: input counts everything sent, as Codex reports it; cached is the part served from the prompt cache. */
-function runUsage(final: ClaudeEvent, messageUsage: MessageUsage): RunEnvelope["usage"] {
-  const usage = { ...EMPTY_USAGE };
-  const reported = final.usage ?? {};
+/**
+ * The run's token usage: input counts everything sent, as Codex reports it; cached is the part served from the prompt cache.
+ * Input and cached come from the message sums; output comes from the final event, whose count covers the whole run.
+ * Without a final event the output is the message sum, marked incomplete.
+ */
+function runUsage(final: ClaudeEvent | null, messageUsage: MessageUsage): RunEnvelope["usage"] {
+  const usage: RunEnvelope["usage"] = { ...EMPTY_USAGE, outputExact: final !== null };
+  const reported = final?.usage ?? {};
   usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
   usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
   usage.outputTokens = reported.output_tokens ?? 0;
-  if (messageUsage.seen) Object.assign(usage, messageUsage.totals());
+  if (messageUsage.seen) {
+    const { outputTokens, ...sums } = messageUsage.totals();
+    Object.assign(usage, sums);
+    if (final === null) usage.outputTokens = outputTokens;
+  }
   return usage;
+}
+
+/** The cost Claude Code reported for the run; without one the price is unknown. */
+function runCost(final: ClaudeEvent | null): RunEnvelope["cost"] {
+  const amount = final?.total_cost_usd;
+  return typeof amount === "number" && Number.isFinite(amount) && amount >= 0
+    ? { amount, currency: "USD", source: "reported" }
+    : { ...UNAVAILABLE_COST };
 }
 
 /** An Operator run's envelope: its final message is the report; a missing one is a protocol error. */
@@ -315,7 +336,7 @@ function reportEnvelope(
   if (!summary) throw new ClaudeCodeRunnerError("Claude Code finished without a final report", "protocol", run.exitCode, run.stderr);
   return {
     stageResult: { outcome: "success", status: "done", summary, reason: null, metrics: {} },
-    ...run, usage: runUsage(final, messageUsage), cost: { ...UNAVAILABLE_COST }, artifacts: [],
+    ...run, usage: runUsage(final, messageUsage), cost: runCost(final), artifacts: [],
   };
 }
 
@@ -334,6 +355,8 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
   let privateHomeClearAttempted = false;
   let prepared: PreparedExecution | null = null;
   let keepSessions = async (): Promise<void> => undefined;
+  let finalEvent: ClaudeEvent | null = null;
+  const messageUsage = new MessageUsage();
   const clearPrivateHome = async (): Promise<string | undefined> => {
     if (!privateHome || privateHomeClearAttempted) return undefined;
     privateHomeClearAttempted = true;
@@ -403,16 +426,14 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const child = prepared.start(input.prompt);
 
     let sessionId: string | null = null;
-    let result: ClaudeEvent | null = null;
     let sandboxError: string | null = null;
     const bashToolUses = new Set<string>();
-    // Claude Code's final `result` usage covers only part of a long run, so usage is summed over the run's model
-    // messages instead. One message arrives as several events (one per content block): count each id once.
-    const messageUsage = new MessageUsage();
+    // Input and cached tokens are summed over the run's model messages (one message arrives as several events,
+    // one per content block: each id counts once); the output count is the final event's.
     const stdoutPromise = consumeJsonLines(child.stdout, (event) => {
       input.onEvent?.(event);
       if (event.session_id) sessionId = event.session_id;
-      if (event.type === "result") result = event;
+      if (event.type === "result") finalEvent = event;
       messageUsage.add(event);
       sandboxError ??= bashSandboxError(event, bashToolUses);
     });
@@ -431,7 +452,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     const { exitCode, timedOut, interrupted } = exit;
     const [{ raw, invalidLine }, stderr] = await Promise.all([stdoutPromise, stderrPromise]);
     const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-    const final = result as ClaudeEvent | null;
+    const final = finalEvent as ClaudeEvent | null;
     const detail = [stderr.trim(), final?.is_error ? final.result ?? "" : ""].filter(Boolean).join("\n");
 
     // A container that could not start is an infrastructure error, not a harness that ran and failed.
@@ -470,7 +491,7 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
       stageResult: { outcome: value.outcome, status: value.status, summary: value.summary, reason: value.reason, metrics: value.metrics, ...stopExplanationField(value) },
       sessionId,
       usage,
-      cost: { ...UNAVAILABLE_COST },
+      cost: runCost(final),
       durationMs,
       exitCode,
       artifacts,
@@ -482,6 +503,11 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     await prepared?.close().catch(() => undefined);
     await scratch.cleanup();
     const cleanupError = await clearPrivateHome();
+    if (error instanceof ClaudeCodeRunnerError) {
+      const final = finalEvent as ClaudeEvent | null;
+      error.usage ??= runUsage(final, messageUsage);
+      error.cost ??= runCost(final);
+    }
     throw withCleanupError(error, cleanupError);
   }
 }

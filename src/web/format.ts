@@ -32,9 +32,15 @@ function formatTokens(count: number): string {
   return String(count);
 }
 
+/** How a dollar amount of runs is labelled wherever it is shown. */
+export const PRICE_UNKNOWN = "price unknown";
+export const ESTIMATE_NOTE = "(estimate at API prices, not a subscription charge)";
+export const ESTIMATE_INCOMPLETE = "(estimate at API prices, incomplete: some runs have no price)";
+
 /**
- * Usage of a set of runs for the board: tokens always (subscription harnesses report no price),
- * prefixed with the dollar amount when every run reported one.
+ * Usage of a set of runs for the board: tokens always, prefixed with the dollar amount the runs reported. The amount is an
+ * estimate at API prices, not what a subscription pays; a total with unpriced runs is marked incomplete, and one with none
+ * priced says "price unknown".
  */
 export function formatUsage(usage: {
   runs: number;
@@ -51,7 +57,8 @@ export function formatUsage(usage: {
     `${formatTokens(usage.outputTokens)} out`,
     `${usage.runs} run${usage.runs === 1 ? "" : "s"}`,
   ];
-  if (usage.unavailableRuns === 0) parts.unshift(`$${usage.amount.toFixed(4)}`);
+  if (usage.unavailableRuns >= usage.runs) parts.unshift(PRICE_UNKNOWN);
+  else parts.unshift(`$${usage.amount.toFixed(4)} ${usage.unavailableRuns > 0 ? ESTIMATE_INCOMPLETE : ESTIMATE_NOTE}`);
   return parts.join(" · ");
 }
 

@@ -263,6 +263,52 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("the stage panel marks incomplete output, labels estimates and lists rounds", async () => {
+    const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+    const transition = (id: number, stage: string, kind: string, seconds: number, extra: object = {}) => ({ id: `t${id}`, fromStage: null, toStage: stage, kind, status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor · Orchestrator", createdAt: ago(seconds), completedAt: ago(seconds), ...extra });
+    const usage = (stageId: string, extra: object) => ({ stageId, runs: 2, runSeconds: 60, inputTokens: 1000, outputTokens: 500, cachedTokens: 0, amount: 1.5, unpricedRuns: 0, outputIncomplete: false, ...extra });
+    const journey = (implementation: object) => ({
+      now: { stage: "implementation", state: "active", reason: null, since: null },
+      transitions: [
+        transition(1, "implementation", "advance", 1_000), transition(2, "review", "advance", 800),
+        transition(3, "implementation", "correction", 400, { reason: "Required check lint failed", gate: "ci-gate" }),
+      ],
+      usage: [usage("review", {}), usage("implementation", implementation)],
+    });
+    const scenarios: Array<[object, { cost: string; title: string; marker: number }]> = [
+      [{ amount: 0.4, unpricedRuns: 1, outputIncomplete: true }, { cost: "$0.40", title: "incomplete", marker: 1 }],
+      [{ amount: null, unpricedRuns: 2 }, { cost: "price unknown", title: "", marker: 0 }],
+    ];
+    for (const [implementation, expected] of scenarios) {
+      const app = startApp({ journey: journey(implementation) });
+      try {
+        browser = await chromium.launch();
+        const page = await browser.newPage();
+        await openDetails(page, app);
+        await page.locator('dialog[open] [data-detail-tab="delivery"]').click();
+        await page.locator("dialog[open] .stage-usage-row").first().waitFor();
+        expect(await page.locator("dialog[open] .stage-usage-note").innerText()).toContain("cover all its rounds");
+        const review = page.locator("dialog[open] .stage-usage-row", { hasText: "Review" });
+        const work = page.locator("dialog[open] .stage-usage-row", { hasText: "Implementation" });
+        expect(await review.locator(".stage-usage-cost").innerText()).toContain("$1.50");
+        expect(await review.locator(".stage-usage-cost").getAttribute("title")).toContain("API prices");
+        expect(await review.locator(".stage-usage-incomplete").count()).toBe(0);
+        expect(await review.locator("[data-stage-rounds]").count()).toBe(0);
+        expect(await work.locator(".stage-usage-cost").innerText()).toContain(expected.cost);
+        expect(await work.locator(".stage-usage-cost").getAttribute("title") ?? "").toContain(expected.title);
+        expect(await work.locator(".stage-usage-incomplete").count()).toBe(expected.marker);
+        if (expected.marker === 1) expect(await work.locator(".stage-usage-incomplete").getAttribute("title")).toContain("incomplete");
+        const rounds = work.locator("[data-stage-rounds] li");
+        expect(await rounds.count()).toBe(2);
+        expect(await rounds.nth(1).innerText()).toContain("Required check lint failed");
+      } finally {
+        app.stop();
+        await browser?.close();
+        browser = null;
+      }
+    }
+  }, 60_000);
+
   test("an active item's journey has no wait for the owner", async () => {
     const app = startApp();
     try {

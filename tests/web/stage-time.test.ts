@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { stageTimes, type TimedTransition } from "../../src/web/stage-time";
+import { stageRounds, stageTimes, type RoundTransition, type TimedTransition } from "../../src/web/stage-time";
 
 const T = Date.parse("2026-10-10T10:00:00.000Z");
 const at = (seconds: number) => new Date(T + seconds * 1000).toISOString();
@@ -37,5 +37,34 @@ describe("stage times", () => {
     const times = stageTimes(transitions, { state: "active" }, T + 7_320_000);
     expect(times.seconds.get("ci-gate")).toBe(120);
     expect(times.waited).toBeNull();
+  });
+});
+
+describe("stage rounds", () => {
+  const entry = (kind: string, toStage: string, seconds: number, extra: Partial<RoundTransition> = {}): RoundTransition => ({ kind, toStage, createdAt: at(seconds), ...extra });
+
+  test("AC-7.1: a stage has a round per entry, each with its own time and what sent the item back", () => {
+    const transitions = [
+      entry("advance", "implementation", 0), entry("advance", "review", 100),
+      entry("correction", "implementation", 300, { reason: "Blocking finding: missing test", requiredFixes: ["add test"], gate: "review-findings" }),
+      entry("advance", "ci-gate", 500),
+      entry("correction", "implementation", 600, { reason: "Required check lint failed", gate: "ci-gate" }),
+      entry("correction", "implementation", 900, { actor: "Amir · dashboard" }),
+    ];
+    const rounds = stageRounds(transitions, { state: "active" }, T + 1_200_000);
+    expect(rounds.get("implementation")!.map((round) => round.seconds)).toEqual([100, 200, 300, 300]);
+    expect(rounds.get("implementation")!.map((round) => round.cause?.kind)).toEqual([undefined, "review-finding", "failed-gate", "person"]);
+    expect(rounds.get("implementation")![1]!.cause).toEqual({ kind: "review-finding", text: "Blocking finding: missing test", fixes: ["add test"] });
+    expect(rounds.get("implementation")![2]!.cause).toMatchObject({ kind: "failed-gate", gate: "ci-gate", text: "Required check lint failed" });
+    expect(rounds.get("implementation")![3]!.cause).toMatchObject({ kind: "person", actor: "Amir · dashboard" });
+    expect(rounds.get("review")).toEqual([{ seconds: 200 }]);
+    expect(rounds.get("ci-gate")).toEqual([{ seconds: 100 }]);
+    const total = stageTimes(transitions, { state: "active" }, T + 1_200_000).seconds.get("implementation");
+    expect(rounds.get("implementation")!.reduce((sum, round) => sum + round.seconds, 0)).toBe(total!);
+  });
+
+  test("AC-7.1: a stop and a resume inside a stay add no round, and the wait adds no seconds", () => {
+    const rounds = stageRounds([entry("advance", "ci-gate", 0), entry("stopped", "ci-gate", 60), entry("resumed", "ci-gate", 7_260)], { state: "active" }, T + 7_320_000);
+    expect(rounds.get("ci-gate")).toEqual([{ seconds: 120 }]);
   });
 });

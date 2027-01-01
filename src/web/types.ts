@@ -338,6 +338,8 @@ export interface IssueJourneyTransitionViewModel {
   resultStatus: string | null;
   reason: string | null;
   requiredFixes: readonly string[];
+  /** The gate or step that sent the item back, for a return that named one. */
+  gate?: string | null;
   actor: string;
   createdAt: string;
   completedAt: string | null;
@@ -387,8 +389,12 @@ export interface StageUsageViewModel {
   inputTokens: number;
   outputTokens: number;
   cachedTokens: number;
-  /** Null when a run's price is unknown. */
+  /** The price of the runs that have one, in USD at API prices (an estimate); null when no run has a price. */
   amount: number | null;
+  /** Runs without a price; the amount is then only the known part. */
+  unpricedRuns: number;
+  /** True when a run's output count is partial (no final event, or recorded before counts were exact). */
+  outputIncomplete: boolean;
 }
 
 export interface IssueJourneyViewModel {

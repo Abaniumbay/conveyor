@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
-import { claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
+import { ClaudeCodeRunnerError, claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
 import { bwrapUnavailableReason } from "../../support/bwrap";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 import { until as waitUntil } from "../../support/wait";
@@ -478,13 +478,36 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
     });
     test("a missing usage field counts as 0 and a message without usage adds nothing", async () => {
       const usage = await usageOf(stream(msg("m1", { input_tokens: 7, output_tokens: 3 }), msg("m2"), msg("m3", { input_tokens: 5, cache_read_input_tokens: 50, output_tokens: 1 }), finalResult({ input_tokens: 1, output_tokens: 1 })));
-      expect(usage).toMatchObject({ inputTokens: 62, cachedTokens: 50, outputTokens: 4 });
+      expect(usage).toMatchObject({ inputTokens: 62, cachedTokens: 50, outputTokens: 1 });
     });
     test("cached is the sum of cache reads", async () => {
       expect((await usageOf(stream(...three))).cachedTokens).toBe(6000);
     });
-    test("output is summed over the messages", async () => {
-      expect((await usageOf(stream(...three))).outputTokens).toBe(18);
+    test("a final result's output count and cost are recorded", async () => {
+      const lines = [...three.slice(0, 3), out({ type: "result", subtype: "success", is_error: false, session_id: "s", usage: u(1, 3, 30, 40), total_cost_usd: 1.2345,
+        structured_output: { version: 1, outcome: "success", status: "done", summary: "Done", reason: null, metrics: {}, artifacts: [] } })];
+      const envelope = await (await runnable(stream(...lines))).run();
+      expect(envelope.usage).toMatchObject({ outputTokens: 40, inputTokens: 6660, cachedTokens: 6000, outputExact: true });
+      expect(envelope.cost).toEqual({ amount: 1.2345, currency: "USD", source: "reported" });
+    });
+    test("a run that fails after its final event still carries its output count and cost", async () => {
+      const run = await runnable(stream(msg("m1", { output_tokens: 3 }), msg("m2", { output_tokens: 4 }),
+        out({ type: "result", subtype: "error", is_error: true, result: "boom", usage: { input_tokens: 2, output_tokens: 50 }, total_cost_usd: 0.5 }), "exit 1"));
+      const error = await run.run().catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      expect(error).toBeInstanceOf(ClaudeCodeRunnerError);
+      expect(error.message).toContain("boom");
+      expect(error.usage).toMatchObject({ outputTokens: 50, outputExact: true });
+      expect(error.cost).toEqual({ amount: 0.5, currency: "USD", source: "reported" });
+    });
+    test("a run without a final event carries its summed usage as incomplete", async () => {
+      const messages = [msg("m1", { input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 5 }), msg("m2", { input_tokens: 20, cache_read_input_tokens: 2000, output_tokens: 6 })];
+      const exited = await (await runnable(stream(...messages, "exit 1"))).run().catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      const timedOut = await (await runnable(stream(...messages, "sleep 30"))).run({}, { timeoutMs: 1_000, interruptGraceMs: STOP_GRACE_MS }).catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      expect([exited.kind, timedOut.kind]).toEqual(["process", "timeout"]);
+      for (const error of [exited, timedOut]) {
+        expect(error.usage).toEqual({ inputTokens: 3030, cachedTokens: 3000, outputTokens: 11, outputExact: false });
+        expect(error.cost).toEqual({ amount: 0, currency: "USD", source: "unavailable" });
+      }
     });
     test("a message repeated per content block, even non-adjacently, counts once", async () => {
       const first = u(10, 100, 1000, 5);
@@ -492,11 +515,11 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
         msg("m1", first), msg("m1", first, [{ type: "tool_use", id: "a", name: "Read", input: {} }]), msg("m1", first, [{ type: "tool_use", id: "b", name: "Read", input: {} }]),
         msg("m2", u(1, 2, 3, 4)), msg("m1", first), finalResult(u(1, 0, 0, 1)),
       ));
-      expect(usage).toMatchObject({ inputTokens: 1116, cachedTokens: 1003, outputTokens: 9 });
+      expect(usage).toMatchObject({ inputTokens: 1116, cachedTokens: 1003, outputTokens: 1 });
     });
     test("different messages with identical usage are both counted", async () => {
       const same = { input_tokens: 10, output_tokens: 5 };
-      expect(await usageOf(stream(msg("m1", same), msg("m2", same), finalResult({ input_tokens: 1, output_tokens: 1 })))).toMatchObject({ inputTokens: 20, outputTokens: 10 });
+      expect(await usageOf(stream(msg("m1", same), msg("m2", same), finalResult({ input_tokens: 1, output_tokens: 1 })))).toMatchObject({ inputTokens: 20, outputTokens: 1 });
     });
     test("events other than assistant messages add no usage", async () => {
       const usage = await usageOf(stream(
@@ -504,7 +527,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
         out({ type: "user", usage: { input_tokens: 999, output_tokens: 999 }, message: { id: "u1", usage: { input_tokens: 999, output_tokens: 999 }, content: [{ type: "tool_result", tool_use_id: "t", content: "ok" }] } }),
         msg("m2", u(20, 0, 0, 6)), finalResult(u(1, 0, 0, 1)),
       ));
-      expect(usage).toMatchObject({ inputTokens: 30, outputTokens: 11 });
+      expect(usage).toMatchObject({ inputTokens: 30, outputTokens: 1 });
     });
     test("a resumed session counts only this invocation's messages", async () => {
       const run = await runnable(stream(`echo "$@" > "${"$0"}.args"`, out({ type: "system", subtype: "init", session_id: "s0" }), msg("n1", u(10, 20, 30, 4)), msg("n2", u(1, 2, 3, 5)), finalResult(u(1, 0, 0, 1))));
@@ -513,16 +536,18 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
       const earlier = (id: string) => JSON.stringify({ type: "assistant", message: { id, usage: { input_tokens: 100000, output_tokens: 5000 } } });
       await writeFile(path.join(projects, "s0.jsonl"), `${earlier("p1")}\n${earlier("p2")}\n`);
       const { usage } = await run.run({}, { resumeSessionId: "s0" });
-      expect(usage).toMatchObject({ inputTokens: 66, cachedTokens: 33, outputTokens: 9 });
+      expect(usage).toMatchObject({ inputTokens: 66, cachedTokens: 33, outputTokens: 1 });
       expect(await readFile(`${run.command}.args`, "utf8")).toContain("--resume s0");
     });
     test("nothing is kept between runs: a replayed id counts once per run", async () => {
       const run = await runnable(stream(msg("m1", { input_tokens: 10, output_tokens: 5 }), msg("m1", { input_tokens: 10, output_tokens: 5 }), finalResult(u(1, 0, 0, 1))));
-      expect((await run.run()).usage).toMatchObject({ inputTokens: 10, outputTokens: 5 });
-      expect((await run.run({}, { resumeSessionId: "s0" })).usage).toMatchObject({ inputTokens: 10, outputTokens: 5 });
+      expect((await run.run()).usage).toMatchObject({ inputTokens: 10, outputTokens: 1 });
+      expect((await run.run({}, { resumeSessionId: "s0" })).usage).toMatchObject({ inputTokens: 10, outputTokens: 1 });
     });
     test("a stream without message usage records the final result", async () => {
-      expect(await usageOf(stream(out({ type: "system", subtype: "init", session_id: "s" }), msg("m1"), finalResult(u(10, 90, 900, 5))))).toMatchObject({ inputTokens: 1000, cachedTokens: 900, outputTokens: 5 });
+      const envelope = await (await runnable(stream(out({ type: "system", subtype: "init", session_id: "s" }), msg("m1"), finalResult(u(10, 90, 900, 5))))).run();
+      expect(envelope.usage).toMatchObject({ inputTokens: 1000, cachedTokens: 900, outputTokens: 5 });
+      expect(envelope.cost).toEqual({ amount: 0, currency: "USD", source: "unavailable" });
     });
     test("a result without usage records zeros", async () => {
       expect(await usageOf(stream(finalResult()))).toMatchObject({ inputTokens: 0, cachedTokens: 0, outputTokens: 0 });

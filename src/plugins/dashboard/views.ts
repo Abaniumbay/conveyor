@@ -727,7 +727,7 @@ export class DashboardViews {
           stagedIssues.filter((issue) => issue.projectedStage === stage),
           formatUsage(stageCosts.get(stage) ?? {
             runs: 0, amount: 0, currency: "USD", durationMs: 0,
-            inputTokens: 0, outputTokens: 0, cachedTokens: 0, unavailableRuns: 0,
+            inputTokens: 0, outputTokens: 0, cachedTokens: 0, unavailableRuns: 0, inexactOutputRuns: 0,
           }),
           (issue) => card(issue),
           actorsForStage(stage),
@@ -1317,7 +1317,9 @@ export class DashboardViews {
       usage: [...this.#store.costSummaryByStage({ issueId })].map(([stageId, cost]) => ({
         stageId, runs: cost.runs, runSeconds: Math.round(cost.durationMs / 1000),
         inputTokens: cost.inputTokens, outputTokens: cost.outputTokens, cachedTokens: cost.cachedTokens,
-        amount: cost.unavailableRuns > 0 ? null : cost.amount,
+        amount: cost.unavailableRuns >= cost.runs ? null : cost.amount,
+        unpricedRuns: cost.unavailableRuns,
+        outputIncomplete: cost.inexactOutputRuns > 0,
       })),
       findings: this.#store.findings().listVisible(issueId).map((finding) => ({
         id: finding.id,
