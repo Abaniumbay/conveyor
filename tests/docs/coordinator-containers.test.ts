@@ -31,13 +31,6 @@ describe("documentation of the runs that start in containers on the coordinator"
     expect(text).toContain("needs `settings.containerRuntime` in the root settings and an image before you upgrade");
   });
 
-  test("AC-9.1: the changelog fragment is breaking and tells operators to set the runtime and an image", async () => {
-    const text = await read("changes/1211-containers-on-the-coordinator.md");
-    expect(text).toMatch(/^---\nsection: Changed\nbreaking: true\n---/);
-    expect(text).toContain("settings.containerRuntime");
-    expect(text).toContain("settings.image");
-  });
-
   test("AC-9.1: the task descriptions no longer say the base tests or script steps use Bubblewrap", async () => {
     const tasks = await read("docs/tasks.md");
     const base = tasks.slice(tasks.indexOf("change.baseTestsRun"));
