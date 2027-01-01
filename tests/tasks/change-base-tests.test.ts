@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
@@ -11,14 +11,12 @@ import type { BaseTestsRecord } from "../../src/tasks/context";
 import { InfrastructureError, runTask, type TaskResult } from "../../src/tasks/contract";
 import type { TaskDeps } from "../../src/tasks/deps";
 import { load, type Lists } from "../config/run-access-fixture";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { fakeEngines } from "../support/fake-container-engine";
+import { hostContainerBackend } from "../support/host-container-backend";
 import { dashboardViews } from "../support/dashboard";
 import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { until as waitUntil } from "../support/wait";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED base-test tests that run in Bubblewrap: \`bwrap\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
 setDefaultTimeout(60_000);
 
 const registry = createTaskRegistry();
@@ -76,6 +74,8 @@ interface Options {
   root?: Lists;
   /** Symlinks tracked on the base branch: path -> target, given the world's directory. */
   baseLinks?: (dir: string) => Record<string, string>;
+  /** Whether the base tests' script runs on this host in place of the container (default); false: the fake engine on PATH gets the container. */
+  hostBackend?: boolean;
 }
 
 async function world(options: Options = {}) {
@@ -109,11 +109,11 @@ async function world(options: Options = {}) {
   const setting = options.setting === false ? undefined : { command: PROBE, report: REPORT, testFiles: ["tests/**/*.test.ts"], ...options.setting };
   const plan = { log, ...(typeof options.plan === "function" ? options.plan(dir) : options.plan) };
   const config = await load({
-    root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), interruptGrace: "30s", ...options.root },
+    root: { artifacts: at("state/artifacts"), database: at("state/db.sqlite"), logs: at("state/logs"), workspaces: at("state/workspaces"), interruptGrace: "30s", containerRuntime: { engine: "podman" }, ...options.root },
     repositories: {
       repo: {
         settings: {
-          environment: { PROBE: JSON.stringify(plan) }, writableRoots: [logs],
+          environment: { PROBE: JSON.stringify(plan) }, writableRoots: [logs], image: { reference: "example.com/app:1" },
           ...(setting ? { baseTests: setting } : {}), ...(typeof options.repository === "function" ? options.repository(dir) : options.repository),
         },
       },
@@ -129,7 +129,7 @@ async function world(options: Options = {}) {
   store.replaceCriterionTestEvidence(ITEM, options.evidence ?? AB);
 
   const deps = (signal?: AbortSignal) => ({
-    store, config, repository: { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main" }, issueId: ITEM, ...(signal ? { signal } : {}),
+    store, config, repository: { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main" }, issueId: ITEM, ...(signal ? { signal } : {}), ...(options.hostBackend === false ? {} : { execution: hostContainerBackend }),
   }) as unknown as TaskDeps;
   const context = { repository: { id: "repo", address: "owner/repo", folder: seed, baseBranch: "main", ciMode: "disabled", systemLabels: [] }, run: { stage: "implementation", attempt: 1, taskInstanceId: "base-tests" } } as never;
   const run = (signal?: AbortSignal) => runTask(registry.require("change.baseTestsRun"), {
@@ -153,7 +153,7 @@ describe("change.baseTestsRun is a registered act", () => {
   });
 });
 
-describeSandbox("change.baseTestsRun in Bubblewrap", () => {
+describe("change.baseTestsRun runs the base tests", () => {
   test("AC-1.1: the command runs once with exactly the non-manual linked tests, each once", async () => {
     const w = await world({ plan: { report: OK_REPORT } });
     const result = await w.run();
@@ -421,7 +421,7 @@ describeSandbox("change.baseTestsRun in Bubblewrap", () => {
   });
 });
 
-describe("change.baseTestsRun without Bubblewrap", () => {
+describe("change.baseTestsRun without a command to run", () => {
   test("AC-7.1: without the setting no command runs and the record says it is not configured", async () => {
     const w = await world({ setting: false, plan: { report: OK_REPORT } });
     const before = w.worktrees();
@@ -484,7 +484,7 @@ exit 2
   }
 
   test("AC-3.5: with an image the command runs once in a container whose /workspace is the base copy", async () => {
-    const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: "docker" } } });
+    const w = await world({ hostBackend: false, repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: "docker" } } });
     const calls = await engine(w);
     const result = await w.run();
     expect(result.status).toBe("pass");
@@ -498,7 +498,7 @@ exit 2
   });
   const initIn = async (executable: "docker" | "podman") => {
     const other = executable === "docker" ? "podman" : "docker";
-    const w = await world({ repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
+    const w = await world({ hostBackend: false, repository: { image: { reference: "example.com/app:1" } }, root: { containerRuntime: { engine: executable } } });
     const calls = await engine(w, ["docker", "podman"]);
     expect((await w.run()).status).toBe("pass");
     const started = (await calls.argvOf(executable)).filter(([command]) => command === "run");
@@ -514,7 +514,36 @@ exit 2
   test("AC-3.1: with podman configured the base tests' run request has one --init before the image", () => initIn("podman"));
 });
 
-describeSandbox("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {
+describe("change.baseTestsRun without a container", () => {
+  /** What the task throws: a run that cannot get its container is an infrastructure error, never a fallback. */
+  const thrown = async (w: World) => w.run().then(() => null, (error: unknown) => error);
+
+  test("AC-5.4: without a container runtime the base tests fail as an infrastructure error and nothing runs in Bubblewrap or on the host", async () => {
+    const w = await world({ hostBackend: false, root: { containerRuntime: undefined } });
+    const engines = await fakeEngines(cleanups);
+    const error = await thrown(w);
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect((error as Error).message).toContain("settings.containerRuntime");
+    expect(await engines.bwrap()).toBe("");
+    expect(await engines.calls()).toEqual([]);
+    expect(w.entries()).toEqual([]);
+    const copies = `${w.worktree}.tmp/base-copy`;
+    expect(existsSync(copies) ? readdirSync(copies) : []).toEqual([]);
+  });
+
+  test("AC-5.4: without an image the base tests fail as an infrastructure error naming settings.image", async () => {
+    const w = await world({ hostBackend: false, repository: { image: undefined } });
+    const engines = await fakeEngines(cleanups);
+    const error = await thrown(w);
+    expect(error).toBeInstanceOf(InfrastructureError);
+    expect((error as Error).message).toContain("settings.image");
+    expect(await engines.bwrap()).toBe("");
+    expect(await engines.runs()).toEqual([]);
+    expect(w.entries()).toEqual([]);
+  });
+});
+
+describe("change.baseTestsRun leaves out criteria recorded as already satisfied on the base", () => {
   const satisfied = (criterionId: string, ...tests: Array<[string, string]>): CriterionTestEvidence => ({ ...link(criterionId, ...tests), baseSatisfiedReason: "Existing validation already rejects this input" });
 
   test("AC-4.1: the command and the record are given only the tests of the criterion not recorded as satisfied", async () => {
