@@ -302,7 +302,7 @@ export class StageExecutor {
     this.#persist(run, tasks[0]?.id ?? run.stage.id);
     const firstFunction = tasks.find((task) => task.gate !== undefined);
     for (const task of tasks) {
-      const outcome = task.gate === undefined ? await this.#check(run, task) : task === firstFunction ? await this.#functionGates(run, tasks, task) : "next";
+      const outcome = task.gate === undefined ? await this.#check(run, task, notes) : task === firstFunction ? await this.#functionGates(run, tasks, task) : "next";
       // A null outcome is a route: the stage runs again.
       if (outcome !== "next") return outcome;
     }
@@ -333,13 +333,14 @@ export class StageExecutor {
   }
 
   /** Runs one built-in check of the exit gate and waits for its manual approval; an outcome (or null, to run the stage again) ends this pass, "next" lets the next check run. */
-  async #check(run: Run, task: CompiledTask): Promise<StageOutcome | "next" | null> {
+  async #check(run: Run, task: CompiledTask, notes: string[]): Promise<StageOutcome | "next" | null> {
     const wasWaitingForApproval = run.cursor.list === "exit-gate" && run.cursor.taskInstanceId === task.id
       && run.cursor.state === "pending" && run.cursor.wakeAt === null;
     const step = await this.#runTask(run, task, "exit-gate");
     if (step.kind === "aborted") return { kind: "parked", stageId: run.stage.id, reason: "aborted", wakeAt: null };
     if (step.kind === "pending") return { kind: "parked", stageId: run.stage.id, reason: "pending", wakeAt: step.wakeAt };
     if (step.kind === "fail") return this.#route(run, task, "exit-gate", step);
+    if (step.note) notes.push(step.note);
     const manual = this.#o.manualGate?.({
       issueId: run.input.issueId, stageId: run.stage.id, gateId: task.id, stageEpoch: run.epoch,
       attempt: run.cursor.attempt, configured: task.manual === true, task: task.task,
