@@ -156,12 +156,14 @@ async function evaluate(args: Args): Promise<TaskResult> {
     const link = good.url === null ? "" : ` (${good.url})`;
     return pass({ commit: good.commit, url: good.url, note: `Deployed at ${short(good.commit)}: ${what} succeeded${link}.` });
   }
+  // Every wait names the merge commit too: the timeout stop quotes the last one.
+  const forMerge = ` The merge commit is ${short(merge)}.`;
   const active = counted.find((seen) => seen.state === "active");
-  if (active) return pending(`Waiting for ${target} to finish at ${short(active.commit)}${active.url === null ? "" : ` (${active.url})`}.`);
+  if (active) return pending(`Waiting for ${target} to finish at ${short(active.commit)}${active.url === null ? "" : ` (${active.url})`}.${forMerge}`);
   const failed = counted.find((seen) => seen.state === "failed");
   if (!failed) return pending(`Waiting for ${target} to finish at ${short(merge)}, the merge commit, or a later commit that contains it.`);
   const rerun = await rerunFailed(args, reads, merge, failed, target);
-  if (rerun) return rerun;
+  if (rerun) return rerun.status === "pending" ? { ...rerun, message: `${rerun.message}${forMerge}` } : rerun;
   const notRerun = missed.length > 0 ? ` A later deploy that succeeded did not run these failed jobs successfully: ${missed.join(", ")}.` : "";
   return stop(`${failureText(failed, target)}${notRerun}`);
 }

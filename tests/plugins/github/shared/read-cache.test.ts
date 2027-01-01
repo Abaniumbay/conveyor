@@ -85,6 +85,25 @@ describe("reads", () => {
     expect(github.requests).toHaveLength(6);
   });
 
+  test("a deploy's runs, jobs, statuses and branch commits are never copied, a comparison is", async () => {
+    const { github, instance } = cache();
+    const never = [
+      "repos/owner/app/actions/workflows/cd.yml/runs?head_sha=abc&per_page=100",
+      "repos/owner/app/actions/runs/7/jobs?filter=latest&per_page=100",
+      "repos/owner/app/commits/abc/statuses?per_page=100",
+      "repos/owner/app/commits?sha=main&per_page=100",
+    ];
+    for (const path of never) {
+      await instance.request(get(path));
+      await instance.request(get(path));
+    }
+    expect(github.requests).toHaveLength(never.length * 2);
+    const compare = "repos/owner/app/compare/abc...def";
+    await instance.request(get(compare));
+    await instance.request(get(compare));
+    expect(github.requests).toHaveLength(never.length * 2 + 1);
+  });
+
   test("a GraphQL query is copied; a mutation is not and drops the copied queries", async () => {
     const { github, instance } = cache();
     const query: GitHubTransportRequest = { method: "POST", path: "graphql", body: { query: "query { node }" } };
