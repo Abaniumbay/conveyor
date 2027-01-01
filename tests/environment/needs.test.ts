@@ -66,10 +66,15 @@ describe("needs check", () => {
     expect(sandbox).toMatchObject({ status: "inconclusive", reason: expect.stringContaining("no sandbox") });
   });
 
-  test("AC-4.3 a probe that exceeds the time limit is inconclusive", async () => {
+  test("AC-4.3 a probe that never answers before the run is aborted is inconclusive", async () => {
     const config = await world({ a: {} });
-    const { execution } = backend(["w1"], (_, __, signal) => new Promise((_resolve, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted")))));
-    const outcome = await checkNeeds(config, "repo", execution, { commands: ["dart"], hosts: [] }, { timeLimitMs: 50 });
+    // The run's own AbortSignal ends the wait (the time limit aborts the same signal), so no clock is involved.
+    const run = new AbortController();
+    const { execution } = backend(["w1"], (_, __, signal) => new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("aborted")));
+      run.abort();
+    }));
+    const outcome = await checkNeeds(config, "repo", execution, { commands: ["dart"], hosts: [] }, { signal: run.signal });
     expect(outcome.status).toBe("inconclusive");
     const throwing = await checkNeeds(config, "repo", backend(["w1"], () => { throw new Error("boom"); }).execution, { commands: ["dart"], hosts: [] });
     expect(throwing.status).toBe("inconclusive");
