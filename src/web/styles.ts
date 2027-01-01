@@ -552,7 +552,7 @@ html{scrollbar-gutter:stable}
 .setup-steps small{flex-basis:100%;color:var(--steel);font-size:.75rem}
 .setup-gate-head,.setup-gate-repository,.setup-gate-description,.setup-gate-problem{display:flex;flex-basis:100%;flex-wrap:wrap;align-items:center;gap:.3rem .4rem;margin:0}
 .setup-gate-head small{flex-basis:auto}
-.setup-gate-with,.setup-gate-code{flex-basis:100%;max-height:24rem;min-width:0;margin:0;overflow:auto;padding:.4rem .5rem;border-radius:4px;background:var(--panel);font-size:.75rem;white-space:pre}
+.setup-gate-with,.setup-gate-code{flex-basis:100%;max-height:24rem;min-width:0;margin:0;overflow:auto;padding:.4rem .5rem;border-radius:4px;background:var(--panel);font-size:.75rem;white-space:pre-wrap;overflow-wrap:anywhere}
 .setup-gate-none{color:var(--steel);font-size:.75rem}
 .setup-agents{display:inline-flex;flex-wrap:wrap;align-items:center;gap:.25rem}
 .setup-agent{display:inline-flex;align-items:center;gap:.3rem;min-height:1.5rem;padding:0 .45rem 0 0;border-radius:999px;background:var(--panel);color:var(--ink);font-size:.78rem;font-weight:600;text-decoration:none}
