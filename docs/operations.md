@@ -34,7 +34,8 @@ Upgrades replace only the first. Uninstalling keeps the second and third.
 - Linux on x64 or arm64 with glibc (Alpine and other musl systems are not supported).
 - Git, and the [GitHub CLI](https://cli.github.com/) authenticated for the managed repositories.
 - `bash`: Conveyor sets every agent's `SHELL` to it, whatever your login shell is, so agents build bash command strings on any host. `conveyor doctor` reports a missing bash.
-- `bwrap` (bubblewrap), with unprivileged user namespaces allowed, for agent isolation.
+- `bwrap` (bubblewrap), with unprivileged user namespaces allowed, for the remaining isolation of the coordinator's own probes.
+- Docker or Podman on the coordinator, set as `settings.containerRuntime`, and an image (`settings.image`): the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and the base tests of a change start in a container there and fail as infrastructure errors without one.
 - For the packaged default configuration, both Codex and Claude Code installed for `conveyor
   doctor` to pass. Sign in to both before running packaged agents. Codex performs refinement;
   Claude Code is the first reviewer and the implementation fallback when Codex cannot run. A
@@ -146,7 +147,7 @@ the repository and the server, with the server's stderr tail. The probe gets tha
 toolchain directories, its egress policy when it sets `agentEgress`, and the writable roots of its
 write-capable runs that exist (a run also adds its worktree paths). `conveyor config check` lists the same
 servers per stage and agent (`mcp servers:`).
-When the root sets `settings.containerRuntime`, doctor reports a `container runtime` check: it passes only for an engine that a run accepts, so Docker must use a daemon without user-namespace remapping and not in rootless mode, and Podman must run rootless; a missing engine fails with an install hint, and an unreachable or unsuitable one with a hint to set it up. For every distinct image reference configured at any level with `settings.image`, doctor reports one `container image <reference>` check that uses the same preparation as a run and names the reference and the host platform when it fails: an image that does not resolve for the host platform fails, and one that requires another platform fails naming both; without `settings.containerRuntime` at the root every image reference fails, with a fix to set it. When neither `settings.containerRuntime` nor `settings.image` is set, these checks do not run and no container engine is asked.
+When the root sets `settings.containerRuntime`, doctor reports a `container runtime` check: it passes only for an engine that a run accepts, so Docker must use a daemon without user-namespace remapping and not in rootless mode, and Podman must run rootless; a missing engine fails with an install hint, and an unreachable or unsuitable one with a hint to set it up. For every distinct image reference configured at any level with `settings.image`, doctor reports one `container image <reference>` check that uses the same preparation as a run and names the reference and the host platform when it fails: an image that does not resolve for the host platform fails, and one that requires another platform fails naming both; without `settings.containerRuntime` at the root every image reference fails, with a fix to set it. When neither `settings.containerRuntime` nor `settings.image` is set and no run needs a container on the coordinator, these checks do not run and no container engine is asked. When a run does need one (the Operator and stop-explanation runs, a function gate, a legacy agent stage or verifier check, or base tests), a missing `settings.containerRuntime` fails the `container runtime` check and the detail names those runs; an engine that cannot be used names the runs that cannot start. `conveyor config check` reports the same runs, and a missing image, as errors.
 It also warns about each resolved toolchain path (naming the repository) and each resolved writable root of a write-capable agent (naming the agent) that does not exist on the host; nothing is reported when they all exist, and doctor never creates them.
 For repositories that configure `refinement`, it
 also reads (never writes) whether the GitHub credentials can read the organization's issue types and
@@ -515,6 +516,8 @@ The steps:
 
 It never changes your configuration or credentials. With the service stopped, `upgrade` backs up and
 switches directly.
+
+A release that starts the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and base tests in containers needs `settings.containerRuntime` in the root settings and an image before you upgrade: validating the configuration (step 3) fails and nothing switches until `conveyor config check` names no run without them. Those runs no longer fall back to Bubblewrap.
 
 ### Automatic upgrades (opt in)
 

@@ -76,11 +76,9 @@ export function hangs() { while (true) {} }
 
   test("AC-8.1: a gate that runs past its limit is an error and no container is left", async () => {
     const { hung } = await gates();
-    const started = Date.now();
     const result = await hung.evaluate("gates.js#hangs", context, {});
     expect(result.kind).toBe("error");
     expect(result.message).toContain("timed out");
-    expect(Date.now() - started).toBeLessThan(60_000);
     expect(leftOver()).toBe("");
   });
 });

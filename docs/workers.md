@@ -131,7 +131,9 @@ The coordinator's own disk space and memory in the System panel use the same two
 
 Every agent run and every sandboxed `script.run` step goes to a connected worker. There is no setting for it: the coordinator itself never starts either one, in a container or in Bubblewrap. While no worker fits, the step waits until one does. Each needs an effective `settings.image`, set at the root, a repository, a native stage or (for a script step) the step; without one, `conveyor config check` fails and names the step.
 
-What stays on the coordinator: Git, pushing, GitHub calls, logins and their relays, steps with `sandbox: false`, check scripts, legacy script stages, and the Operator and stop-explanation runs. None of them needs an image or a worker.
+What stays on the coordinator: Git, pushing, GitHub calls, logins and their relays, steps with `sandbox: false`, check scripts and legacy script stages. None of them needs an image or a worker.
+
+Some runs start on the coordinator but in a container, never in Bubblewrap: the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and the base tests of a change. They use the coordinator's own engine (`settings.containerRuntime`, Docker or Podman) and the effective `settings.image` (the Operator belongs to no repository, so only the root image applies to it); none needs a worker. They get the same mounts, tools and routes as before and nothing else. A function gate gets its scripts folder read-only, no network and no environment, and a gate that runs past its limit has its container removed by name. A run that cannot get its container (no runtime, no image, an engine that is missing or silent, an image that cannot be prepared) fails as an infrastructure error; nothing falls back to Bubblewrap or to the host. `conveyor config check` and `conveyor doctor` name the runs that need the runtime or an image.
 
 ```yaml
 settings:
