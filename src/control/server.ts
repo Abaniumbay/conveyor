@@ -274,6 +274,16 @@ function approvalChanges(sources: ControlSources, issueId: string): Array<{ stag
   return changes;
 }
 
+/** The stage's own seconds and the seconds a stopped item has waited for a person, both rounded; null when not known. */
+function stageTiming(sources: ControlSources, issueId: string, stage: string | null, state: string | null | undefined) {
+  const times = stageTimes(itemTransitions(sources.config, sources.store, issueId) ?? [], { state: state ?? "" }, Date.now());
+  const stageSeconds = stage === null ? undefined : times.seconds.get(stage);
+  return {
+    stageSeconds: stageSeconds === undefined ? null : Math.round(stageSeconds),
+    waitedSeconds: times.waited === null ? null : Math.round(times.waited.seconds),
+  };
+}
+
 function item(sources: ControlSources, issueId: string) {
   const issue = sources.store.getIssue(issueId)!;
   const stageIds = stageIdsOf(sources, issue);
@@ -284,8 +294,7 @@ function item(sources: ControlSources, issueId: string) {
   const stoppedRollup = STOPPED.has(issue.projectedState ?? "") && sources.store.listChildren(issueId).length > 0;
   // The stage's own time and, apart from it, how long a stopped item has waited for a person; the dashboard's journey reads the same.
   const stage = now?.stage ?? issue.projectedStage;
-  const times = stageTimes(itemTransitions(sources.config, sources.store, issueId) ?? [], { state: now?.state ?? issue.projectedState ?? "" }, Date.now());
-  const stageSeconds = stage === null ? undefined : times.seconds.get(stage);
+  const timing = stageTiming(sources, issueId, stage, now?.state ?? issue.projectedState);
   return {
     item: itemReference(sources, issueId),
     id: issue.id,
@@ -293,8 +302,7 @@ function item(sources: ControlSources, issueId: string) {
     url: issue.sourceUrl,
     sourceState: issue.sourceState,
     stage,
-    stageSeconds: stageSeconds === undefined ? null : Math.round(stageSeconds),
-    waitedSeconds: times.waited === null ? null : Math.round(times.waited.seconds),
+    ...timing,
     state: running ? "running" : now?.state ?? issue.projectedState,
     since: now?.since ?? null,
     blocker: now?.reason ?? null,

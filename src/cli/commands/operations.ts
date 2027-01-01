@@ -221,6 +221,14 @@ function stopLines(item: ItemPayload): string[] {
   ];
 }
 
+/** The stage's own time and, apart from it, a stopped item's wait for a person. */
+function timeLines(item: ItemPayload): string[] {
+  return [
+    ...(item.stageSeconds != null ? [`Time in stage: ${formatElapsed(item.stageSeconds)}`] : []),
+    ...(item.waitedSeconds != null ? [`Waiting for you: ${formatElapsed(item.waitedSeconds)}`] : []),
+  ];
+}
+
 export const itemShow: Command = {
   name: "item show",
   usage: "<item>",
@@ -232,8 +240,7 @@ export const itemShow: Command = {
       `${item.item}: ${item.title}`,
       `  ${item.url}`,
       `Stage: ${item.stage ?? "-"}   State: ${item.paused ? "paused" : item.state === "waiting" ? "Waiting" : item.state === "queued" ? "Queued" : item.state ?? "-"}${item.since ? `   Since: ${item.since}` : ""}`,
-      ...(item.stageSeconds != null ? [`Time in stage: ${formatElapsed(item.stageSeconds)}`] : []),
-      ...(item.waitedSeconds != null ? [`Waiting for you: ${formatElapsed(item.waitedSeconds)}`] : []),
+      ...timeLines(item),
       ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
       ...stopLines(item),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),
