@@ -119,8 +119,9 @@ describe("check runs", () => {
   const CHECKS = "repos/owner/app/commits/abc/check-runs?per_page=100";
   const page = (runs: Array<Record<string, unknown>>) => [{ total_count: runs.length, check_runs: runs }];
 
-  test("a commit whose runs all finished is not read again", async () => {
+  test("a commit whose runs all finished is not read again in a repository with a webhook", async () => {
     const { github, instance } = cache({ [`GET ${CHECKS}`]: page([{ id: 1, name: "test", status: "completed", conclusion: "success" }]) });
+    instance.useDeliveries(() => true);
     await instance.request(get(CHECKS, { paginate: true }));
     setSystemTime(new Date(T0.getTime() + 24 * 60 * MINUTE));
     await instance.request(get(CHECKS, { paginate: true }));
@@ -137,8 +138,52 @@ describe("check runs", () => {
     expect(github.requests).toHaveLength(2);
   });
 
+  test("AC-1.2 a listing missing the awaited check is read again, even with a webhook, until the check is in it", async () => {
+    const quick = { id: 2, name: "Quick", status: "completed", conclusion: "success" };
+    const full = { id: 3, name: "Full", status: "completed", conclusion: "success" };
+    const { github, instance } = cache({ [`GET ${CHECKS}`]: page([quick]) });
+    instance.useDeliveries(() => true);
+    instance.awaitCheck("owner/app", "abc", "Full");
+    await instance.request(get(CHECKS, { paginate: true }));
+    setSystemTime(new Date(T0.getTime() + MINUTE));
+    await instance.request(get(CHECKS, { paginate: true }));
+    expect(github.requests).toHaveLength(2);
+    github.responses[`GET ${CHECKS}`] = page([quick, full]);
+    setSystemTime(new Date(T0.getTime() + 2 * MINUTE));
+    expect(await instance.request<unknown>(get(CHECKS, { paginate: true }))).toEqual(page([quick, full]));
+    expect(github.requests).toHaveLength(3);
+    setSystemTime(new Date(T0.getTime() + 24 * 60 * MINUTE));
+    await instance.request(get(CHECKS, { paginate: true }));
+    await instance.request(get(CHECKS, { paginate: true }));
+    expect(github.requests).toHaveLength(3);
+  });
+
+  test("AC-3.1 a finished listing of a polled repository is read again after the shorter of the lifetimes", async () => {
+    const responses = { [`GET ${CHECKS}`]: page([{ id: 1, name: "test", status: "completed", conclusion: "success" }]) };
+    const counts: number[] = [];
+    for (const [lifetimes, first, second] of [
+      [DEFAULT_GITHUB_CACHE_LIFETIMES, 14, 15],
+      [{ ...DEFAULT_GITHUB_CACHE_LIFETIMES, finishedChecks: Number.POSITIVE_INFINITY }, 14, 15],
+      [{ ...DEFAULT_GITHUB_CACHE_LIFETIMES, finishedChecks: 5 * MINUTE }, 4, 5],
+    ] as const) {
+      setSystemTime(T0);
+      const github = new FakeGitHub(responses);
+      const instance = new GitHubReadCache(github);
+      instance.useStorage(storage(), lifetimes);
+      await instance.request(get(CHECKS, { paginate: true }));
+      setSystemTime(new Date(T0.getTime() + first * MINUTE));
+      await instance.request(get(CHECKS, { paginate: true }));
+      counts.push(github.requests.length);
+      setSystemTime(new Date(T0.getTime() + second * MINUTE));
+      await instance.request(get(CHECKS, { paginate: true }));
+      counts.push(github.requests.length);
+    }
+    expect(counts).toEqual([1, 2, 1, 2, 1, 2]);
+  });
+
   test("a check_run delivery updates the commit's copy, which then needs no read", async () => {
     const { github, instance } = cache({ [`GET ${CHECKS}`]: page([{ id: 1, name: "test", status: "in_progress", conclusion: null }]) });
+    instance.useDeliveries(() => true);
     await instance.request(get(CHECKS, { paginate: true }));
     instance.applyDelivery("check_run", { repository, action: "completed", check_run: { id: 1, name: "test", head_sha: "abc", status: "completed", conclusion: "success" } });
     setSystemTime(new Date(T0.getTime() + 60 * MINUTE));
@@ -479,5 +524,14 @@ describe("settings documentation", () => {
 
     expect(line).toContain("workflow-run listing");
     expect(line).toContain("still runs");
+  });
+
+  test("AC-5.1 docs/configuration.md says how finishedChecks works for webhook and polled repositories", async () => {
+    const text = await Bun.file(new URL("../../../../docs/configuration.md", import.meta.url)).text();
+    const line = text.split("\n").find((l) => l.trim().startsWith("finishedChecks:")) ?? "";
+    const after = text.slice(text.indexOf(line)).split("\n\n").find((p) => p.includes("`finishedChecks` applies")) ?? "";
+
+    expect(line).toContain("webhook");
+    for (const word of ["polled", "runningChecks", "missing", "earlier run"]) expect(after).toContain(word);
   });
 });

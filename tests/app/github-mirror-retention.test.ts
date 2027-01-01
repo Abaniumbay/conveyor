@@ -389,6 +389,7 @@ describe("a read after eviction", () => {
     github.answer = { check_runs: [{ id: 1, name: "ci", status: "completed" }] };
     const cache = new GitHubReadCache(github);
     cache.useStorage(store.githubMirror());
+    cache.useDeliveries(() => true);
     setSystemTime(T0);
     const checks = { method: "GET" as const, path: CHECKS, owners: ["change:9"] };
     const log = { method: "GET" as const, path: "repos/owner/app/actions/jobs/555/logs", raw: true, owners: ["change:9"] };

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { deflateRawSync } from "node:zlib";
 import { QUALITY_REPORT_MAX_BYTES, readQualityEvidence } from "../../../../src/app/ci-quality-report";
 import { InfrastructureError } from "../../../../src/tasks/contract";
@@ -284,6 +284,76 @@ describe("GitHub Actions CiProvider contract", () => {
     expect(outcome.status).toBe("changes-requested");
     expect(JSON.stringify(outcome)).toContain("Tests");
     expect(transport.requests.some((request) => request.path.endsWith("/rerun"))).toBe(false);
+  });
+  const checkGets = (transport: FakeTransport) => transport.requests.filter((request) => request.method === "GET" && request.path.endsWith("check-runs?per_page=100")).length;
+  test("AC-1.1 in a polled repository, a listing read right after the trigger label is read again until the gate check is in it", async () => {
+    const transport = new FakeTransport();
+    transport.workflows = new Set(["full-suite.yml"]);
+    transport.runs = [check(1, "Full", "completed", "skipped"), check(2, "Quick", "completed", "success")];
+    const real = new GitHubActionsCiProvider(new GitHubAdapter(new GitHubReadCache(transport), "conveyor"), triggerSet);
+    const memory = createCiGateMemory();
+    const options = parseCiGateOptions({ settleSeconds: 1, pollSeconds: 60, timeoutMinutes: 180 });
+    const evaluate = (now: number) => evaluateCiGate({ change, headSha: "commit-1", issueKey: "issue-1", options, provider: real, memory, now });
+    const counts: number[] = [];
+    for (const now of [0, 60_000]) {
+      const waiting = await evaluate(now).catch((caught) => caught);
+      expect(waiting).toBeInstanceOf(ExternalWaitError);
+      expect((waiting as Error).message).toContain("Full to start");
+      counts.push(checkGets(transport));
+    }
+    expect(transport.requests.filter((request) => request.method === "POST" && request.path.endsWith("/labels"))).toHaveLength(1);
+    transport.runs = [...transport.runs, check(3, "Full", "completed", "success")];
+    const outcome = await evaluate(120_000);
+    expect(outcome).toMatchObject({ outcome: "success", status: "done" });
+    expect(counts[1]).toBeGreaterThan(counts[0]!);
+    expect(checkGets(transport)).toBeGreaterThan(counts[1]!);
+  });
+  test("AC-2.1 after a rerun, a listing still showing the earlier run is read again until the rerun's run has completed", async () => {
+    const transport = new FakeTransport();
+    transport.runs = [check(5, "Tests", "completed", "cancelled")];
+    const real = new GitHubActionsCiProvider(new GitHubAdapter(new GitHubReadCache(transport), "conveyor"), triggerSet);
+    await real.list(change, "commit-1");
+    await real.rerun(change, "5");
+    const before = checkGets(transport);
+    for (const expected of [1, 2]) {
+      expect(await real.list(change, "commit-1")).toMatchObject([{ name: "Tests", state: "cancelled" }]);
+      expect(checkGets(transport)).toBe(before + expected);
+    }
+    transport.runs = [check(5, "Tests", "completed", "cancelled"), check(6, "Tests", "in_progress", null)];
+    expect(await real.list(change, "commit-1")).toMatchObject([{ name: "Tests", state: "running" }]);
+    // A running listing is used for the running-checks lifetime (15 minutes); then GitHub is read again.
+    setSystemTime(new Date(Date.now() + 15 * 60_000));
+    try {
+      transport.runs = [check(5, "Tests", "completed", "cancelled"), check(6, "Tests", "completed", "success")];
+      expect(await real.list(change, "commit-1")).toMatchObject([{ name: "Tests", state: "passed" }]);
+      const settled = checkGets(transport);
+      expect(await real.list(change, "commit-1")).toMatchObject([{ name: "Tests", state: "passed" }]);
+      expect(checkGets(transport)).toBe(settled);
+    } finally {
+      setSystemTime();
+    }
+  });
+  test("AC-4.1 with a managed webhook, a head whose awaited checks all completed costs one check-run request", async () => {
+    const transport = new FakeTransport();
+    transport.workflows = new Set(["full-suite.yml"]);
+    transport.runs = [check(2, "Quick", "completed", "success"), check(3, "Full", "completed", "success")];
+    const cache = new GitHubReadCache(transport);
+    cache.useDeliveries(() => true);
+    const real = new GitHubActionsCiProvider(new GitHubAdapter(cache, "conveyor"), triggerSet);
+    const memory = createCiGateMemory();
+    const options = parseCiGateOptions({ settleSeconds: 1, pollSeconds: 60, timeoutMinutes: 180 });
+    const evaluate = (now: number) => evaluateCiGate({ change, headSha: "commit-1", issueKey: "issue-1", options, provider: real, memory, now });
+    try {
+      setSystemTime(new Date("2027-01-01T00:00:00Z"));
+      expect(await evaluate(0).catch((caught) => caught)).toBeInstanceOf(ExternalWaitError);
+      expect(await evaluate(60_000)).toMatchObject({ outcome: "success" });
+      setSystemTime(new Date("2027-01-01T02:00:00Z"));
+      expect(await evaluate(3_600_000)).toMatchObject({ outcome: "success" });
+    } finally {
+      setSystemTime();
+    }
+    expect(checkGets(transport)).toBe(1);
+    expect(transport.requests.some((request) => request.method === "POST")).toBe(false);
   });
   test("AC-9.1 a 403 saying the workflow run is still going is a deferred refusal, not a missing permission", async () => {
     const refusal = (status: number, text: string) => new GitHubTransportError(`GitHub API POST repos/owner/repo/actions/jobs/12/rerun failed: ${text} (HTTP ${status})`, 1, `gh: ${text} (HTTP ${status})`);

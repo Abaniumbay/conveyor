@@ -323,7 +323,7 @@ const settingsSchema = z
         permission: durationSchema.prefault("1h"),
         /** A commit's check runs while one still runs. */
         runningChecks: durationSchema.prefault("15m"),
-        /** A commit whose check runs all finished ("unlimited": a re-run arrives by delivery). */
+        /** A commit whose check runs all finished, in a repository with a managed webhook ("unlimited": a re-run arrives by delivery); a polled repository reads it again after the shorter of this and runningChecks, and a listing missing a check the gate waits for, or still showing a rerun check's earlier run, is not finished. */
         finishedChecks: waitTimeoutSchema.prefault("unlimited"),
         other: durationSchema.prefault("1h"),
       })

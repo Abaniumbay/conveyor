@@ -28,7 +28,11 @@ export interface GitHubCacheLifetimes {
   permission: number;
   /** A commit's check runs while one still runs; a lost "finished" delivery holds a wait no longer than this. */
   runningChecks: number;
-  /** A commit whose check runs all finished: a re-run arrives as a new run by delivery. */
+  /**
+   * A commit whose check runs all finished, in a repository whose changes arrive by webhook delivery; a polled
+   * repository reads it again after the shorter of this and `runningChecks`. A listing still missing a check the
+   * gate waits for, or still showing a rerun check's earlier run, is not finished.
+   */
   finishedChecks: number;
   other: number;
 }
@@ -103,6 +107,24 @@ function runsFinished(value: unknown): boolean {
   return value.workflow_runs.length > 0 && value.workflow_runs.every((run) => isObject(run) && run.status === "completed");
 }
 
+/** The latest run of each check name in a held check-run listing (the highest id). */
+function latestRuns(value: unknown): Map<string, Json> {
+  const runs = (Array.isArray(value) ? value : [value]).flatMap((page) => (isObject(page) && Array.isArray(page.check_runs) ? page.check_runs : []));
+  const latest = new Map<string, Json>();
+  for (const run of runs) {
+    if (!isObject(run)) continue;
+    const known = latest.get(String(run.name));
+    if (!known || Number(known.id) < Number(run.id)) latest.set(String(run.name), run);
+  }
+  return latest;
+}
+
+/** The repository and commit of a check-run listing key. */
+function checksOf(key: string): { repository: string; sha: string } | null {
+  const match = /^(repos\/[^/]+\/[^/]+)\/commits\/([^/]+)\/check-runs$/.exec(resource(key));
+  return match ? { repository: match[1]!, sha: match[2]! } : null;
+}
+
 /** How long an entry is used. A finished job's log never changes. */
 function lifetimeOf(entry: GitHubMirrorEntry, lifetimes: GitHubCacheLifetimes): number {
   switch (entry.kind as Kind) {
@@ -129,6 +151,12 @@ function memoryStorage(): GitHubMirrorStorage {
 export class GitHubReadCache implements GitHubTransport {
   #storage: GitHubMirrorStorage = memoryStorage();
   #lifetimes: GitHubCacheLifetimes = DEFAULT_GITHUB_CACHE_LIFETIMES;
+  /** Whether a repository's changes arrive by webhook delivery; without one, it is polled. */
+  #delivered: (address: string) => boolean = () => false;
+  /** The checks the gate waits for, by `repos/<owner>/<name>/<sha>`. */
+  readonly #awaited = new Map<string, Set<string>>();
+  /** The ids of check runs Conveyor asked to rerun, by `repos/<owner>/<name>`. */
+  readonly #rerun = new Map<string, Set<number>>();
 
   constructor(private readonly inner: GitHubTransport) {}
 
@@ -136,6 +164,43 @@ export class GitHubReadCache implements GitHubTransport {
   useStorage(storage: GitHubMirrorStorage, lifetimes: GitHubCacheLifetimes = DEFAULT_GITHUB_CACHE_LIFETIMES): void {
     this.#storage = storage;
     this.#lifetimes = lifetimes;
+  }
+
+  /** Tells the copy which repositories get their changes by webhook delivery; every other one is polled. */
+  useDeliveries(delivered: (address: string) => boolean): void {
+    this.#delivered = delivered;
+  }
+
+  /** A check Conveyor has just asked a commit to start: its listing is not finished until the check is in it. */
+  awaitCheck(address: string, sha: string, check: string): void {
+    const key = `repos/${address.toLowerCase()}/${sha}`;
+    this.#awaited.set(key, new Set([...(this.#awaited.get(key) ?? []), check]));
+  }
+
+  /** A check run Conveyor has just asked GitHub to rerun: a listing whose latest run of that check is it is not finished. */
+  awaitRerun(address: string, runId: number): void {
+    const key = `repos/${address.toLowerCase()}`;
+    this.#rerun.set(key, new Set([...(this.#rerun.get(key) ?? []), runId]));
+  }
+
+  /** How long a held entry is used: a finished check listing still missing what is awaited is read again at once. */
+  #lifetime(key: string, entry: GitHubMirrorEntry): number {
+    if ((entry.kind as Kind) !== "checks") return lifetimeOf(entry, this.#lifetimes);
+    const lifetimes = this.#lifetimes;
+    if (!checksFinished(entry.value)) return lifetimes.runningChecks;
+    const commit = checksOf(key);
+    if (commit) {
+      const latest = latestRuns(entry.value);
+      for (const check of this.#awaited.get(`${commit.repository}/${commit.sha}`) ?? []) {
+        const run = latest.get(check);
+        if (!run || run.conclusion === "skipped") return 0;
+      }
+      for (const id of this.#rerun.get(commit.repository) ?? []) {
+        if ([...latest.values()].some((run) => Number(run.id) === id)) return 0;
+      }
+      if (this.#delivered(commit.repository.slice("repos/".length))) return lifetimes.finishedChecks;
+    }
+    return Math.min(lifetimes.finishedChecks, lifetimes.runningChecks);
   }
 
   async request<T>(request: GitHubTransportRequest): Promise<T> {
@@ -146,7 +211,7 @@ export class GitHubReadCache implements GitHubTransport {
       return result;
     }
     const held = this.#storage.get(key);
-    if (held && held.version === GITHUB_MIRROR_VERSION && Date.now() - held.at < lifetimeOf(held, this.#lifetimes)) {
+    if (held && held.version === GITHUB_MIRROR_VERSION && Date.now() - held.at < this.#lifetime(key, held)) {
       // Another piece of work now uses this copy: it keeps the copy from being pruned as finished work's.
       const owners = withOwners(held.owners, request.owners);
       if (owners && owners.length !== (held.owners?.length ?? 0)) this.#storage.set(key, { ...held, owners });

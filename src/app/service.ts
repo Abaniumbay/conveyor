@@ -306,6 +306,7 @@ export class ConveyorService {
       fencedSource: (repositoryId) => this.executionSource(repositoryId),
       timerFired: () => this.#timerFired("webhook-health"),
     });
+    itemSource.useDeliveries?.((address) => Object.entries(config.repositories).some(([id, repository]) => repository.address.toLowerCase() === address.toLowerCase() && this.webhookUrl(id) !== null));
     this.#statusComments = new StatusCommentWriter({
       config,
       store,
