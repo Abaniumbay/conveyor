@@ -454,10 +454,14 @@ interface CachingTransport extends GitHubTransport {
   forgetIssue(address: string, number: number): void;
   forgetIssueReads(address: string): void;
   useStorage(storage: GitHubMirrorStorage, lifetimes?: GitHubCacheLifetimes): void;
+  useDeliveries(delivered: (address: string) => boolean): void;
+  awaitCheck(address: string, sha: string, check: string): void;
+  awaitRerun(address: string, runId: number): void;
 }
 
 const caching = (transport: GitHubTransport): transport is CachingTransport =>
-  "applyDelivery" in transport && "forgetRepository" in transport && "forgetChange" in transport && "forgetIssue" in transport && "forgetIssueReads" in transport;
+  "applyDelivery" in transport && "forgetRepository" in transport && "forgetChange" in transport && "forgetIssue" in transport && "forgetIssueReads" in transport
+  && "useDeliveries" in transport && "awaitCheck" in transport && "awaitRerun" in transport;
 
 /**
  * The reasons GitHub gives in the body of a refused request, which `gh` writes to stdout; its own line says only
@@ -495,6 +499,16 @@ export class GitHubAdapter implements ItemSourceClient {
   /** Keeps the read cache, when there is one, in `storage` (the database), so it outlives a restart. */
   useMirror(storage: GitHubMirrorStorage, lifetimes?: GitHubCacheLifetimes): void {
     if (caching(this.transport)) this.transport.useStorage(storage, lifetimes);
+  }
+
+  /** Tells the read cache, when there is one, which repositories get their changes by webhook delivery. */
+  useDeliveries(delivered: (address: string) => boolean): void {
+    if (caching(this.transport)) this.transport.useDeliveries(delivered);
+  }
+
+  /** Tells the read cache that a check was just asked to start on a commit, so a listing without it is read again. */
+  awaitCheck(address: string, sha: string, check: string): void {
+    if (caching(this.transport)) this.transport.awaitCheck(address, sha, check);
   }
 
   /** Drops a repository's cached reads, when there is a cache, so its next reads go to GitHub. */
@@ -1807,6 +1821,7 @@ export class GitHubAdapter implements ItemSourceClient {
       // An accepted rerun leaves the original job completed, so no probe can tell a lost response from a refusal.
       once: true,
     });
+    if (caching(this.transport)) this.transport.awaitRerun(address, jobId);
   }
 
   /** The runs of a workflow file on a commit, newest first, each with the jobs of its latest attempt. */

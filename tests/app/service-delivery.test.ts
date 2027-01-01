@@ -108,6 +108,7 @@ repositories:
     async jobLog(_address: string, id: number) { logCalls.push(String(id)); return `log-${id}`; },
     async workflowExists(_address: string, workflow: string) { workflowCalls.push(workflow); return true; },
     async retriggerLabel(_address: string, _number: number, label: string) { retriggerCalls.push(label); },
+    awaitCheck() {},
   } as unknown as GitHubAdapter;
   const service = new ConveyorService(config, store, github, { plugins: githubPlugins(config, github) });
   const issue = store.getIssue("issue")!;

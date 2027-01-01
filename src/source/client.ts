@@ -82,6 +82,8 @@ export interface SourceMirrorStorage {
 export interface SourceCache {
   /** Keeps the cache in `storage`, so it outlives a restart. */
   useMirror?(storage: SourceMirrorStorage, lifetimes?: ConveyorConfig["settings"]["githubCache"]): void;
+  /** Tells the cache which repositories get their changes by webhook delivery; the others are polled. */
+  useDeliveries?(delivered: (address: string) => boolean): void;
   /** Drops what was read about a repository, so its next reads go to the source. */
   forgetRepository?(address: string): void;
   /** Drops the held listings of a repository's items and its items' event histories, so the next reads go to the source. */

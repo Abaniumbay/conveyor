@@ -385,13 +385,19 @@ settings:
     change: 1h              # a pull request, its reviews and review threads
     permission: 1h          # a person's permission on a repository
     runningChecks: 15m      # a commit's check runs, or its workflow-run listing, while one still runs
-    finishedChecks: unlimited  # a commit whose check runs all finished (a re-run arrives by delivery)
+    finishedChecks: unlimited  # a commit whose check runs all finished, in a repository with a managed webhook
     other: 1h               # anything else, such as workflow files
 ```
 
 Each stored item records its kind, the format version Conveyor wrote it in and when it was read.
 An item of another format version (after an upgrade that changes what is stored) is read again.
 **Sync now** on a repository's page drops the repository's copy and reads it afresh.
+
+`finishedChecks` applies to repositories for which Conveyor manages a webhook, where a re-run arrives as a delivery.
+A repository without one is polled: there a listing whose runs all finished is read again after the shorter of
+`finishedChecks` and `runningChecks` (15 minutes by default, also with `unlimited`). In either kind of repository, a
+listing is not treated as finished while it is missing a check the gate waits for (or shows it only as skipped), or
+while it still shows the earlier run of a check Conveyor has asked GitHub to rerun; the next read goes to GitHub.
 
 `settings.events.reconcileInterval` and `settings.events.fullReconcileInterval` are deprecated: they
 are accepted with a warning and have no effect.

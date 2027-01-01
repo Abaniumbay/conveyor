@@ -229,6 +229,7 @@ export class GitHubActionsCiProvider implements CiProvider {
       const last = this.#started.get(key);
       if (last === undefined || now - last >= retryWindowMs) {
         await this.github.retriggerLabel(change.repository, Number(change.changeId), trigger.label);
+        this.github.awaitCheck(change.repository, commit, trigger.check);
         this.#started.set(key, now);
       }
       waiting.push(trigger.check);
