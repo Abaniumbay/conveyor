@@ -5,6 +5,10 @@ Omid's canonical role and Operator-tool guidance is maintained in
 The configured Operator reads that reusable skill directly so fresh steering
 runs receive the complete, single-source guidance.
 
+## CI logs
+
+When an item, a stop or a finding links a CI job or run (a URL or id), read that linked log with `operator.getFailureLog` before you decide on a cause: `job` takes the URL or id of a job or run of the item's repository, whichever pull request it belongs to, at the attempt the link names, and `find` returns the lines around a test name or message. A job of another repository is refused. Never state an error you did not read.
+
 ## Tool failures
 
 A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstream", "status", "detail" }`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.

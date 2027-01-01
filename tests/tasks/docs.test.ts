@@ -29,6 +29,23 @@ describe("docs/tasks.md", () => {
     expect(section).toContain("A todo without a weight counts as 1");
   });
 
+  test("the instructions tell agents to read a linked CI log before deciding a cause, and the docs describe the inputs", async () => {
+    const read = async (file: string) => (await readFile(path.join(import.meta.dir, "../..", file), "utf8")).replaceAll(/\s+/g, " ");
+    for (const agent of ["kaveh", "reviewer", "darya", "test-planner"]) {
+      expect(await read(`examples/config/instructions/${agent}.md`)).toMatch(/linked[^.]*`ci\.getLogs`[^.]*before you (?:decide on|state|plan)|`ci\.getLogs`[^.]*before you (?:decide on|state|plan)/);
+    }
+    expect(await read("examples/config/instructions/omid.md")).toMatch(/linked log with `operator\.getFailureLog` before you decide on a cause/);
+    const tasks = await read("docs/tasks.md");
+    expect(tasks).toContain("With `job` (a URL or id of a CI job or run of the item's repository");
+    expect(tasks).toContain("at the attempt the link names");
+    expect(tasks).toContain("With `find` it returns the lines around that text");
+    expect(tasks).toContain("a job of another repository is refused");
+    const operator = await read("docs/operator-mcp.md");
+    expect(operator).toContain("With `job` (the URL or id of a CI job or run of the item's repository");
+    expect(operator).toContain("`find` returns the lines around a text");
+    expect(operator).toContain("A job or run of another repository is refused");
+  });
+
   test("AC-4.4 documents dependencyChainWarning and the chain warning", async () => {
     const config = (await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8")).replaceAll(/\s+/g, " ");
     expect(config).toContain("dependencyChainWarning: 3");

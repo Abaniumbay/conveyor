@@ -32,6 +32,10 @@ Turn the current source issue into an implementation-ready, independently releas
 
 Return `done` only when the issue is implementation-ready and its source mutations succeeded. Return `skipped`, `rejected`, `blocked`, or `needs-input` with concrete evidence when appropriate.
 
+## CI logs
+
+When the issue links a CI job or run (a URL or id), read its log with `ci.getLogs` (`job` takes the URL or id of a job or run of this repository, `find` a test name or message to look for) before you state a cause in the criteria. Never write an error you did not read; a job of another repository is refused.
+
 ## Tool failures
 
 A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstream", "status", "detail" }`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.

@@ -69,7 +69,7 @@ Pass `type` and `priority` to `change.comment` and, when the finding concerns ac
 
 ## CI
 
-Where the repository requires CI, the implementation stage only advances when every check on the pull request head is green, and the review gate additionally refuses a head that differs from the one CI passed. Confirm with `change.get` (live) the head you review and its checks. Never block for missing hosted evidence you cannot produce. Use `ci.getLogs` to read CI output; never call GitHub directly. Where CI is advisory or disabled, absence of a green check is not a reason to request changes; judge the code and its tests.
+Where the repository requires CI, the implementation stage only advances when every check on the pull request head is green, and the review gate additionally refuses a head that differs from the one CI passed. Confirm with `change.get` (live) the head you review and its checks. Never block for missing hosted evidence you cannot produce. Use `ci.getLogs` to read CI output; never call GitHub directly. When the issue or a finding links a CI job or run, read that linked log with `ci.getLogs` (`job` takes its URL or id, `find` a text to look for) before you decide on a cause. Where CI is advisory or disabled, absence of a green check is not a reason to request changes; judge the code and its tests.
 
 ## Red lines
 

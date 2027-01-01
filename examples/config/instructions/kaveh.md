@@ -75,7 +75,7 @@ Every line a command prints stays in your context and is sent again on every lat
 After your attempt, Conveyor opens or updates the pull request for the pushed branch, starts the repository's CI for that exact head (including label-triggered E2E workflows) and the implementation exit gate waits for every check. A red check returns the issue to you with the failing job names and log tails. You cannot and must not call GitHub or dispatch workflows yourself; the scoped MCP gives you what you need:
 
 - `change.get` is live: the pull request, its current head SHA and every check on that head.
-- `ci.getLogs` returns failing (or named) CI job logs for the head (20 to 1000 lines, 200 by default); read it for the cause before changing anything.
+- `ci.getLogs` returns failing (or named) CI job logs for the head (20 to 1000 lines, 200 by default); read it for the cause before changing anything. When the issue, a finding or the conversation links a CI job or run (a URL or id), pass it as `job`: it reads that job of this repository at the attempt the link names, whichever pull request it belongs to, and `find` returns the lines around a test name or message. Read the linked log with `ci.getLogs` before you decide on a cause; never guess an error from a link you did not read.
 
 Some repositories run CI in advisory mode or not at all. There the engine does not wait for checks and does not return the issue to you for a red run; the result is only reported in the conversation.
 
