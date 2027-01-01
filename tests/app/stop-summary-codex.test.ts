@@ -162,7 +162,8 @@ describe("stop-summary run on the Codex harness, in a container", () => {
     const f = await fixture(FAILING_AFTER_RELEASE);
     f.stop("stop-1");
     await f.store.events().settled();
-    await waitUntil(async () => (await f.invocations()).length > 0);
+    // The engine logs a run's arguments one at a time: wait for the whole of them, not for the first.
+    await waitUntil(async () => (await f.fake.runs()).some((argv) => mountsOf(argv).some((mount) => mount.target === "/workspace")));
     const during = dashboardViews(f.service).issueActivity("item")!;
     expect(during.runs).toHaveLength(1);
     expect(during.runs[0]).toMatchObject({ kind: "steering", status: "running" });
