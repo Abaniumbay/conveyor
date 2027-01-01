@@ -523,6 +523,33 @@ describe("reconcileRepository", () => {
     });
   });
 
+  test("reconciling an item already in implementation keeps its todo round; a label move into implementation starts one", async () => {
+    const store = await openStore();
+    const id = "github:owner/repo#1";
+    const common = {
+      store, configHash: "hash-1",
+      repository: { id: "repo", configName: "repo", source: "github", address: "owner/my-app", folder: "repository" },
+      stages: ["refinement", "build", "review"], implementationStages: ["build"], labels,
+    };
+    const at = (stage: string) => ({ ...common, source: { async listIssues() { return [issue(1, ["conveyor", `conveyor:${stage}`])]; } } });
+    await reconcileRepository(at("build"));
+    const todos = new ItemTodos(store.sqlite());
+    const list = [{ id: "t1", text: "One", status: "done" as const }, { id: "t2", text: "Two", status: "pending" as const }];
+    todos.set(id, list, "run", "2026-10-01T00:00:00Z");
+    await reconcileRepository(at("build"));
+    await reconcileRepository(at("build"));
+    expect(todos.get(id)!.items).toEqual(list);
+    expect(todos.rounds(id)).toEqual([]);
+
+    await reconcileRepository(at("review"));
+    await reconcileRepository(at("build"));
+    await reconcileRepository(at("build"));
+    expect(todos.get(id)).toBeNull();
+    expect(todos.rounds(id)).toHaveLength(1);
+    expect(todos.rounds(id)[0]!.items.map((item) => item.id)).toEqual(["t1", "t2"]);
+    store.close();
+  });
+
   test("closes unfinished todos when reconciliation recovers a source-only advance", async () => {
     const store = await openStore();
     const common = {

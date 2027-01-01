@@ -71,7 +71,7 @@ describe("packaged gates", () => {
     const gates = (stage: string) => stages.get(stage)!.exitGate.filter((task) => task.gate !== undefined).map((task) => [task.gate, task.with]);
     expect(gates("refinement")).toEqual([["criteria.js#perItem", { max: 15 }]]);
     expect(gates("planning")).toEqual([["cases.js#perCriterion", { max: 5 }]]);
-    expect(gates("implementation")).toEqual([["todos.js#finished", { maxOpen: 9 }], ["tests.js#perCriterion", { max: 5 }]]);
+    expect(gates("implementation")).toEqual([["todos.js#finished", { max: 9 }], ["tests.js#perCriterion", { max: 5 }]]);
     // The built-in checks stay, ahead of the function gates' neighbours.
     expect(stages.get("implementation")!.exitGate.map((task) => task.id)).toEqual(expect.arrayContaining(["pushed", "criteriaSynced", "criterionTests", "baseTestsFailed"]));
     expect(stages.get("refinement")!.exitGate.map((task) => task.id)).toEqual(expect.arrayContaining(["criteria", "labels", "outputs", "breakdownPlan", "dependencies"]));
@@ -80,18 +80,26 @@ describe("packaged gates", () => {
 
   test("packaged todo gate", async () => {
     const { runtime } = await packagedHome();
-    const run = (todos: unknown[], maxOpen = 9) => runtime.evaluate("todos.js#finished", { todos }, { maxOpen });
-    const none = await run([]);
-    expect(none).toEqual({ kind: "failed", message: "Write a todo list first." });
+    const run = (todos: unknown[], max = 9) => runtime.evaluate("todos.js#finished", { todos }, { max });
+    const many = (count: number, status: string) => Array.from({ length: count }, (_, index) => todo(status, `t-${index}`));
+    expect(await run([])).toEqual({ kind: "failed", message: "Write a todo list first." });
     const some = await run([todo("done", "a"), todo("pending", "b"), todo("in_progress", "c"), todo("done", "d"), todo("skipped", "e")]);
     expect(some).toEqual({ kind: "failed", message: "Finish these todos: b, c" });
-    const nine = await run(Array.from({ length: 9 }, (_, index) => todo("pending", `open-${index}`)));
-    expect(nine.message).toContain("open-0");
-    expect(nine.message).toContain("open-8");
-    const ten = await run(Array.from({ length: 10 }, (_, index) => todo("pending", `open-${index}`)));
-    expect(ten).toEqual({ kind: "failed", message: "10 open todos; the limit is 9." });
-    expect((await run([todo("pending", "x"), todo("in_progress", "y")], 1)).message).toBe("2 open todos; the limit is 1.");
-    expect((await run([todo("done"), todo("done", "b")])).kind).toBe("passed");
+    const nine = await run(many(9, "pending"));
+    expect(nine.message).toContain("t-0");
+    expect(nine.message).toContain("t-8");
+    // Every todo of the round counts against the limit, finished and skipped ones too.
+    expect(await run(many(10, "done"))).toEqual({ kind: "failed", message: "10 todos in this round; the limit is 9. Merge open todos." });
+    expect((await run([...many(9, "done"), todo("skipped", "s")])).message).toContain("the limit is 9");
+    expect((await run(many(10, "pending"))).message).toContain("the limit is 9");
+    expect((await run(many(9, "done"))).kind).toBe("passed");
     expect((await run([todo("done"), todo("skipped", "b")])).kind).toBe("passed");
+    // The earlier key still works, and the new one wins when both are given.
+    const legacy = (todos: unknown[], key: Record<string, unknown>) => runtime.evaluate("todos.js#finished", { todos }, key);
+    expect((await legacy(many(4, "done"), { maxOpen: 3 })).message).toContain("the limit is 3");
+    expect((await legacy(many(3, "done"), { maxOpen: 3 })).kind).toBe("passed");
+    expect((await legacy(many(4, "done"), { max: 9, maxOpen: 3 })).kind).toBe("passed");
+    expect(await legacy(many(1, "done"), { max: -1 })).toEqual({ kind: "error", message: expect.stringContaining("whole number") });
+    expect(await legacy(many(1, "done"), { max: 1.5 })).toEqual({ kind: "error", message: expect.stringContaining("whole number") });
   });
 });

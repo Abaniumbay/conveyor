@@ -3622,6 +3622,8 @@ export class ConveyorStore {
          UNION ALL
          SELECT 'todos', COUNT(*), COALESCE(MAX(updated_at), '') FROM item_todos
          UNION ALL
+         SELECT 'todo-rounds', COUNT(*), COALESCE(MAX(seq), '') FROM item_todo_rounds
+         UNION ALL
          SELECT 'notes', COUNT(*), COALESCE(MAX(seq), '') FROM item_notes
          UNION ALL
          SELECT 'indicators', COUNT(*), COALESCE(MAX(changed_at), '') FROM item_indicators

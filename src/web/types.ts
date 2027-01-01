@@ -56,6 +56,11 @@ export interface IssueTodosViewModel {
   items: ReadonlyArray<{ id: string; text: string; status: "pending" | "in_progress" | "done" | "skipped"; note?: string }>;
 }
 
+/** The todo list of one earlier round, shown read-only below the current list. */
+export interface IssueTodoRoundViewModel {
+  items: IssueTodosViewModel["items"];
+}
+
 /** Progress of an implementation item without todos: the non-manual criteria that have a linked test. */
 export interface IssueEvidenceViewModel {
   linked: number;
@@ -157,6 +162,8 @@ export interface IssueCardViewModel {
   csrfToken?: string;
   /** The item's todo list, kept by Conveyor; null until one is written. */
   todos: IssueTodosViewModel | null;
+  /** The lists of the item's earlier todo rounds, oldest first; only the selected item carries them. */
+  todoRounds?: readonly IssueTodoRoundViewModel[];
   /** The notes agents left on the item, oldest first; empty or absent when there are none. */
   notes?: readonly IssueNoteViewModel[];
   /** While an implementation item has no todo list: its criteria with linked tests; null otherwise. */

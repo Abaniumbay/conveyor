@@ -3,6 +3,7 @@
 // reaction to what webhook deliveries observed. Syncs of one repository run one at a time behind
 // its lock; GitHub stays authoritative and the store holds its projection.
 
+import { hasRole } from "../config/stage-roles";
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ConveyorConfig } from "../config/load";
@@ -511,6 +512,7 @@ export class RepositorySync {
       configHash: config.hash,
       repository: { id: repositoryId, configName: repositoryId, source: repository.source, address: repository.address, folder: repository.folder },
       stages: pipeline.stages.map((stage) => stage.id),
+      implementationStages: pipeline.stages.filter((stage) => hasRole(stage, "implementation")).map((stage) => stage.id),
       labels: config.labels,
       source: this.#deps.fencedSource(repositoryId),
       trust: this.#deps.trust,

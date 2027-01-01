@@ -74,4 +74,24 @@ describe("function gates through the service", () => {
     const results = w.store.gateEvaluations().list("issue").filter((entry) => entry.gateId === "todos").map((entry) => entry.result);
     expect(results).toEqual(["failed", "passed"]);
   });
+
+  test("a return to implementation starts a new todo round and the gate looks at it", async () => {
+    const w = await deliveryWorld({
+      review: ({ count }) => count === 1 ? { status: "changes-requested", finding: { path: "feature.txt", line: 1 } } : undefined,
+      implementationTodos: ({ count }) => count === 1 ? [{ id: "t1", text: "First round work", status: "done" }]
+        : count === 2 ? undefined
+        : count === 3 ? [{ id: "n1", text: "Fix the finding", status: "done" }, { id: "n2", text: "Update the docs", status: "pending" }]
+        : [{ id: "n1", text: "Fix the finding", status: "done" }, { id: "n2", text: "Update the docs", status: "done" }],
+    });
+    worlds.push(w);
+    await w.drive();
+    expect(w.store.todos().get("issue")!.items.map((todo) => [todo.id, todo.status])).toEqual([["n1", "done"], ["n2", "done"]]);
+    // The failed gate runs of the second round continued its list and started no round of their own.
+    expect(w.store.todos().rounds("issue").map((round) => round.items.map((todo) => [todo.id, todo.status]))).toEqual([[["t1", "done"]]]);
+    const results = w.store.gateEvaluations().list("issue").filter((entry) => entry.gateId === "todos");
+    expect(results.map((entry) => entry.result)).toEqual(["passed", "failed", "failed", "passed"]);
+    expect(results[1]!.message).toBe("Write a todo list first.");
+    const prompts = w.prompts.filter((entry) => entry.stage === "implementation");
+    expect(prompts[2]!.prompt).toContain("Write a todo list first.");
+  });
 });

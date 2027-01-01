@@ -55,10 +55,11 @@ function finishedProgress(items: Parameters<typeof summarizeTodos>[0]): string |
 
 function todosPart(deps: HandoverDeps) {
   const items = deps.store.todos().get(deps.issueId)?.items ?? [];
-  if (items.length === 0) return { present: false, note: "This item has no todo list yet.", items: [], progress: null, truncated: null };
+  if (items.length === 0) return { present: false, note: "This round has no todo list yet: write one for this round's work only (earlier rounds' todos are not part of it).", items: [], progress: null, truncated: null };
   const { shown, truncated } = bounded(items, HANDOVER_LIMITS.todos, "todos", "todo.get");
   return {
     present: true,
+    note: "This is the current round's list: after an interruption or retry continue it; only a return to implementation starts a new one.",
     progress: finishedProgress(items),
     items: shown.map((item) => ({ id: item.id, text: item.text, status: item.status, ...(item.note ? { note: item.note } : {}) })),
     truncated,

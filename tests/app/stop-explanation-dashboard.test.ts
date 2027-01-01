@@ -293,7 +293,7 @@ describe("a stop's explanation on the dashboard", () => {
     first.store.close();
     // Reopened without seeding anything: the stopped item is the one the previous version stored.
     const second = await world({ root: first.root, seed: false });
-    expect(second.store.schemaVersion()).toBe(82);
+    expect(second.store.schemaVersion()).toBe(83);
     expect(second.store.getIssue("item")).toMatchObject({ projectedState: "needs-intervention" });
     const view = second.views.issueDetails("csrf", "item")!.stopExplanation!;
     expect(view.source).toBe("fallback");

@@ -713,6 +713,41 @@ describe("ConveyorService dashboard", () => {
     store.close();
   });
 
+  test("a card's todo progress counts the current round only and the details carry the earlier rounds", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-todo-rounds-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "build", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] }] } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    store.upsertIssue({ id: "i", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://github.com/owner/repo/issues/1", title: "i", body: "", sourceState: "open", sourceStateReason: null, labels: ["conveyor", "conveyor:build"], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+    store.setQueueRank("i", 1);
+    store.setIssueProjection("i", { stage: "build", state: "active", warning: null });
+    store.setStageState({ issueId: "i", stageId: "build", status: "ready", feedbackCycle: 0, configHash: config.hash });
+    const todos = new ItemTodos(store.sqlite());
+    const earlier = Array.from({ length: 5 }, (_, index) => ({ id: `e${index}`, text: `Earlier ${index}`, status: "done" as const }));
+    todos.set("i", earlier, "run-0", "2026-10-01T00:00:00Z");
+    todos.startRound("i");
+    const service = new ConveyorService(config, store, {} as never);
+    const views = dashboardViews(service);
+    const card = () => views.dashboard("csrf").stages.flatMap((stage) => stage.issues).find((issue) => issue.id === "i")!;
+    expect(card().todos).toBeNull();
+    expect(views.issueDetails("csrf", "i")!.todoRounds).toEqual([{ items: earlier }]);
+    todos.set("i", [{ id: "a", text: "A", status: "done" }, { id: "b", text: "B", status: "pending" }], "run-1", "2026-10-03T10:00:00Z");
+    expect(card().todos).toMatchObject({ finished: 1, total: 2, percent: 50, current: "B" });
+    expect(card().todos!.items.map((item) => item.id)).toEqual(["a", "b"]);
+    expect(views.issueDetails("csrf", "i")!.todoRounds).toHaveLength(1);
+    expect(views.issueDetails("csrf", "i")!.todoRounds![0]!.items).toHaveLength(5);
+    store.close();
+  });
+
   test("a card carries the item's notes, oldest first, and none without notes", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-notes-"));
     temporaryDirectories.push(root);

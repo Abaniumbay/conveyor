@@ -33,7 +33,7 @@ function alive(pid: number): boolean {
 /** Every table that may hold a row of the item, with the column naming it. */
 const ITEM_TABLES: Array<[string, string]> = [
   ["issues", "id"], ["stage_states", "issue_id"], ["stage_cursors", "issue_id"], ["task_executions", "issue_id"],
-  ["item_todos", "issue_id"], ["questions", "issue_id"], ["issue_relationships", "parent_id"], ["issue_relationships", "child_id"],
+  ["item_todos", "issue_id"], ["item_todo_rounds", "issue_id"], ["questions", "issue_id"], ["issue_relationships", "parent_id"], ["issue_relationships", "child_id"],
   ["dependencies", "issue_id"], ["dependencies", "blocker_id"], ["enrollments", "issue_id"], ["stage_transitions", "issue_id"],
   ["conversation_messages", "issue_id"], ["runs", "issue_id"],
 ];
