@@ -18,7 +18,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 
-const image = { reference: IMAGE };
+const image = { reference: IMAGE, pull: "missing" as const };
 
 async function home(files: Record<string, string>, options: { timeoutMs?: number; runtime?: boolean; image?: boolean } = {}) {
   const engines = await fakeEngines(cleanups);

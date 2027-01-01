@@ -125,7 +125,9 @@ describe("the test steps of the Check workflow", () => {
     expect(command!.options.get("--timeout")).toBe("60000");
     expect(filtering(command!)).toEqual([]);
     expect([...command!.selections].sort()).toEqual([
+      "tests/gates/runtime-real.test.ts",
       "tests/isolation/container-network.test.ts",
+      "tests/isolation/coordinator-runs-real.test.ts",
       "tests/isolation/memory-capture-real.test.ts",
       "tests/isolation/pod-userns-real.test.ts",
       "tests/support/container-engine.test.ts",
