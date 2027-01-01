@@ -1867,4 +1867,11 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS item_todo_rounds_issue ON item_todo_rounds(issue_id, seq);
     `,
   },
+  {
+    version: 84,
+    sql: `
+      -- What each failed gate observation sent back, per check and per failing test, so a later head repeats a failure only when an earlier correction named it.
+      ALTER TABLE ci_gate_observations ADD COLUMN named_json TEXT NOT NULL DEFAULT '[]';
+    `,
+  },
 ];

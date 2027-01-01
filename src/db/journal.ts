@@ -57,6 +57,8 @@ export interface CiGateObservation {
   outcome: CiGateOutcome;
   fingerprint: string | null;
   checkNames: string[];
+  /** What the correction of a failed observation named, one key per check or failing test; empty for a passed one. */
+  named: string[];
   evidence: string[];
   changeUrl: string;
   createdAt: string;
@@ -71,6 +73,7 @@ export interface RecordCiGateObservation {
   outcome: CiGateOutcome;
   fingerprint: string | null;
   checkNames: string[];
+  named?: string[];
   evidence: string[];
   changeUrl: string;
 }
@@ -163,6 +166,7 @@ interface CiGateObservationRow {
   outcome: CiGateOutcome;
   fingerprint: string | null;
   check_names_json: string;
+  named_json: string;
   evidence_json: string;
   change_url: string;
   created_at: string;
@@ -476,7 +480,7 @@ export class ExecutionStore {
    * immediately preceding observation in this retry window. The epoch fence prevents a late CI
    * result from being compared after the item changed stage or state.
    */
-  recordCiGateObservation(input: RecordCiGateObservation): { observation: CiGateObservation; previous: CiGateObservation | null } {
+  recordCiGateObservation(input: RecordCiGateObservation): { observation: CiGateObservation; previous: CiGateObservation | null; earlierFailures: CiGateObservation[] } {
     return this.#fenced(input.issueId, input.expectedEpoch, () => {
       this.#db.query("INSERT OR IGNORE INTO ci_failure_windows(issue_id, retry_window) VALUES (?, 0)").run(input.issueId);
       const window = this.#db
@@ -491,13 +495,13 @@ export class ExecutionStore {
           .query(
             `INSERT INTO ci_gate_observations(
                issue_id, stage, retry_window, task_key, head_sha, outcome, fingerprint,
-               check_names_json, evidence_json, change_url, created_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               check_names_json, named_json, evidence_json, change_url, created_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              RETURNING *`,
           )
           .get(
             input.issueId, input.stage, window.retry_window, input.taskKey, input.headSha, input.outcome, input.fingerprint,
-            JSON.stringify(input.checkNames), JSON.stringify(input.evidence), input.changeUrl, at,
+            JSON.stringify(input.checkNames), JSON.stringify(input.named ?? []), JSON.stringify(input.evidence), input.changeUrl, at,
           ) as CiGateObservationRow;
       }
       const previous = this.#db
@@ -507,7 +511,13 @@ export class ExecutionStore {
            ORDER BY id DESC LIMIT 1`,
         )
         .get(input.issueId, window.retry_window, row.id) as CiGateObservationRow | null;
-      return { observation: ciGateObservation(row), previous: previous ? ciGateObservation(previous) : null };
+      // The failures since the window's last pass: a pass ends what an earlier correction can be compared with.
+      const older = (this.#db
+        .query("SELECT * FROM ci_gate_observations WHERE issue_id = ? AND retry_window = ? AND id < ? ORDER BY id DESC")
+        .all(input.issueId, window.retry_window, row.id) as CiGateObservationRow[]).map(ciGateObservation);
+      const passedAt = older.findIndex((entry) => entry.outcome === "passed");
+      const earlierFailures = (passedAt < 0 ? older : older.slice(0, passedAt)).filter((entry) => entry.outcome === "failed");
+      return { observation: ciGateObservation(row), previous: previous ? ciGateObservation(previous) : null, earlierFailures };
     });
   }
 
@@ -813,6 +823,7 @@ function ciGateObservation(row: CiGateObservationRow): CiGateObservation {
     outcome: row.outcome,
     fingerprint: row.fingerprint,
     checkNames: JSON.parse(row.check_names_json) as string[],
+    named: JSON.parse(row.named_json) as string[],
     evidence: JSON.parse(row.evidence_json) as string[],
     changeUrl: row.change_url,
     createdAt: row.created_at,

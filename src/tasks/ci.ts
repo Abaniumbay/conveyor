@@ -330,7 +330,11 @@ async function gate({ context, config, instance, issueId, journal, deps }: Passe
     const ordinaryFailures = allOrdinary.filter((run) => !handled.has(run.id));
     // A cancelled run is not a failure of the work: with nothing else wrong it never routes back to the agent.
     const cancelledOnly = ordinaryFailures.length > 0 && ordinaryFailures.every((run) => run.state === "cancelled");
-    const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines };
+    // Every failed check of the head, whichever path judges it: one correction names them all.
+    const everyFailure = allOrdinary.filter((run) => !answered.has(run.id));
+    const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines, everyFailure };
+    // A failure is sent back only once every check of the head has finished: a check still queued, running or yet to start is waited for first, and nothing is recorded.
+    if (failed.length > 0 && (running.length > 0 || snapshot.awaitingStart.length > 0)) return waitForCi(scope, [], config.settleSeconds)!;
     const unchanged = unchangedFailure(scope, failed);
     if (unchanged) return unchanged;
     if (requests.length > 0) {
@@ -367,7 +371,8 @@ function errorLines(run: FailedRun): string {
   const lines = (run.log ?? "").split("\n").filter((line) => line.trim() !== "");
   const at = lines.findLastIndex((line) => line.includes("##[error]"));
   const end = at < 0 ? lines.length : at + 1;
-  return [`${run.name}${run.url ? ` (${run.url})` : ""}:`, ...lines.slice(Math.max(0, end - 12), end)].join("\n");
+  const tests = run.tests && run.tests.length > 0 ? [`Failing tests: ${run.tests.map(displayFlakyTest).join(", ")}.`] : [];
+  return [`${run.name}${run.url ? ` (${run.url})` : ""}:`, ...tests, ...lines.slice(Math.max(0, end - 12), end)].join("\n");
 }
 
 /**
@@ -517,12 +522,50 @@ interface GateScope extends RerunScope {
   issueId: PassedArgs["issueId"] | undefined;
   journal: PassedArgs["journal"] | undefined;
   logLines: number;
+  /** Every failed check of the head not yet answered by a rerun, whichever path of the gate judges it. */
+  everyFailure: FailedRun[];
 }
 
-/** Records the failed set for cross-head comparison; a repeat of the preceding head's diagnosis stops for intervention. */
-function observeFailure({ context, change, snapshot, sha, instance, issueId, journal }: GateScope, bounded: ReturnType<typeof boundedFailureRuns>) {
+/** What a failed check puts on record: each failing test when the check names them, else its own diagnostics; a check with neither cannot repeat. */
+function namedFacts(run: FailedRun): Array<{ key: string; test?: FailedTest }> {
+  if (run.tests !== undefined) return run.tests.map((test) => ({ key: `${run.name}\u0000test\u0000${testKeyOf(test)}`, test }));
+  const fingerprint = ciFailureFingerprint([run]);
+  return fingerprint === null ? [] : [{ key: `${run.name}\u0000log\u0000${fingerprint}` }];
+}
+
+/**
+ * The stop for a failure that an earlier correction already named: one line for every failed check of this head with its link,
+ * and which of them (or which of their tests) repeated.
+ */
+function repeatedCiFailureReason(input: { changeUrl: string; sha: string; runs: FailedRun[]; repeated: ReadonlySet<string>; earlier: CiGateObservation[] }): string {
+  const { changeUrl, sha, runs, repeated, earlier } = input;
+  const lines = runs.map((run) => {
+    const facts = namedFacts(run);
+    const where = `- ${run.name} (${run.url ?? "no link"}):`;
+    if (run.tests !== undefined) {
+      const tests = facts.map(({ key, test }) => `${displayFlakyTest(test!)}${repeated.has(key) ? " (repeated)" : ""}`);
+      return `${where} failing tests: ${tests.join(", ")}`;
+    }
+    return facts.some(({ key }) => repeated.has(key)) ? `${where} repeated, an earlier correction named it` : `${where} failed, no earlier correction named it`;
+  });
+  const corrections = earlier.filter((entry) => entry.named.some((key) => repeated.has(key))).map((entry) => `An earlier correction at ${short(entry.headSha)} (${entry.changeUrl}) named: ${entry.checkNames.join(", ") || "unknown"}.`);
+  return [
+    "The same required CI failure repeated. Another automatic retry will not fix it.",
+    `Failed checks at ${sha} (${changeUrl}):`,
+    ...lines,
+    ...corrections,
+  ].join("\n");
+}
+
+/**
+ * Records the head's failed checks, and stops for intervention when an earlier correction of this item, on another head, already
+ * named one of them (or one of their failing tests) and the failure is back. What is sent back is every failed check of the head.
+ */
+function observeFailure({ context, change, snapshot, sha, instance, issueId, journal, everyFailure, logLines }: GateScope) {
+  const bounded = boundedFailureRuns(everyFailure, logLines);
   const report = describeCiFailure(change.url, sha, bounded);
   const fingerprint = ciFailureFingerprint(bounded);
+  const named = bounded.flatMap((run) => namedFacts(run).map(({ key }) => key));
   const observation = context.run && issueId && journal ? journal.recordCiGateObservation({
     issueId,
     stage: context.run.stage,
@@ -532,17 +575,19 @@ function observeFailure({ context, change, snapshot, sha, instance, issueId, jou
     outcome: "failed",
     fingerprint,
     checkNames: bounded.map((run) => run.name).sort(),
+    named,
     evidence: report.sections,
     changeUrl: change.url,
   }) : null;
-  if (fingerprint !== null && observation?.previous?.outcome === "failed" && observation.previous.fingerprint === fingerprint
-    && observation.previous.headSha !== snapshot.headSha) {
-    return fail(repeatedCiFailureReason(observation.previous, observation.observation), {
-      route: { stop: "needs-intervention" },
-      details: { requiredFixes: report.requiredFixes, evidence: [...observation.previous.evidence, ...observation.observation.evidence] },
-    });
-  }
-  return null;
+  if (!observation) return null;
+  const earlier = observation.earlierFailures.filter((entry) => entry.headSha !== snapshot.headSha);
+  const before = new Set(earlier.flatMap((entry) => entry.named));
+  const repeated = new Set(named.filter((key) => before.has(key)));
+  if (repeated.size === 0) return null;
+  return fail(repeatedCiFailureReason({ changeUrl: change.url, sha, runs: bounded, repeated, earlier }), {
+    route: { stop: "needs-intervention" },
+    details: { requiredFixes: report.requiredFixes, evidence: report.sections },
+  });
 }
 
 /** Failures on a head without a requested rerun: the first visit fails the gate, a later visit with the same failed runs reruns them. */
@@ -550,8 +595,7 @@ async function firstRerunOrFail(scope: GateScope, failures: FailedRun[]) {
   const { deps, change, snapshot, sha, instance } = scope;
   const marks = deps.store.executions();
   const head = snapshot.headSha;
-  const bounded = boundedFailureRuns(failures, scope.logLines);
-  const report = describeCiFailure(change.url, sha, bounded);
+  const report = describeCiFailure(change.url, sha, boundedFailureRuns(scope.everyFailure, scope.logLines));
   // A return to the same head with the very failed runs recorded by an earlier visit reruns them. Such a
   // visit records no failure observation: that one belongs to the first visit and a rerun is no new failure.
   const originals = readMarks<OriginalFailure>(marks, deps.issueId, head, "failed-first");
@@ -559,7 +603,7 @@ async function firstRerunOrFail(scope: GateScope, failures: FailedRun[]) {
   const candidates = failures.filter((run) => run.state === "failed");
   const sameSet = originals.length > 0 && originals.length === candidates.length && candidates.every((run) => originals.some((original) => original.id === run.id));
   if (sameSet && visit !== null && visit !== instance.idempotencyKey && flakyPolicy(deps).maxReruns > 0) return requestReruns({ ...scope, targets: candidates, requested: [] });
-  const repeated = observeFailure(scope, bounded);
+  const repeated = observeFailure(scope);
   if (repeated) return repeated;
   // The first sight of this failed set, or of a different one: remember it, and which visit saw it, so a later visit may rerun.
   if (!sameSet) {
@@ -570,7 +614,7 @@ async function firstRerunOrFail(scope: GateScope, failures: FailedRun[]) {
     marks.markCi(deps.issueId, head, "failed-visit", instance.idempotencyKey, at);
   }
   // No route of its own: the gate's configured `onFail` (normally a return to implementation) decides.
-  return fail([report.reason, ...candidates.map(errorLines)].join("\n"), { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
+  return fail([report.reason, ...scope.everyFailure.map(errorLines)].join("\n"), { details: { requiredFixes: report.requiredFixes, evidence: report.sections } });
 }
 
 /** A current failure that no requested rerun answers, on a head whose one automatic rerun is spent. */
@@ -578,7 +622,7 @@ function failureBesideRerun(scope: GateScope, failures: FailedRun[]) {
   const stuck = failures.filter((run) => !run.rerunnable);
   if (stuck.length > 0) return providerCannotRerun(stuck, scope.sha);
   // Observed for cross-head comparison. Another trip through implementation would only meet the same failure again.
-  return observeFailure(scope, boundedFailureRuns(failures, scope.logLines))
+  return observeFailure(scope)
     ?? blocked(cannotRerunReason(failures, scope.sha, "this head's one automatic rerun was already used"));
 }
 
@@ -1038,12 +1082,11 @@ async function namedGate(scope: GateScope, requests: OriginalFailure[], current:
 /** The normal failure route for tests the change may have caused; known flaky tests beside them are not what it asks to fix. */
 function changeMayHaveCaused(scope: GateScope, rows: Row[]) {
   const { change, sha } = scope;
-  const bounded = boundedFailureRuns(rows.map((row) => row.run), scope.logLines);
-  const report = describeCiFailure(change.url, sha, bounded);
+  const report = describeCiFailure(change.url, sha, boundedFailureRuns(scope.everyFailure, scope.logLines));
   const causes = rows.flatMap((row) => row.unconfirmed.map((test) => ({ run: row.run, test })));
   const requiredFixes = causes.map(({ run, test }) => `Fix the failing test ${displayFlakyTest(test)} in the "${run.name}" check (${run.url ?? "no URL"}); it is not known to be flaky. Read the log with ci.getLogs.`);
   const reason = `${report.reason} Failing tests the change may have caused: ${causes.map(({ test, run }) => `${displayFlakyTest(test)} (${run.name})`).join(", ")}.`;
-  const result = observeFailure(scope, bounded) ?? fail(reason, { details: { requiredFixes, evidence: report.sections } });
+  const result = observeFailure(scope) ?? fail(reason, { details: { requiredFixes, evidence: report.sections } });
   // The gate has judged a failing test unconfirmed, so this stop is a CI failure whatever the tests' record says.
   return result.status === "fail" ? { ...result, cause: "CI failure" as const } : result;
 }
@@ -1097,23 +1140,12 @@ function cancelledReason(runs: CiContext["runs"], reran: ReadonlySet<string>, sh
 
 function boundedFailureRuns(failed: CiContext["runs"], lines: number) {
   return failed.map((run) => {
-    if (run.log === null) return run;
+    const failingTests = run.tests?.map(displayFlakyTest);
+    const named = failingTests === undefined ? run : { ...run, failingTests };
+    if (run.log === null) return named;
     const log = boundLog(run.log, { lines });
-    return { ...run, log: log === run.log ? log : `${log}\n[Excerpt truncated by Conveyor.]` };
+    return { ...named, log: log === run.log ? log : `${log}\n[Excerpt truncated by Conveyor.]` };
   });
-}
-
-function repeatedCiFailureReason(first: CiGateObservation, second: CiGateObservation): string {
-  const evidence = (label: string, observation: CiGateObservation) => [
-    `${label} failure: ${observation.changeUrl} at ${short(observation.headSha)}.`,
-    `Failed checks: ${observation.checkNames.join(", ") || "unknown"}.`,
-    ...observation.evidence,
-  ].join("\n\n");
-  return [
-    "The same required CI failure repeated. Another automatic retry will not fix it.",
-    evidence("First", first),
-    evidence("Second", second),
-  ].join("\n\n");
 }
 
 /**

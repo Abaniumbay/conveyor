@@ -381,7 +381,7 @@ describe("ci.passed", () => {
   });
 
   test("fails with focused logs and a retry route when a run failed", async () => {
-    const snapshot = ci({ runs: [crun("Tests", "failed", { log: "##[error]boom" }), crun("Lint", "running"), crun("Ext", "failed", { hasLog: false, url: null })] });
+    const snapshot = ci({ runs: [crun("Tests", "failed", { log: "##[error]boom" }), crun("Lint", "passed"), crun("Ext", "failed", { hasLog: false, url: null })] });
     const result = await run("ci.passed", { context: gateCtx(snapshot) }) as Fail;
     expect(result.status).toBe("fail");
     expect(result.route).toBeUndefined();
@@ -462,29 +462,94 @@ describe("ci.passed", () => {
     expect((result.details as { evidence: string[] }).evidence[0]).toContain("log unavailable: HTTP 404");
   });
 
-  test("stops the second consecutive diagnosed failure on a different head with both failures as evidence", async () => {
+  test("a failed check beside a queued or not-yet-registered check is pending and records nothing", async () => {
     const w = await world();
-    const snapshotFor = (headSha: string) => ci({ headSha, runs: [crun("Tests", "failed", { log: "##[error] creates a widget", url: `https://ci/Tests/${headSha}` })] });
-    const context = (headSha: string) => gateCtx(snapshotFor(headSha), {
-      run: {
-        stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3,
-        taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null,
-      },
-    });
-    const attempt = (id: string, headSha: string) => run("ci.passed", {
-      context: context(headSha), issueId: "i1", journal: w.store.executions(), deps: w.deps,
+    const attempt = (id: string, snapshot: CiContext) => run("ci.passed", {
+      context: gateCtx(snapshot, {
+        run: { stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3, taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null },
+      }),
+      issueId: "i1", journal: w.store.executions(), deps: w.deps,
       instance: { id: "ciPassed", stage: "implementation", idempotencyKey: id, resumed: false },
     });
+    const probe = () => w.store.executions().recordCiGateObservation({
+      issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",
+      headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: "u",
+    }).previous;
+    const failed = crun("Tests", "failed", { log: "##[error]boom" });
+    const queued = await attempt("a", ci({ runs: [failed, crun("Lint", "queued")] })) as Pending;
+    expect(queued.status).toBe("pending");
+    expect(queued.message).toContain("Waiting for CI at head1");
+    expect(queued.message).toContain("Lint");
+    const unregistered = await attempt("b", ci({ awaitingStart: ["Deploy"], runs: [failed] })) as Pending;
+    expect(unregistered.status).toBe("pending");
+    expect(unregistered.message).toContain("Deploy to start");
+    expect(probe()).toBeNull();
+    const done = await attempt("c", ci({ runs: [failed, crun("Lint", "passed")] })) as Fail;
+    expect(done.status).toBe("fail");
+    expect(done.message).toContain("Tests");
+  });
 
-    expect((await attempt("first", "head1")) as Fail).toMatchObject({ status: "fail" });
-    const repeated = await attempt("second", "head2") as Fail;
-    expect(repeated.route).toEqual({ stop: "needs-intervention" });
-    expect(repeated.message).toContain("same required CI failure repeated");
-    expect(repeated.message).toContain("Another automatic retry will not fix it");
-    expect(repeated.message.match(/https:\/\/ci\/Tests\/head1/g)).toHaveLength(1);
-    expect(repeated.message.match(/https:\/\/ci\/Tests\/head2/g)).toHaveLength(1);
-    expect(repeated.message.match(/##\[error\] creates a widget/g)).toHaveLength(2);
-    expect((repeated.details as { evidence: string[] }).evidence).toHaveLength(2);
+  describe("a failure repeats only when an earlier correction named it", () => {
+    const sequence = async () => {
+      const w = await world();
+      const runFor = (name: string, state: "failed" | "passed", log: string, head: string) => crun(name, state, { log, url: `https://ci/${name}/${head}` });
+      const attempt = (id: string, headSha: string, runs: ReturnType<typeof crun>[]) => run("ci.passed", {
+        context: gateCtx(ci({ headSha, runs }), {
+          run: { stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3, taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null },
+        }),
+        issueId: "i1", journal: w.store.executions(), deps: w.deps,
+        instance: { id: "ciPassed", stage: "implementation", idempotencyKey: id, resumed: false },
+      }) as Promise<Fail>;
+      return { attempt, runFor };
+    };
+
+    test("AC-3.1: a check named at head1 repeats at head2 although the failing set changed", async () => {
+      const { attempt, runFor } = await sequence();
+      const first = await attempt("first", "head1", [runFor("Tests", "failed", "##[error] creates a widget", "head1"), runFor("Lint", "failed", "##[error] renders a card", "head1")]);
+      expect(first.status).toBe("fail");
+      expect(first.route).toBeUndefined();
+      expect(first.message).toContain("Tests");
+      expect(first.message).toContain("Lint");
+      const second = await attempt("second", "head2", [runFor("Tests", "failed", "##[error] creates a widget", "head2"), runFor("Lint", "passed", "", "head2")]);
+      expect(second.route).toEqual({ stop: "needs-intervention" });
+      expect(second.message).toContain("same required CI failure repeated");
+      expect(second.message).toContain("https://ci/Tests/head2");
+      expect((second.details as { evidence: string[] }).evidence.join("\n")).toContain("##[error] creates a widget");
+    });
+
+    test("AC-3.2: a check no earlier correction named is an ordinary correction, even with an earlier check's error text", async () => {
+      const { attempt, runFor } = await sequence();
+      const log = "##[error] creates a widget";
+      await attempt("one", "head1", [runFor("Tests", "failed", log, "head1"), runFor("Lint", "passed", "", "head1")]);
+      const second = await attempt("two", "head2", [runFor("Tests", "passed", "", "head2"), runFor("Lint", "failed", log, "head2")]);
+      expect(second.status).toBe("fail");
+      expect(second.route).toBeUndefined();
+      expect(second.message).not.toContain("same required CI failure repeated");
+      const third = await attempt("three", "head3", [runFor("Tests", "passed", "", "head3"), runFor("Lint", "failed", log, "head3")]);
+      expect(third.route).toEqual({ stop: "needs-intervention" });
+      expect(third.message).toContain("same required CI failure repeated");
+    });
+
+    test("AC-4.1: the stop names every failed check of the current head with its link and says which repeated", async () => {
+      const { attempt, runFor } = await sequence();
+      await attempt("first", "head1", [runFor("Tests", "failed", "##[error] creates a widget", "head1"), runFor("Lint", "failed", "##[error] renders a card", "head1")]);
+      const stop = await attempt("second", "head2", [
+        runFor("Tests", "failed", "##[error] creates a widget", "head2"),
+        runFor("Lint", "failed", "##[error] renders a table", "head2"),
+        runFor("Build", "failed", "##[error] packaging broke", "head2"),
+      ]);
+      expect(stop.route).toEqual({ stop: "needs-intervention" });
+      const line = (name: string) => stop.message.split("\n").find((text) => text.startsWith(`- ${name} `))!;
+      expect(line("Tests")).toContain("https://ci/Tests/head2");
+      expect(line("Tests")).toContain("repeated");
+      expect(line("Lint")).toContain("https://ci/Lint/head2");
+      expect(line("Lint")).not.toContain("repeated");
+      expect(line("Build")).toContain("https://ci/Build/head2");
+      expect(line("Build")).not.toContain("repeated");
+      const details = stop.details as { requiredFixes: string[]; evidence: string[] };
+      expect(details.requiredFixes).toHaveLength(3);
+      expect(details.evidence).toHaveLength(3);
+    });
   });
 
   test("does not stop as a repeat when only the printed error differs behind an identical echoed script", async () => {
@@ -1149,7 +1214,7 @@ describe("a cancelled run through the stage executor", () => {
 
     const outcome = await executor.execute({ issueId: "i1", pipeline, stageId: "implementation", baseContext, deps: w.deps });
     const stopped = outcome as Extract<typeof outcome, { kind: "stopped" }>;
-    expect(stopped.reason.match(/https:\/\/ci\/Tests/g)).toHaveLength(2);
+    expect(stopped.reason.match(/https:\/\/ci\/Tests/g)).toHaveLength(1);
     const stopReason = stopped.reason;
     expect(outcome).toMatchObject({
       kind: "stopped", state: "needs-intervention",
@@ -1301,8 +1366,10 @@ describe("the one automatic rerun of failed required checks on an unchanged head
     crun(name, "failed", { rerunnable: true, log: `##[error] ${name} broke`, ...over });
   const both = () => ci({ runs: [failedRun("Tests"), failedRun("Lint")] });
   /** The stored outcome of the item's latest gate observation, read through a probe that adds a row of its own. */
+  let probes = 0;
+  // Each probe is a new observation, so it compares with everything recorded before it, and only what was recorded before it.
   const lastObservation = (w: W) => w.store.executions().recordCiGateObservation({
-    issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",
+    issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: `probe-${probes++}`,
     headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: PR_URL,
   }).previous;
 
@@ -1421,7 +1488,6 @@ describe("the one automatic rerun of failed required checks on an unchanged head
   test("AC-8.2: a check that fails for the first time beside a completed or pending rerun stops blocked, naming it", async () => {
     const snapshots = {
       completed: () => ci({ runs: [crun("Tests", "passed", { id: "id-Tests-2" }), failedRun("Lint", { rerunnable: false })] }),
-      pending: () => ci({ runs: [crun("Tests", "running", { id: "id-Tests-2" }), failedRun("Lint", { rerunnable: false })] }),
     };
     for (const [label, snapshot] of Object.entries(snapshots)) {
       const w = await world();
@@ -1435,6 +1501,12 @@ describe("the one automatic rerun of failed required checks on an unchanged head
       expect(stopped.message).not.toContain("failed again after its one automatic rerun");
       expect(reruns(w)).toEqual(["rerun id-Tests"]);
     }
+    // While the rerun is still going, the new failure waits for it: every check of the head finishes first.
+    const pendingWorld = await world();
+    await visit(pendingWorld, "first", ci({ runs: [failedRun("Tests"), crun("Lint", "passed")] }));
+    await visit(pendingWorld, "second", ci({ runs: [failedRun("Tests"), crun("Lint", "passed")] }));
+    const waiting = await visit(pendingWorld, "pending", ci({ runs: [crun("Tests", "running", { id: "id-Tests-2" }), failedRun("Lint", { rerunnable: false })] })) as Pending;
+    expect(waiting.status).toBe("pending");
     // A rerunnable check that fails newly has no rerun left on this head either.
     const w = await world();
     await visit(w, "first", ci({ runs: [failedRun("Tests"), crun("Lint", "passed")] }));
@@ -1966,8 +2038,10 @@ describe("a failed or cancelled check whose workflow run has not finished", () =
     instance: { id: "ciPassed", stage: "implementation", idempotencyKey: key, resumed: false },
   }) as Promise<Pass | Fail | Pending>;
   const marks = (w: W, kind: Parameters<ReturnType<ConveyorStore["executions"]>["ciMarks"]>[2]) => w.store.executions().ciMarks("i1", "head1", kind);
+  let probes = 0;
+  // Each probe is a new observation, so it compares with everything recorded before it, and only what was recorded before it.
   const lastObservation = (w: W) => w.store.executions().recordCiGateObservation({
-    issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: "probe",
+    issueId: "i1", stage: "implementation", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: `probe-${probes++}`,
     headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: PR_URL,
   }).previous;
   const rerunPosts = (sim: Sim) => sim.posts.filter((path) => path.endsWith("/rerun"));
@@ -1985,17 +2059,26 @@ describe("a failed or cancelled check whose workflow run has not finished", () =
     expect(lastObservation(w)).toBeNull();
   });
 
-  test("AC-2.1: a failed check whose own workflow run is complete still fails on first sight beside a running check of another run", async () => {
+  test("AC-1.1: a failed check waits for a check of another workflow run, then fails with it finished", async () => {
     const { w, sim } = await setup();
     sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(20, "Other", 901, "in_progress", null)];
     sim.workflowStatus = { 900: "completed", 901: "in_progress" };
-    const result = await visit(w, "first") as Fail;
-    expect(result.status).toBe("fail");
-    expect(result.route).toBeUndefined();
-    expect(result.message).toContain("Tests");
-    expect(JSON.stringify(result)).toContain("Tests broke");
+    const first = await visit(w, "first") as Pending;
+    expect(first.status).toBe("pending");
+    expect((first as { route?: unknown }).route).toBeUndefined();
     expect(sim.posts).toEqual([]);
+    expect(marks(w, "failed-first")).toEqual([]);
+    expect(marks(w, "failed-visit")).toEqual([]);
+    expect(lastObservation(w)).toBeNull();
+    sim.runs = [at(11, "Tests", 900, "completed", "failure"), at(20, "Other", 901, "completed", "success")];
+    sim.workflowStatus = { 900: "completed", 901: "completed" };
+    const second = await visit(w, "second") as Fail;
+    expect(second.status).toBe("fail");
+    expect(second.route).toBeUndefined();
+    expect(second.message).toContain("Tests");
+    expect(JSON.stringify(second)).toContain("Tests broke");
     expect(marks(w, "failed-first")).toHaveLength(1);
+    expect(lastObservation(w)).not.toBeNull();
   });
 
   test("AC-3.1: once the run has completed, the first visit fails the gate; the rerun follows on the visit after", async () => {
