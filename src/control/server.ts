@@ -16,6 +16,7 @@ import type { ReportPeriod } from "../web/types";
 import { workerSteps, workerView } from "../app/worker-page";
 import { workerProblems } from "../app/worker-problems";
 import { itemGateEvaluations, itemTransitions } from "../app/item-history";
+import { stageTimes } from "../web/stage-time";
 import { COORDINATOR_MACHINE, runningMachines } from "../app/running-machines";
 import type { StepExecution } from "../db/step-executions";
 import type { ControlSources } from "../app/control-sources";
@@ -273,6 +274,16 @@ function approvalChanges(sources: ControlSources, issueId: string): Array<{ stag
   return changes;
 }
 
+/** The stage's own seconds and the seconds a stopped item has waited for a person, both rounded; null when not known. */
+function stageTiming(sources: ControlSources, issueId: string, stage: string | null, state: string | null | undefined) {
+  const times = stageTimes(itemTransitions(sources.config, sources.store, issueId) ?? [], { state: state ?? "" }, Date.now());
+  const stageSeconds = stage === null ? undefined : times.seconds.get(stage);
+  return {
+    stageSeconds: stageSeconds === undefined ? null : Math.round(stageSeconds),
+    waitedSeconds: times.waited === null ? null : Math.round(times.waited.seconds),
+  };
+}
+
 function item(sources: ControlSources, issueId: string) {
   const issue = sources.store.getIssue(issueId)!;
   const stageIds = stageIdsOf(sources, issue);
@@ -281,13 +292,17 @@ function item(sources: ControlSources, issueId: string) {
   const running = sources.activeWork().items.some((entry) => entry.issueId === issueId);
   const paused = issue.labels.includes(sources.config.labels.metadata.paused);
   const stoppedRollup = STOPPED.has(issue.projectedState ?? "") && sources.store.listChildren(issueId).length > 0;
+  // The stage's own time and, apart from it, how long a stopped item has waited for a person; the dashboard's journey reads the same.
+  const stage = now?.stage ?? issue.projectedStage;
+  const timing = stageTiming(sources, issueId, stage, now?.state ?? issue.projectedState);
   return {
     item: itemReference(sources, issueId),
     id: issue.id,
     title: issue.title,
     url: issue.sourceUrl,
     sourceState: issue.sourceState,
-    stage: now?.stage ?? issue.projectedStage,
+    stage,
+    ...timing,
     state: running ? "running" : now?.state ?? issue.projectedState,
     since: now?.since ?? null,
     blocker: now?.reason ?? null,

@@ -1852,6 +1852,28 @@ describe("choosing among a stopped item's options", () => {
     expect((await shownJson(cli, "app:2")).explanation).toBeNull();
   });
 
+  test("AC-5.2 item show gives a stopped item's wait for the owner apart from its stage time", async () => {
+    const { store, cli, config } = await running();
+    const stage = store.getIssue("issue-1")!.projectedStage!;
+    const id = stop(store, "issue-1");
+    const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+    // The stage was entered 2 h 27 m 30 s ago and the item stopped 4 minutes later: the stage's own time is 4 m, the wait 2 h 23 m 30 s.
+    store.sqlite().query("UPDATE stage_transitions SET created_at = ?, completed_at = ? WHERE id = ?").run(ago(8610), ago(8610), id);
+    store.sqlite().query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES ('entered', 'issue-1', NULL, ?, 'completed', ?, ?, 'advance')").run(stage, ago(8850), ago(8850));
+    const shown = (await cli("item", "show", "app:1")).out.split("\n");
+    expect(shown).toContain("Time in stage: 4m");
+    expect(shown).toContain("Waiting for you: 2h 23m");
+    const json = JSON.parse((await cli("item", "show", "app:1", "--json")).out) as { waitedSeconds: number | null; stageSeconds: number | null };
+    expect(json.waitedSeconds).toBeGreaterThan(8605);
+    expect(json.waitedSeconds).toBeLessThan(8615);
+    expect(json.stageSeconds).toBeGreaterThan(235);
+    expect(json.stageSeconds).toBeLessThan(245);
+    store.setIssueProjection("issue-2", { stage: "implementation", state: "active", warning: null });
+    store.setStageState({ issueId: "issue-2", stageId: "implementation", status: "active", feedbackCycle: 0, configHash: config.hash });
+    expect((await cli("item", "show", "app:2")).out).not.toContain("Waiting for you");
+    expect((JSON.parse((await cli("item", "show", "app:2", "--json")).out) as { waitedSeconds: number | null }).waitedSeconds).toBeNull();
+  });
+
   test("AC-8.1 AC-8.2 status shows the whole what-happened sentence, or the fallback sentence", async () => {
     const { store, cli } = await running();
     const long = `${"The builder stopped ".repeat(14)}ENDMARK.`;

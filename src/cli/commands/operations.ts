@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { loadConfig } from "../../config/load";
 import { BUILD, versionLine } from "../../version";
 import { reasonSummary } from "../../web/format";
+import { formatElapsed } from "../../web/app/format";
 import { CliError, EXIT } from "../args";
 import { positional, printJson, stringOption, type Command, type CommandContext } from "../command";
 import type { StopExplanationView } from "../../core/stop-explanation";
@@ -183,6 +184,8 @@ const itemPath = (context: CommandContext, suffix = "") => `/v1/items/${encodeUR
 
 interface ItemPayload {
   item: string; title: string; url: string; stage: string | null; state: string | null; since: string | null;
+  /** The stage's own working time, and how long a stopped item has waited for a person since; null when not known or not waiting. */
+  stageSeconds: number | null; waitedSeconds: number | null;
   blocker: string | null; warning: string | null; paused: boolean; promoted: boolean;
   /** The stage ids at which the item waits for a person's approval, and the warnings about approval labels that name no stage. */
   approvalRequiredStages: string[]; approvalWarnings: string[];
@@ -218,6 +221,14 @@ function stopLines(item: ItemPayload): string[] {
   ];
 }
 
+/** The stage's own time and, apart from it, a stopped item's wait for a person. */
+function timeLines(item: ItemPayload): string[] {
+  return [
+    ...(item.stageSeconds != null ? [`Time in stage: ${formatElapsed(item.stageSeconds)}`] : []),
+    ...(item.waitedSeconds != null ? [`Waiting for you: ${formatElapsed(item.waitedSeconds)}`] : []),
+  ];
+}
+
 export const itemShow: Command = {
   name: "item show",
   usage: "<item>",
@@ -229,6 +240,7 @@ export const itemShow: Command = {
       `${item.item}: ${item.title}`,
       `  ${item.url}`,
       `Stage: ${item.stage ?? "-"}   State: ${item.paused ? "paused" : item.state === "waiting" ? "Waiting" : item.state === "queued" ? "Queued" : item.state ?? "-"}${item.since ? `   Since: ${item.since}` : ""}`,
+      ...timeLines(item),
       ...(item.promoted ? ["Promoted: it goes first wherever items wait for a slot"] : []),
       ...stopLines(item),
       ...(item.warning && item.warning !== item.blocker ? [`Warning: ${item.warning}`] : []),

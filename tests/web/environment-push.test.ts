@@ -79,7 +79,7 @@ describe("migration 77", () => {
       INSERT INTO push_withheld(event_id) VALUES ('e1');`);
     old.close();
     const store = await ConveyorStore.open(file);
-    expect(store.schemaVersion()).toBe(83);
+    expect(store.schemaVersion()).toBe(84);
     expect(store.getPushPreferences("a1")).toMatchObject({ questions: true });
     const count = (table: string) => (store.sqlite().query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     expect([count("push_events"), count("push_event_subscriptions"), count("push_deliveries")]).toEqual([1, 1, 1]);

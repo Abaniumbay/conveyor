@@ -7,7 +7,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { CiRerunRejectedError } from "../../src/app/ci-provider";
 import { flakyTestKey } from "../../src/db/flaky";
 import {
-  ciRun, ciWorld, cleanDirectories, flakyOf, messageOf, namesOf, report, restarted, visit,
+  PR_URL, ciRun, ciWorld, cleanDirectories, flakyOf, messageOf, namesOf, report, restarted, visit,
   type CiWorld, type Fail, type JunitCaseSpec, type Pending,
 } from "../support/ci-world";
 
@@ -395,11 +395,11 @@ describe("routing named failures", () => {
       check(waiting, "Tests", [[cart("totals")], "pass"]);
       waiting.provider.runs.push(ciRun("Lint", state, { id: "id-lint" }));
       await visit(waiting);
-      // Tests' rerun passed, but another required check has not finished: the gate waits and requests nothing more.
+      // Another required check has not finished: the gate waits for it before it judges Tests, and requests no rerun meanwhile.
       const held = await visit(waiting) as Pending;
       expect(held.status).toBe("pending");
       expect(held.waitFor?.kind).toBe("ci");
-      expect(waiting.provider.reruns()).toEqual(["rerun id-1"]);
+      expect(waiting.provider.reruns()).toEqual([]);
     }
     const lint = await ciWorld({ ci: JUNIT });
     check(lint, "Tests", [[cart("totals")], "pass"]);
@@ -585,6 +585,96 @@ describe("routing each failing check on its own evidence", () => {
     expect(w.provider.reruns()).toEqual(["rerun id-1"]);
   });
 
+  test("a named failure beside a running check keeps the gate pending and records nothing", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")]]);
+    w.provider.runs.push(ciRun("Web", "running"));
+    const probe = () => w.store.executions().recordCiGateObservation({
+      issueId: "i1", stage: "impl", expectedEpoch: w.store.executions().stageEpoch("i1"), taskKey: `probe-${w.visits}`,
+      headSha: "probe", outcome: "passed", fingerprint: null, checkNames: [], evidence: [], changeUrl: PR_URL,
+    }).previous;
+    const waiting = await visit(w);
+    expect(waiting.status).toBe("pending");
+    expect((waiting as { route?: unknown }).route).toBeUndefined();
+    expect(w.provider.reruns()).toEqual([]);
+    expect(probe()).toBeNull();
+    w.provider.runs = w.provider.runs.map((run) => run.name === "Web" ? { ...run, state: "passed" as const } : run);
+    const after = await visit(w);
+    expect(after.status).not.toBe("pass");
+    expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+  });
+
+  test("the correction names every failed check, the named one with its failing tests", async () => {
+    const w = await ciWorld({ ci: JUNIT });
+    check(w, "Tests", [[cart("totals")], "pass"]);
+    check(w, "Lint", ["unnamed"]);
+    w.provider.runs.push(ciRun("CI gate", "failed", { id: "id-gate" }));
+    w.provider.logs["id-gate"] = "failure success success";
+    const result = await visit(w) as Fail;
+    expect(result.status).toBe("fail");
+    expect(result.route).toBeUndefined();
+    const details = result.details as { requiredFixes: string[]; evidence: string[] };
+    expect(details.requiredFixes).toHaveLength(3);
+    for (const text of [messageOf(result), JSON.stringify(details.requiredFixes), details.evidence.join("\n")]) {
+      for (const name of ["Tests", "Lint", "CI gate"]) {
+        expect(text).toContain(name);
+        expect(text).toContain(`https://ci/${name}`);
+      }
+      expect(text).toContain("Cart#totals");
+    }
+    expect(w.provider.reruns()).toEqual(["rerun id-1"]);
+  });
+
+  test("a named test repeats only when the earlier correction named it", async () => {
+    const world = async () => ciWorld({ ci: { ...JUNIT, flaky: { maxReruns: 0 } } });
+    // Each head has its own runs, as the provider lists them: the same check name, other run ids.
+    const newHead = (w: CiWorld, head: string, build: () => void) => {
+      w.provider.runs = [];
+      build();
+      w.provider.runs = w.provider.runs.map((run) => {
+        if (w.provider.logs[run.id] !== undefined) w.provider.logs[`${run.id}-${head}`] = w.provider.logs[run.id]!;
+        return { ...run, id: `${run.id}-${head}` };
+      });
+      w.changeState.change = { ...w.changeState.change, headSha: head };
+    };
+    const w = await world();
+    const epoch = w.store.executions().stageEpoch("i1");
+    check(w, "Tests", [[cart("totals"), cart("tax")]]);
+    check(w, "Lint", ["unnamed"]);
+    const first = await visit(w, { epoch }) as Fail;
+    expect(first.status).toBe("fail");
+    expect(first.route).toBeUndefined();
+    expect(messageOf(first)).toContain("Cart#totals");
+    expect(messageOf(first)).toContain("Cart#tax");
+    newHead(w, "head2", () => check(w, "Tests", [[cart("totals")]], { head: "head2" }));
+    const second = await visit(w, { epoch }) as Fail;
+    expect(second.route).toEqual({ stop: "needs-intervention" });
+    expect(messageOf(second)).toContain("same required CI failure repeated");
+    newHead(w, "head3", () => check(w, "Tests", [[cart("shipping")]], { head: "head3" }));
+    const third = await visit(w, { epoch }) as Fail;
+    expect(third.status).toBe("fail");
+    expect(third.route).toBeUndefined();
+    expect(messageOf(third)).not.toContain("same required CI failure repeated");
+
+    // The stop lists every failed check of the head, and marks only what repeated.
+    const b = await world();
+    check(b, "Tests", [[cart("totals"), cart("tax")]]);
+    await visit(b, { epoch });
+    newHead(b, "head2", () => {
+      check(b, "Tests", [[cart("totals")]], { head: "head2" });
+      check(b, "Lint", ["unnamed"], { head: "head2" });
+      b.provider.logs["id-Lint-1"] = "##[error]a new lint failure";
+    });
+    const stop = await visit(b, { epoch }) as Fail;
+    expect(stop.route).toEqual({ stop: "needs-intervention" });
+    const line = (name: string) => messageOf(stop).split("\n").find((text) => text.startsWith(`- ${name} `))!;
+    expect(line("Tests")).toContain("https://ci/Tests");
+    expect(line("Tests")).toContain("Cart#totals (repeated)");
+    expect(line("Tests")).not.toContain("Cart#tax");
+    expect(line("Lint")).toContain("https://ci/Lint");
+    expect(line("Lint")).not.toContain("repeated");
+  });
+
   test("a rerun that is still running keeps the gate pending although another requested rerun failed again", async () => {
     const w = await ciWorld({ ci: JUNIT });
     check(w, "Tests", ["unnamed", "unnamed"]);
@@ -761,8 +851,10 @@ describe("judging a failure against its history and the base branch", () => {
   test("AC-60.1: an unknown test is told once even when the rerun passes beside a required check that is still running", async () => {
     const w = await ciWorld();
     check(w, "Tests", ["unnamed", "pass"]);
-    w.provider.runs = [...w.provider.runs, ciRun("Lint", "running", { id: "lint-1" })];
     await visit(w);
+    await visit(w);
+    // The rerun passed; another required check is now running.
+    w.provider.runs = [...w.provider.runs, ciRun("Lint", "running", { id: "lint-1" })];
     expect((await visit(w)).status).toBe("pending");
     w.provider.runs = w.provider.runs.map((run) => run.name === "Lint" ? { ...run, state: "passed" as const } : run);
     expect((await visit(w)).status).toBe("pass");
@@ -773,8 +865,9 @@ describe("judging a failure against its history and the base branch", () => {
   test("AC-1.1: reports are read with a size bound, and a comparison already settled is not read again while another check runs", async () => {
     const w = await ciWorld({ ci: JUNIT });
     check(w, "Tests", [[cart("totals")], "pass"]);
+    await visit(w);
     w.provider.runs = [...w.provider.runs, ciRun("Lint", "running", { id: "lint-1" })];
-    await visit(w); await visit(w);
+    await visit(w);
     expect(flakyOf(w)).toHaveLength(1);
     const before = w.provider.reportCalls.length;
     expect(before).toBeGreaterThan(0);

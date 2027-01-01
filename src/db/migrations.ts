@@ -1867,4 +1867,14 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS item_todo_rounds_issue ON item_todo_rounds(issue_id, seq);
     `,
   },
+  {
+    version: 84,
+    sql: `
+      -- What each failed gate observation sent back, per check and per failing test, so a later head repeats a failure only when an earlier correction named it.
+      CREATE TABLE IF NOT EXISTS ci_gate_observation_named (
+        observation_id INTEGER PRIMARY KEY REFERENCES ci_gate_observations(id) ON DELETE CASCADE,
+        named_json TEXT NOT NULL
+      );
+    `,
+  },
 ];

@@ -132,7 +132,10 @@ export function boundSnapshotLogs<T extends { runs: Array<{ log: string | null }
   return { ...snapshot, runs: snapshot.runs.map((run) => run.log === null ? run : { ...run, log: boundLog(run.log, { bytes: each }) }) };
 }
 
-export interface FailedRun { name: string; state: CiRunState; url: string | null; log: string | null }
+/** `failingTests` are the display names of the tests a check's report or log names, when it names them. */
+export interface FailedRun { name: string; state: CiRunState; url: string | null; log: string | null; failingTests?: string[] | undefined }
+
+const testsLine = (run: FailedRun) => run.failingTests && run.failingTests.length > 0 ? `Failing tests: ${run.failingTests.join(", ")}.` : "";
 
 export const TEST_FAILURE_LINE = /^(?:(?:# Subtest:\s*|not ok \d+\s*-\s*|✖\s*|❌\s*|FAIL\s+|--- FAIL:\s*)(.+)|\(fail\)\s+(.+?)(?:\s+\[[^\]]+\])?)$/i;
 export const SUBTEST_LINE = /^# Subtest:/i;
@@ -213,8 +216,8 @@ export function describeCiFailure(changeUrl: string, short: string, failed: Fail
   return {
     names,
     reason: `CI failed on ${changeUrl} at ${short}: ${names}.`,
-    requiredFixes: failed.map((run) => `Make the "${run.name}" check pass on the pull request head (${run.url ?? "no URL"}); read its log with ci.getLogs.`),
-    sections: failed.map((run) => `### ${run.name} — ${run.state}\n${run.url ?? ""}${run.log ? `\n\n\`\`\`\n${run.log}\n\`\`\`` : ""}`),
+    requiredFixes: failed.map((run) => [`Make the "${run.name}" check pass on the pull request head (${run.url ?? "no URL"}); read its log with ci.getLogs.`, testsLine(run)].filter(Boolean).join(" ")),
+    sections: failed.map((run) => `### ${run.name} — ${run.state}\n${run.url ?? ""}${testsLine(run) ? `\n${testsLine(run)}` : ""}${run.log ? `\n\n\`\`\`\n${run.log}\n\`\`\`` : ""}`),
   };
 }
 

@@ -6,7 +6,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { createWebAuth, hashPassword } from "../../../src/web/auth";
 import { normalizeDashboard } from "../../../src/web/model";
 import { createWebHandler } from "../../../src/web/server";
-import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, WorkerStepViewModel } from "../../../src/web/types";
+import type { DashboardViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueJourneyViewModel, WorkerStepViewModel } from "../../../src/web/types";
 import { dashboardViews } from "../../support/dashboard";
 import { deliveryWorld } from "../../support/delivery-world";
 import { fakeCommandBus } from "../../support/web-commands";
@@ -65,7 +65,7 @@ const reportTotals = {
   avgQueuedMs: 0, avgReturnsPerItem: 0, avgStopsPerItem: 0, firstPassRate: 1,
 };
 
-function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean } = {}) {
+function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewModel["activeWork"]["runs"]; issue?: Partial<IssueCardViewModel>; conversation?: IssueConversationViewModel; activity?: IssueActivityViewModel; workers?: boolean; journey?: Partial<IssueJourneyViewModel> } = {}) {
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
@@ -147,7 +147,7 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
     getIssueRunEvents: () => null,
     getIssueConversation: (issueId) => options.conversation && issueId === "github:sample/repo#20" ? { ...options.conversation, issueId } : null,
     getIssueJourney: (issueId) => issueId === "github:sample/repo#20"
-      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], usage: [], ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
+      ? { issueId, now: { stage: "implementation", state: "active", reason: null, since: null }, transitions: [], usage: [], ...options.journey, ...({ workerJobs: [{ id: "job-1", worker: "a-worker-with-a-rather-long-name", stageId: "verify", stepId: "check", startedAt: "2026-10-20T12:00:00Z", finishedAt: null, lost: false }] } as object), skippedReviews: [], findings: [{
         id: "finding-1", type: "test-not-discriminating", state: "open", priority: "P2", author: "a-reviewer-with-a-rather-long-login", location: "src/web/app/a/very/long/path/to/a/file-with-a-long-name.tsx:120",
         url: "https://example.com/reviews/1", summary: "A_very_long_unbroken_review_summary_that_must_wrap_instead_of_widening_the_page_".repeat(3),
       }, ...findings] }
@@ -234,6 +234,44 @@ describe("dashboard application", () => {
       // The dialog closes first; its close event then moves the address back to the board.
       await page.waitForURL((url) => url.pathname === "/");
       expect(await page.locator("dialog[open]").count()).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("a stopped item's wait for the owner is shown apart from its stage time", async () => {
+    const ago = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+    const transition = (id: number, kind: string, seconds: number) => ({ id: `t${id}`, fromStage: id === 1 ? null : "implementation", toStage: "implementation", kind, status: "completed", resultStatus: null, reason: null, requiredFixes: [], actor: "Conveyor", createdAt: ago(seconds), completedAt: ago(seconds) });
+    const stopped = { now: { stage: "implementation", state: "needs-intervention", reason: "CI failed", since: null }, transitions: [transition(1, "advance", 8_850), transition(2, "stopped", 8_610)] };
+    const app = startApp({ journey: stopped });
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      await page.locator('dialog[open] [data-detail-tab="journey"]').click();
+      const step = page.locator("dialog[open] .journey-step--current");
+      await step.waitFor();
+      expect(await step.locator(".journey-step-time").innerText()).toBe("4m");
+      expect(await step.locator(".journey-step-wait").innerText()).toBe("Waiting for you 2h 23m");
+      await page.locator('dialog[open] [data-detail-tab="delivery"]').click();
+      const row = page.locator("dialog[open] .stage-usage-row--current");
+      await row.waitFor();
+      expect(await row.locator(".stage-usage-time > span:not(.stage-usage-bar):not(.stage-usage-wait)").innerText()).toBe("4m");
+      expect(await row.locator(".stage-usage-wait").innerText()).toBe("Waiting for you 2h 23m");
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("an active item's journey has no wait for the owner", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      await page.locator('dialog[open] [data-detail-tab="journey"]').click();
+      await page.locator("dialog[open] [data-journey-status]").first().waitFor();
+      expect(await page.locator("dialog[open] .journey-step-wait").count()).toBe(0);
     } finally {
       app.stop();
     }
