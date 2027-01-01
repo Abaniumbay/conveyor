@@ -154,6 +154,12 @@ Gate open: advance. Gate `fail`: run the stage's actions again with `run.feedbac
 | --- | --- | --- | --- | --- |
 | `conversation.get` | tool | - | - | Read the shared conversation of the current item (the latest 100 messages at most). |
 
+### deploy
+
+| Task | Kind | Reads | Writes / invalidates | Description |
+| --- | --- | --- | --- | --- |
+| `deploy.deployed` | check | change, run | - | Passes once the merged change is deployed, without a script or `sandbox: false`. Configure exactly one target: `workflow` (a deploying workflow's file name such as `cd.yml`) or `status` (a commit status a deploying machine reports, such as `deploy/production`); `reruns` (default 0, only with `workflow`) is how many times the failed jobs of a failed workflow run are rerun. Reads through the code host only: the target's result on the merge commit, or on a later commit of the base branch that the host reports contains it, since some installations deploy only the newest commit. Pending while there is no finished result, and while a later deploy that contains the change or a rerun is still queued or running; with the entry's `wait` settings, its timeout stops the item as needs-intervention naming the target and the merge commit. Passes when the workflow run succeeded as a whole (a job skipped on purpose is no failure) or the status is `success`, and records the deployed commit and a link to the run or status in the item's history. A later workflow run counts only if every job that failed for this change ran and succeeded in it. Fails, stopping the item as needs-intervention unless the entry has an `onFail`, naming what failed with the commit and a link; a later successful deploy makes a failure good, also when the check runs again after the stop. Never starts a deploy and never reads the running application. |
+
 ### item
 
 | Task | Kind | Reads | Writes / invalidates | Description |

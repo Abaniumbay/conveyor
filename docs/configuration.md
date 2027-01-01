@@ -1317,6 +1317,50 @@ The stage and the stage it returns to are both your own names; nothing in Convey
 
 Conveyor records the item's commits when it enters the stage: the head of its workspace, and the head published on its branch. Every new entry takes a new starting point; a retry, a restart and a run that failed or was interrupted never move it, so a commit such a run left behind still counts. At the gate the check compares each with its head now, whoever made the commits (an agent, a script or a person) and whether they are pushed or only in the workspace. Uncommitted edits do not count. A rebase that only brings in base-branch commits does not count either; a rebase that also changes the item's own code does, and so do a deleted file, a changed binary file and a changed file mode. The failure message names the two commits, the one at stage entry first and the one evaluated at the gate, so the stage that receives the item can read just that difference. A comparison that cannot be made (a commit that no longer exists, an item without a workspace) fails and never passes.
 
+### Deploy check
+
+`deploy.deployed` is an exit-gate check that passes once the merged change is deployed. The verify stage can use it with no script, so it needs no `sandbox: false`: it reads the result through the code host, with the service's own login, and holds no agent run, script step, runner slot or worker job while it waits. It is opt-in: the packaged verify stage still runs its script. Put it in the exit gate of a stage that runs after the merge, and give it exactly one target in `with`:
+
+- `workflow`: the file name of the workflow that deploys, such as `cd.yml`.
+- `status`: the name of a commit status the deploying machine reports, such as `deploy/production`.
+- `reruns` (only with `workflow`; a whole number, default 0): how many times the failed jobs of a failed workflow run are rerun, for outages of other services.
+
+`config check` refuses an entry with both targets, with neither, with `reruns` next to a `status`, with a `reruns` that is negative or not a whole number, and with any other key. A repository replaces the target like any other gate entry, through `overrides.stages.<stage>.exit-gate.<id>.with`; the override replaces the whole `with`.
+
+A verify stage for a workflow:
+
+```yaml
+- id: verify
+  concurrency: 1
+  actions: []
+  exit-gate:
+    - id: deployed
+      task: deploy.deployed
+      with: { workflow: cd.yml, reruns: 1 }
+      wait: { timeout: 1h, poll: 1m }
+```
+
+A verify stage for a commit status:
+
+```yaml
+- id: verify
+  concurrency: 1
+  actions: []
+  exit-gate:
+    - id: deployed
+      task: deploy.deployed
+      with: { status: deploy/production }
+      wait: { timeout: 1h, poll: 1m }
+```
+
+**When it is pending.** The check looks at the merge commit and, since some installations deploy only the newest commit, at the newest commits of the base branch after it, counting a commit only when the code host reports that it contains the merge commit. A result on any other commit never counts. While the workflow has no run, or the status is missing or pending, on any of them, the check is pending under the entry's `wait` settings (default timeout 3 h, poll 1 min). When `wait.timeout` passes with nothing finished, the item stops as needs-intervention, and the message names the workflow or status and the merge commit it waited for.
+
+**When it passes.** With a workflow, when its run on the merge commit succeeded as a whole; a job the workflow skipped on purpose does not make it fail. With a status, when the named status on the merge commit is `success`. A later deploy also passes the check when its commit contains the merge commit, even if the merge commit was never deployed, or its deploy failed. A later workflow run counts only if every job that failed for this change ran in that run and succeeded there; a job that was skipped or is missing is not enough, even when the run as a whole succeeded. The item's history (`conveyor item history` and the dashboard's journey) shows the deployed commit and a link to the run or the status.
+
+**When it fails.** A workflow run that ended failed, cancelled or timed out, and a `failure` or `error` status, fail the check unless a rerun or a later deploy makes it good. It stays pending while a later deploy that contains the change, or a rerun, is still queued or running. Without an `onFail`, a failure and a timeout stop the item as needs-intervention and do not run the stage again; the message names the failed workflow and its failed jobs, or the failed status, with the commit and a link. An explicit `onFail` decides instead. A later successful deploy makes a failure good, also when the check runs again after the stop.
+
+**Reruns.** With `reruns: N`, the check asks the code host to rerun only the failed jobs of a failed run, at most N times in total, and stays pending while a rerun is in progress. The request is recorded before it is sent, so a restart does not send it again. With the default, 0, no rerun is requested. The check never starts a deploy and never reads the running application.
+
 ### Manual stage-entry approval
 
 Set `approval: manual` on a **native** stage to pause it before its first action. The board shows
