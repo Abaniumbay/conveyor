@@ -33,6 +33,7 @@ import { dispatchTool } from "../../src/tasks/dispatch";
 import { criteriaOf } from "../../src/tasks/item";
 import type { WaitEventListenerFactory } from "../../src/source/events";
 import { cliGit } from "../../src/workspace/git";
+import type { DeployRun } from "../../src/codehost/deploy";
 import { githubPlugins } from "./plugins";
 import { z } from "zod";
 
@@ -130,6 +131,8 @@ export interface FakeHost extends CodeHost {
   createFailures: number;
   /** The repository file reads answer "missing", as a head without the linked test does. */
   filesMissing: boolean;
+  /** What the host reports of a deploy: the workflow runs by commit, the commits after the merge commit and which of them contain it. */
+  deploy: { runs: Record<string, DeployRun[]>; after: string[]; containing: Set<string> };
   /** Someone comments on the thread of a finding. */
   commentOnFindingThread(findingId: string, comment: { counted: boolean; own: boolean }): void;
 }
@@ -158,6 +161,12 @@ function fakeHost(options: { afterChecklistUpdate?: () => void; onHead?: (sha: s
     advisoryAttempts: 0,
     createFailures: 0,
     filesMissing: false,
+    deploy: { runs: {}, after: [], containing: new Set() },
+    async deployRuns(input) { return host.deploy.runs[input.commit] ?? []; },
+    async commitStatus() { return null; },
+    async commitContains(input) { return host.deploy.containing.has(input.candidate); },
+    async commitsAfter() { return host.deploy.after; },
+    async rerunFailedJobs() {},
     commentOnFindingThread(findingId, comment) {
       const thread = host.findingThreads.get(findingId);
       if (!thread) throw new Error(`no thread for finding ${findingId}`);
@@ -273,6 +282,9 @@ async function baseTestsSetting(root: string, settings: Record<string, unknown> 
   return { ...settings, baseTests: { command, report: "reports/junit.xml", testFiles: ["feature.txt"] } };
 }
 
+/** Replaces the verify stage's script with the built-in deploy check on this workflow. */
+interface DeployCheckOption { workflow: string }
+
 /** Puts `change.codeUnchanged` into the review stage's exit gate, returning to `return` when the code changed. */
 interface CodeGuardOption { return: string }
 
@@ -302,7 +314,7 @@ interface RenamableTask { with?: { after?: unknown; [key: string]: unknown }; on
 interface RenamableStage { id: string; actions?: RenamableTask[]; "exit-gate"?: RenamableTask[] }
 
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean; functionGates?: FunctionGateStage }): Promise<unknown[]> {
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption }): Promise<unknown[]> {
   const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
     // The check goes first in review's exit gate, so a failure of it is the one that decides.
     options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
@@ -314,7 +326,9 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
   // A script stage of its own after the merge, ahead of the deployment: it checks and replays safely.
   const preflight = { ...quality, id: "preflight", actions: [{ id: "preflightScript", task: "script.run", with: { script: "./stages/verify.ts", recovery: "replay-safe" } }], "exit-gate": [{ id: "preflighted", task: "script.succeeded", with: { run: "preflightScript" }, onFail: { stop: "needs-intervention" } }] };
   const gated = options.functionGates ? { ...quality, id: "gated", ...(options.functionGates.enter ? { "enter-gate": options.functionGates.enter } : {}), "exit-gate": options.functionGates.exit } : null;
-  const stages = packaged.flatMap((stage) => stage.id === "review"
+  // The verify stage waits for the merged change's deploy with the built-in check instead of running a script.
+  const deployed = options.deployCheck ? { id: "deployed", task: "deploy.deployed", with: { workflow: options.deployCheck.workflow }, wait: { timeout: "3h", poll: "1m" } } : null;
+  const stages = packaged.map((stage) => deployed && stage.id === "verify" ? { ...stage, actions: [], "exit-gate": [deployed] } : stage).flatMap((stage) => stage.id === "review"
     ? [...(gated ? [gated] : []), ...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
     : stage.id === "deploy" && options.preflightBeforeDeploy ? [preflight, stage] : [stage]);
   const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
@@ -369,9 +383,9 @@ async function writeAliasedProviders(directory: string, aliases: Readonly<Record
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
-  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage;
+  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption;
 }): Promise<string> {
-  const ownStages = [options.ciGateStage, options.checkOnlyStageBefore, options.codeGuard, options.codeGuardStages, options.renameStages, options.preflightBeforeDeploy, options.functionGates].some(Boolean) ? await stagesWith(options) : null;
+  const ownStages = [options.ciGateStage, options.checkOnlyStageBefore, options.codeGuard, options.codeGuardStages, options.renameStages, options.preflightBeforeDeploy, options.functionGates, options.deployCheck].some(Boolean) ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeAliasedProviders(directory, options.approvalAliases);
   await writeFile(entrypoint, [
@@ -451,6 +465,8 @@ export interface DeliveryWorldOptions {
   legacyPipelines?: boolean;
   /** Puts a script stage `preflight` (replay-safe) directly before the deployment stage, whose deploy step keeps the packaged `reconcile` recovery. */
   preflightBeforeDeploy?: boolean;
+  /** The verify stage has no script: its exit gate is the built-in deploy check on this workflow (`host.deploy` scripts what the host reports). */
+  deployCheck?: DeployCheckOption;
   /** The verify script, in place of the one that logs and succeeds. */
   verifyScript?: string;
   /**
@@ -569,7 +585,7 @@ function stageOverrides(root: string, options: DeliveryWorldOptions, named: (pac
       ...(options.ciGateOnFail ? { [named("implementation")]: { "exit-gate": { ciGate: { onFail: options.ciGateOnFail } } } } : {}),
       ...(options.preflightBeforeDeploy ? { preflight: { actions: { preflightScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } } } : {}),
       [named("deploy")]: { actions: { deployScript: { with: { script: path.join(root, "deploy.ts"), recovery: options.preflightBeforeDeploy ? "reconcile" : "replay-safe", ...scriptMode } } } },
-      [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } },
+      ...(options.deployCheck ? {} : { [named("verify")]: { actions: { verifyScript: { with: { script: path.join(root, "verify.ts"), recovery: "replay-safe", ...scriptMode } } } } }),
     },
   };
 }
