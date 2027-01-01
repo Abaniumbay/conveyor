@@ -1972,7 +1972,7 @@ describe("recent activity page", () => {
 
 describe("view data for the dashboard application", () => {
   type Account = { id: string; username: string; role: "superuser" | "user"; avatar: string; sessionVersion: number; passwordHash: string };
-  function viewSetup() {
+  function viewSetup(getSetup: () => unknown = () => ({ pipelines: [], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] })) {
     const admin: Account = { id: "admin-id", username: "admin", role: "superuser", avatar: "🐼", sessionVersion: 1, passwordHash: hashPassword("admin password", { salt: "0123456789abcdef" }) };
     const reader: Account = { id: "reader-id", username: "reader", role: "user", avatar: "🦊", sessionVersion: 1, passwordHash: hashPassword("reader password", { salt: "abcdef0123456789" }) };
     const accounts = new Map([[admin.id, admin], [reader.id, reader]]);
@@ -1991,7 +1991,7 @@ describe("view data for the dashboard application", () => {
       listAccounts: () => [{ id: "reader-id", username: "reader", role: "user", avatar: "🦊" }],
       getPushPreferences: () => ({ questions: true, stopped: false, done: false }),
       getAgentProfiles: () => [],
-      getSetup: () => ({ pipelines: [], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] }),
+      getSetup: getSetup as never,
     });
     const cookie = (account: Account) => auth.createSession(account)!.cookie.split(";", 1)[0]!;
     const get = (path: string, as: Account | null = reader) => handler(new Request(`http://localhost${path}`, { headers: as ? { cookie: cookie(as) } : {} }));
@@ -2014,6 +2014,22 @@ describe("view data for the dashboard application", () => {
       setup: { pipelines: [], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] },
       team: [],
     });
+  });
+
+  test("gate code is served only to a signed-in session", async () => {
+    const entry = { id: "finished", kind: "function", name: "todos.js#finished", description: null, with: null, onFail: "retries", code: "MARKER_GATE_CODE", codeProblem: null, file: null, gateFile: "scripts/todos.js", gateFileNote: null, repositories: [] };
+    const stage = { id: "build", name: "Build", icon: null, description: null, concurrency: 1, retries: 1, manualApproval: false, skippedBy: [], actions: [], gate: [], enterGates: [], exitGates: [entry] };
+    const { get } = viewSetup(() => ({ pipelines: [{ id: "stages", repositories: [], stages: [stage] }], repositories: [], runners: [], runnerSlots: 10, workers: null, rules: [] }));
+    const anonymous = await get("/api/v1/views/setup", null);
+    expect(anonymous.status).toBe(401);
+    expect(await anonymous.text()).not.toContain("MARKER_GATE_CODE");
+    for (const unauthenticated of ["/setup", "/login", "/api/v1/snapshot"]) {
+      expect(await (await get(unauthenticated, null)).text()).not.toContain("MARKER_GATE_CODE");
+    }
+    expect((await get("/api/v1/snapshot", null)).status).toBe(401);
+    const signedIn = await get("/api/v1/views/setup");
+    expect(signedIn.status).toBe(200);
+    expect(await signedIn.text()).toContain("MARKER_GATE_CODE");
   });
 
   test("returns a report for its period and repository, and refuses an unknown period", async () => {

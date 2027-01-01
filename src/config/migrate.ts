@@ -116,7 +116,7 @@ async function prospectiveRealpath(target: string): Promise<string> {
 
 /** The parts of a loaded configuration that must survive the migration, instructions compared by content. */
 async function comparable(config: ConveyorConfig): Promise<Document> {
-  const { hash: _hash, root: _root, plans: _plans, mode: _mode, warnings: _warnings, secrets: _secrets, import: _import, ...data } = config;
+  const { hash: _hash, root: _root, plans: _plans, mode: _mode, warnings: _warnings, origins: _origins, secrets: _secrets, import: _import, ...data } = config;
   const agents: Document = {};
   for (const [name, agent] of Object.entries(data.agents)) {
     agents[name] = { ...agent, instructions: await readFile(agent.instructions, "utf8").catch(() => `missing: ${agent.instructions}`) };

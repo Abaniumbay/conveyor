@@ -609,7 +609,7 @@ const SETUP: SetupViewModel = {
     repositories: ["api", "mobile", "web-app"],
     stages: STAGES.filter((stage) => SETUP_STEPS[stage.id]).map((stage) => {
       const configured = SETUP_STEPS[stage.id]!;
-      return { id: stage.id, name: stage.name, icon: stage.icon, description: stage.description, concurrency: configured.concurrency, retries: configured.retries, manualApproval: configured.manualApproval ?? false, actions: configured.actions, gate: configured.gate, skippedBy: configured.skippedBy ?? [] };
+      return { id: stage.id, name: stage.name, icon: stage.icon, description: stage.description, concurrency: configured.concurrency, retries: configured.retries, manualApproval: configured.manualApproval ?? false, actions: configured.actions, gate: configured.gate, enterGates: [], exitGates: [], skippedBy: configured.skippedBy ?? [] };
     }),
   }],
   repositories: [
