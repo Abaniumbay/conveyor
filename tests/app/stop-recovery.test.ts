@@ -510,6 +510,8 @@ describe("operator.getFailureLog of a linked job or run", () => {
 
   test("AC-6.1 reads the linked attempt, the part around a text, and works as before without a link", async () => {
     const w = await setup();
+    (w.config as { secrets?: string[] }).secrets = ["row 7 configured-secret"];
+    w.ci.fullLogs["j1"] = `${w.ci.fullLogs["j1"]}\nrow 7 configured-secret`;
     const results: Record<string, Attempted> = {};
     w.setBody(async ({ attempt }) => {
       results.linked = await attempt("operator.getFailureLog", { itemId: "item", job: "https://github.com/owner/my-app/actions/runs/5/job/j1" });
@@ -524,6 +526,7 @@ describe("operator.getFailureLog of a linked job or run", () => {
     expect(linked.content).toContain("attempt 1, commit commit-other, result failed");
     expect(linked.content).toContain("row 500");
     expect(linked.content).not.toContain("later attempt passed");
+    expect(linked.content).not.toContain("configured-secret");
     const found = (results.found as { ok: true; value: { complete: boolean; content: string } }).value;
     expect(found.content).toContain("it parses the string");
     expect(found.content).not.toContain("row 500");

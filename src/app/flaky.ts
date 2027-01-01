@@ -15,9 +15,12 @@ export const MAX_REPORT_CHARS = 5_000_000;
 /** How the gate reads JUnit: no entry larger than the limit is inflated, and every matching file is still read. */
 export const REPORT_READ = { maxBytes: MAX_REPORT_CHARS, boundOnly: true } as const;
 
+/** `file.ext:42:17` → a location whose line and column do not matter. */
+const LOCATION = /(\.\w+):\d+(?::\d+)?/g;
+
 /** The same error twice, whatever differs only in timestamps, paths, ids, durations or hashes. */
 export function errorSignature(error: string): string {
-  return error.split("\n").map(normalizeCiDiagnostic).filter(Boolean).join(" ").slice(0, ERROR_CHARS);
+  return error.split("\n").map((line) => normalizeCiDiagnostic(line.replace(LOCATION, "$1:<line>"))).filter(Boolean).join(" ").slice(0, ERROR_CHARS);
 }
 
 const QUALIFIED = /\s[>›]\s|::|[/.:]/;

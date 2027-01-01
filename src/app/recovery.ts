@@ -713,7 +713,7 @@ export class Recovery {
     const ci = await this.#deps.ci(issue).catch(() => null);
     if (!ci) return unavailable("the item has no change request");
     let checks;
-    try { checks = await readLinkedLogs(ci.provider, ci.change.repository, { job, checkName: input.checkName, find: input.find }, (text) => new Redactor().text(text)); }
+    try { checks = await readLinkedLogs(ci.provider, ci.change.repository, { job, checkName: input.checkName, find: input.find }, (text) => new Redactor(this.#deps.config.secrets ?? []).text(text)); }
     catch (error) {
       if (error instanceof LinkedLogError) return unavailable(error.message);
       throw error;

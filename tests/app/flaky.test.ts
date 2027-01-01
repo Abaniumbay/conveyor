@@ -2,7 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 
-import { failuresFromLog, failuresFromReports } from "../../src/app/flaky";
+import { errorSignature, failuresFromLog, failuresFromReports } from "../../src/app/flaky";
 import { junit, report } from "../support/ci-world";
 
 describe("naming failed tests from a log", () => {
@@ -68,5 +68,11 @@ describe("the error of a test named from a log", () => {
     const long = failuresFromLog(log.replace('Expected: "podman 4.9"', `Expected: "podman 4.9"\n${diff}`))?.[0]?.error ?? "";
     expect(long.startsWith("error: expect(received)")).toBe(true);
     expect(long.length).toBeLessThanOrEqual(2_000);
+  });
+
+  test("the signature of an error ignores the line and column of a location but not a different value", () => {
+    const at = (line: number, received: string) => `error: expect(received).toBe(expected)\nReceived: "${received}"\n at <anonymous> (/repo/tests/podman.test.ts:${line}:17)`;
+    expect(errorSignature(at(42, "podman 5.0"))).toBe(errorSignature(at(47, "podman 5.0")));
+    expect(errorSignature(at(42, "podman 5.0"))).not.toBe(errorSignature(at(42, "podman 5.1")));
   });
 });
