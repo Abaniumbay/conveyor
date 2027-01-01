@@ -22,7 +22,6 @@ import { assertServiceUser } from "../isolation/container-launch";
 import { packageCacheMount } from "../isolation/package-cache";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
 import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories, type RemotePlacement } from "../isolation/script-launch";
-import { findBubblewrap } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
 import { DEFAULT_SCRIPT_INTERPRETER } from "../self";
@@ -218,7 +217,7 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
 /**
  * Resolves a confined step and sets up its launch on this host. Throws, before anything runs, when the
  * confinement cannot be built: an unreadable declared file, a grant that exposes the service's own state, a
- * missing interpreter, Bubblewrap missing from the script's PATH.
+ * missing interpreter, a container engine or image that cannot be set up.
  */
 export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<ConfinedScript> {
   return startScriptConfinement(await confinedScriptJob(options));

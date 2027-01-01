@@ -18,9 +18,9 @@ afterEach(async () => {
 });
 
 const GATES = `
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 export function passes(context, { n }) { return { pass: context.todos.length === n, message: "saw " + context.todos.length }; }
-export function environment() { return { pass: true, message: JSON.stringify(Object.keys(process.env).sort()) }; }
+export function environment() { return { pass: true, message: JSON.stringify({ keys: Object.keys(process.env).sort(), container: existsSync("/run/.containerenv") }) }; }
 export async function network(_context, { port }) {
   const reached = await fetch("http://127.0.0.1:" + port).then(() => true, () => false);
   return { pass: true, message: "reached=" + reached };
@@ -60,9 +60,16 @@ export function hangs() { while (true) {} }
     cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
     const port = (server.address() as net.AddressInfo).port;
 
+    // A variable of the service's own environment must not reach the gate; the engine adds a few of its own.
+    process.env.CONVEYOR_GATE_CANARY = "canary";
+    cleanups.push(() => { delete process.env.CONVEYOR_GATE_CANARY; });
     const env = await runtime.evaluate("gates.js#environment", context, {});
     expect(env.kind).toBe("passed");
-    expect(JSON.parse(env.message) as string[]).not.toContain("HOME");
+    const seen = JSON.parse(env.message) as { keys: string[]; container: boolean };
+    expect(seen.container).toBe(true);
+    expect(seen.keys).not.toContain("CONVEYOR_GATE_CANARY");
+    const engineOwn = new Set(["HOME", "HOSTNAME", "PATH", "TERM", "container"]);
+    expect(seen.keys.filter((key) => !engineOwn.has(key))).toEqual([]);
     expect(env.message).not.toMatch(/TOKEN|SECRET|PASSWORD/);
     expect(await runtime.evaluate("gates.js#network", context, { port })).toEqual({ kind: "passed", message: "reached=false" });
     expect(connections).toBe(0);

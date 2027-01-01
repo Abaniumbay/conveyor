@@ -2704,6 +2704,31 @@ describe("config check names the runs that need a container runtime or image", (
     expect((await cli("config", "check", "--home", root)).err).toContain("Error: the base tests of repository app");
   }, 120_000);
 
+  test("AC-6.2: an Operator and a function gate with no runtime and no image fail the check naming both; with them set the check is valid", async () => {
+    const gateStage = "{ id: verify, concurrency: 1, actions: [{ id: note, task: item.criteriaDefined }], exit-gate: [{ id: capped, gate: \"criteria.js#perItem\", with: { max: 3 } }] }";
+    const root = await nativeHome([gateStage], { app: { folder: await temporary() } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const original = await readFile(entry, "utf8");
+    const bare = original
+      .replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "")
+      .replace("web:\n", "web:\n  steering: { agent: omid, workspace: /tmp/steering }\n");
+    await writeFile(entry, bare);
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(text.code).toBe(EXIT.config);
+    expect(text.err).toContain("the Operator and stop-explanation runs (steering agent omid)");
+    expect(text.err).toContain("the function gate capped of stage verify (repository app)");
+    expect(text.err).toContain("settings.containerRuntime");
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toHaveLength(2);
+
+    await writeFile(entry, bare.replace("settings:\n", "settings:\n  containerRuntime: { engine: podman }\n  image:\n    reference: example.com/app:1\n"));
+    const fixed = await cli("config", "check", "--json", "--home", root);
+    expect(fixed.code).toBe(EXIT.ok);
+    expect(JSON.parse(fixed.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
+  }, 120_000);
+
   test("AC-6.1: with a runtime and an image every run has its container and the check is valid", async () => {
     const root = await baseTestsHome(["containerRuntime: { engine: podman }", "image: { reference: example.com/app:1 }"]);
     const json = await cli("config", "check", "--json", "--home", root);
