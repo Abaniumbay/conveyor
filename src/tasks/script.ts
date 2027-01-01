@@ -62,8 +62,8 @@ function throwIfShellMissing(container: { engine: string } | undefined, error: u
   if (container?.engine !== "podman" || !(error instanceof RunnerProcessError) || error.stdout.trim() !== "") return;
   const stderr = error.stderr;
   const engineExited = error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode);
-  // A shell that started prints its own "/bin/sh: 1: name: not found"; that is the script failing, not the shell missing.
-  const shellRan = /^\/bin\/sh: \d+:/m.test(stderr);
+  // A shell that started prints its own "/bin/sh: 1: name: not found" (dash), "/bin/sh: line 1: ..." (bash) or "/bin/sh: name: not found" (busybox); that is the script failing, not the shell missing.
+  const shellRan = /^\/bin\/sh: /m.test(stderr);
   // The engine names the shell, or (crun) says it could not open the executable: the command it runs directly is always /bin/sh.
   const engineSaid = engineExited && !shellRan && ((/\/bin\/sh/.test(stderr) && /not found|no such file/i.test(stderr)) || /open executable: No such file or directory/i.test(stderr));
   if (!engineSaid && !/failed to exec pid1: No such file or directory/i.test(stderr)) return;
