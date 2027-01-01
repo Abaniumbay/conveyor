@@ -3,6 +3,7 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from "node:crypto
 import { z } from "zod";
 
 import type { GitHubCacheLifetimes, GitHubMirrorStorage } from "./read-cache";
+import type { DeployJob, DeployRun, DeployRunState, DeployStatus } from "../../../codehost/deploy";
 import type { CodeHostRelease, ReleasesResult } from "../../../codehost/types";
 import type { ItemSourceClient } from "../../../source/client";
 import type { PullRequestReference, SourceEventActor, SourceIssue, SourceIssueProvenance } from "../../../source/types";
@@ -420,6 +421,26 @@ const releaseSchema = z.object({
 type GitHubRelease = z.output<typeof releaseSchema>;
 
 const tagTargetSchema = z.object({ object: z.object({ type: z.string(), sha: z.string().min(1) }) });
+
+const deployRunsSchema = z.object({
+  workflow_runs: z.array(z.object({
+    id: z.number(), run_attempt: z.number().optional(), status: z.string().nullable(), conclusion: z.string().nullable().optional(), html_url: z.string(), head_sha: z.string(),
+  })),
+});
+const deployJobsSchema = z.object({ jobs: z.array(z.object({ name: z.string(), status: z.string().nullable(), conclusion: z.string().nullable().optional() })) });
+const commitStatusesSchema = z.array(z.object({ context: z.string(), state: z.string(), target_url: z.string().nullable().optional() }));
+const comparisonSchema = z.object({ status: z.string() });
+const branchCommitsSchema = z.array(z.object({ sha: z.string().min(1) }));
+
+/** A GitHub run or job as the neutral state: a conclusion GitHub gives that is not a success (neutral, stale, startup failure) is a failure. */
+function deployState(status: string | null, conclusion: string | null | undefined): DeployRunState | "skipped" {
+  if (status !== "completed") return status === "in_progress" ? "in_progress" : "queued";
+  if (conclusion === "success") return "success";
+  if (conclusion === "cancelled") return "cancelled";
+  if (conclusion === "timed_out") return "timed_out";
+  if (conclusion === "skipped") return "skipped";
+  return "failure";
+}
 
 interface CachingTransport extends GitHubTransport {
   applyDelivery(eventType: string, payload: unknown): void;
@@ -1772,6 +1793,53 @@ export class GitHubAdapter implements ItemSourceClient {
       // An accepted rerun leaves the original job completed, so no probe can tell a lost response from a refusal.
       once: true,
     });
+  }
+
+  /** The runs of a workflow file on a commit, newest first, each with the jobs of its latest attempt. */
+  async deployRuns(address: string, workflow: string, commit: string): Promise<DeployRun[]> {
+    const listed = deployRunsSchema.parse(await this.transport.request<unknown>({
+      method: "GET",
+      path: `repos/${address}/actions/workflows/${encodeURIComponent(workflow)}/runs?head_sha=${encodeURIComponent(commit)}&per_page=100`,
+    }));
+    const runs: DeployRun[] = [];
+    for (const run of listed.workflow_runs.filter((candidate) => candidate.head_sha === commit).sort((left, right) => right.id - left.id)) {
+      const jobs = deployJobsSchema.parse(await this.transport.request<unknown>({ method: "GET", path: `repos/${address}/actions/runs/${run.id}/jobs?filter=latest&per_page=100` }));
+      const state = deployState(run.status, run.conclusion);
+      runs.push({
+        id: String(run.id), attempt: run.run_attempt ?? 1, url: run.html_url, state: state === "skipped" ? "failure" : state,
+        jobs: jobs.jobs.map((job): DeployJob => ({ name: job.name, state: deployState(job.status, job.conclusion) })),
+      });
+    }
+    return runs;
+  }
+
+  /** The newest report of a commit status context, or null when there is none. */
+  async commitStatus(address: string, context: string, commit: string): Promise<DeployStatus | null> {
+    const statuses = commitStatusesSchema.parse(await this.transport.request<unknown>({ method: "GET", path: `repos/${address}/commits/${encodeURIComponent(commit)}/statuses?per_page=100` }));
+    const newest = statuses.find((status) => status.context === context);
+    if (!newest) return null;
+    return { state: newest.state === "success" || newest.state === "failure" || newest.state === "error" ? newest.state : "pending", url: newest.target_url ?? null };
+  }
+
+  /** Whether `candidate` is `commit` or descends from it. */
+  async commitContains(address: string, commit: string, candidate: string): Promise<boolean> {
+    const comparison = comparisonSchema.parse(await this.transport.request<unknown>({
+      method: "GET", path: `repos/${address}/compare/${encodeURIComponent(commit)}...${encodeURIComponent(candidate)}`,
+    }));
+    return comparison.status === "ahead" || comparison.status === "identical";
+  }
+
+  /** The newest commits of a branch that come after `commit` in its history, newest first (at most one page). */
+  async commitsAfter(address: string, branch: string, commit: string): Promise<string[]> {
+    const listed = branchCommitsSchema.parse(await this.transport.request<unknown>({ method: "GET", path: `repos/${address}/commits?sha=${encodeURIComponent(branch)}&per_page=100` }));
+    const shas = listed.map((entry) => entry.sha);
+    const at = shas.indexOf(commit);
+    return at < 0 ? shas : shas.slice(0, at);
+  }
+
+  /** Reruns only the failed jobs of a workflow run. */
+  async rerunFailedJobs(address: string, runId: number): Promise<void> {
+    await this.transport.request<unknown>({ method: "POST", path: `repos/${address}/actions/runs/${runId}/rerun-failed-jobs`, once: true });
   }
 
   async jobLog(address: string, jobId: number, change?: number): Promise<string> {

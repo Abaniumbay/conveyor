@@ -1,4 +1,6 @@
 import type { FindingPriority, FindingType } from "../../../engine/finding-types";
+import { CiRerunDeferredError, CiRerunRejectedError } from "../../../app/ci-provider";
+import type { DeployRun, DeployStatus } from "../../../codehost/deploy";
 import { NoChangesError } from "../../../codehost/types";
 import { InfrastructureError } from "../../../tasks/contract";
 import type {
@@ -122,6 +124,39 @@ export class GitHubCodeHost implements CodeHost {
 
   listReleases(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult> {
     return this.github.listReleases(input.repository, input);
+  }
+
+  deployRuns(input: { address: string; workflow: string; commit: string }): Promise<DeployRun[]> {
+    return this.github.deployRuns(input.address, input.workflow, input.commit);
+  }
+
+  commitStatus(input: { address: string; context: string; commit: string }): Promise<DeployStatus | null> {
+    return this.github.commitStatus(input.address, input.context, input.commit);
+  }
+
+  commitContains(input: { address: string; commit: string; candidate: string }): Promise<boolean> {
+    return this.github.commitContains(input.address, input.commit, input.candidate);
+  }
+
+  commitsAfter(input: { address: string; branch: string; commit: string }): Promise<string[]> {
+    return this.github.commitsAfter(input.address, input.branch, input.commit);
+  }
+
+  async rerunFailedJobs(input: { address: string; runId: string }): Promise<void> {
+    try {
+      await this.github.rerunFailedJobs(input.address, Number(input.runId));
+    } catch (error) {
+      if (!(error instanceof GitHubTransportError)) throw error;
+      const text = `${error.stderr} ${error.message}`;
+      const status = /\(HTTP (\d{3})\)|HTTP (\d{3})/.exec(text);
+      const code = status?.[1] ?? status?.[2];
+      // A rate limit was refused before it did anything: asking again later is safe. Any other refusal cannot be mended by asking again.
+      if (code === "429" || (code === "403" && /rate limit/i.test(text))) throw new CiRerunDeferredError("GitHub rate-limited the rerun request");
+      if (code === "401" || code === "403" || code === "404" || code === "422") {
+        throw new CiRerunRejectedError(`GitHub refused to rerun the failed jobs (HTTP ${code}): the run no longer exists, cannot be rerun in its state, or the token lacks the Actions write permission`);
+      }
+      throw error;
+    }
   }
 
   async findOpenChange(input: { address: string; branch: string }): Promise<ChangeRequest | null> {

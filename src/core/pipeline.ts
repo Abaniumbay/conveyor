@@ -80,6 +80,8 @@ export type StageExecutionResult =
       nextStageId: string | null;
       result: RunEnvelope | null;
       feedbackCycles: number;
+      /** What the stage's passing checks say about what they found (the deployed commit), for its history line. */
+      note?: string;
     }
   | {
       kind: "stopped";

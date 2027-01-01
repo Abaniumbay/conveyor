@@ -1,4 +1,5 @@
 import type { FindingPriority, FindingType } from "../engine/finding-types";
+import type { DeployReads } from "./deploy";
 
 export interface ChangeRequest {
   id: string;
@@ -106,7 +107,7 @@ export type ReleasesResult =
   /** A release's tag does not lead to a commit. */
   | { found: false; reason: "unresolved-tag"; tag: string };
 
-export interface CodeHost {
+export interface CodeHost extends Partial<DeployReads> {
   /**
    * The newest `count` releases of any repository on the host, newest first, never a draft. Without
    * prereleases, a single one is the release the host marks as latest. Reads the host afresh.

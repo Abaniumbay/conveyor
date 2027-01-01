@@ -6,6 +6,7 @@ import path from "node:path";
 import { checkConfig } from "../../src/cli/commands/config";
 import { loadConfig, readConfiguration } from "../../src/config/load";
 import { defineGroup, pass, TaskRegistry, type TaskDefinition } from "../../src/tasks/contract";
+import { deployGroup } from "../../src/tasks/deploy";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -126,5 +127,40 @@ describe("installation-wide stages", () => {
   test("a repository with no pipeline and no stages list is an error", async () => {
     const message = await failure(loadConfig(await write(PIPELINES), registry()));
     expect(message).toContain("pipeline");
+  });
+});
+
+describe("deploy check entries", () => {
+  const withDeploy = () => {
+    const r = registry();
+    r.register(defineGroup("change", [def({ name: "change.load", kind: "load", writes: ["change"] })]));
+    r.register(deployGroup);
+    return r;
+  };
+  const stages = (withValue: string) => `stages:\n  - { id: verify, concurrency: 1, actions: [], exit-gate: [{ id: deployed, task: deploy.deployed, with: ${withValue} }] }\n`;
+  const overrides = (withValue: string) => `    overrides:\n      stages:\n        verify:\n          exit-gate:\n            deployed:\n              with: ${withValue}\n`;
+
+  test("deploy check entry validation", async () => {
+    for (const valid of ["{ workflow: cd.yml }", "{ status: deploy/production }", "{ workflow: cd.yml, reruns: 2 }", "{ workflow: cd.yml, reruns: 0 }"]) {
+      const config = await loadConfig(await write(stages(valid)), withDeploy());
+      expect(config.plans[0]!.stages[0]!.exitGate[0]!.task).toBe("deploy.deployed");
+    }
+    for (const invalid of ["{ workflow: cd.yml, status: deploy/production }", "{}", "{ status: deploy/production, reruns: 1 }", "{ workflow: cd.yml, reruns: -1 }", "{ workflow: cd.yml, reruns: 1.5 }", "{ workflow: cd.yml, retries: 1 }"]) {
+      const message = await failure(checkConfig(await write(stages(invalid)), withDeploy()));
+      expect([invalid, message.includes("exit-gate[0]") && message.includes("invalid with for deploy.deployed")]).toEqual([invalid, true]);
+    }
+    const compiled = await loadConfig(await write(stages("{ workflow: cd.yml }")), withDeploy());
+    const entry = compiled.plans[0]!.stages[0]!.exitGate[0]!;
+    expect(withDeploy().require("deploy.deployed").config!.parse(entry.with)).toMatchObject({ workflow: "cd.yml", reruns: 0 });
+  });
+
+  test("deploy check entry override", async () => {
+    for (const replacement of ["{ status: deploy/production }", "{ workflow: deploy.yml, reruns: 1 }"]) {
+      const config = await loadConfig(await write(stages("{ workflow: cd.yml }"), overrides(replacement)), withDeploy());
+      const entry = config.plans[0]!.stages[0]!.exitGate[0]!;
+      expect(entry.with).toEqual(replacement.includes("status") ? { status: "deploy/production" } : { workflow: "deploy.yml", reruns: 1 });
+    }
+    const message = await failure(checkConfig(await write(stages("{ workflow: cd.yml }"), overrides("{ workflow: cd.yml, status: x }")), withDeploy()));
+    expect(message).toContain("repositories.sample.overrides.stages.verify.exit-gate.deployed.with");
   });
 });

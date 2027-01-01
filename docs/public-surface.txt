@@ -957,6 +957,7 @@ task ci.passed
 task ci.settled
 task ci.start
 task conversation.get
+task deploy.deployed
 task item.addFollowUp
 task item.addNote
 task item.childrenValid
@@ -1030,6 +1031,9 @@ task-config ci.passed settleSeconds
 task-config ci.settled logLines
 task-config ci.settled settleSeconds
 task-config ci.start retriggerMinutes
+task-config deploy.deployed reruns
+task-config deploy.deployed status
+task-config deploy.deployed workflow
 task-config item.dependenciesMet after
 task-config item.issueClosed graceMinutes
 task-config script.run interpreter

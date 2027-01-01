@@ -8,6 +8,7 @@ import { qualityGroup } from "./change-quality";
 import { ciGroup } from "./ci";
 import { conversationGroup } from "./conversation";
 import type { TaskDeps } from "./deps";
+import { deployGroup } from "./deploy";
 import { itemGroup } from "./item";
 import { itemNotesGroup } from "./item-notes";
 import { legacyGroup } from "./legacy";
@@ -32,6 +33,7 @@ const NATIVE_GROUPS: TaskGroup<TaskDeps>[] = [
   protectedPathsGroup,
   qualityGroup,
   ciGroup,
+  deployGroup,
   agentGroup,
   conversationGroup,
   todoGroup,

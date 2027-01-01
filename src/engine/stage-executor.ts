@@ -143,9 +143,15 @@ const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask):
 const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask): StopCause =>
   named ?? failure.cause ?? causeOfTask(task.task);
 
+/** A passing step; an exit-gate check's own note, when it gives one, goes to the stage's history line. */
+function passStep(list: List, output: unknown): Step {
+  const note = list === "exit-gate" ? (output as { note?: unknown } | null | undefined)?.note : undefined;
+  return typeof note === "string" && note !== "" ? { kind: "pass", note } : { kind: "pass" };
+}
+
 type List = "actions" | "exit-gate";
 type Step =
-  | { kind: "pass" }
+  | { kind: "pass"; /** What a passing exit-gate check says about itself, for the stage's history line. */ note?: string }
   | { kind: "aborted" }
   | { kind: "pending"; wakeAt: string | null }
   | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined; facts?: StopFacts | undefined };
@@ -296,12 +302,13 @@ export class StageExecutor {
   async #gate(run: Run): Promise<StageOutcome | null> {
     const { journal } = this.#o;
     const tasks = run.stage.exitGate;
+    const notes: string[] = [];
     // Entering (or re-entering after a park) the gate: nothing it reads is trusted.
     markStale(run.context, tasks.flatMap((task) => snapshotReads(task.reads)));
     this.#persist(run, tasks[0]?.id ?? run.stage.id);
     const firstFunction = tasks.find((task) => task.gate !== undefined);
     for (const task of tasks) {
-      const outcome = task.gate === undefined ? await this.#check(run, task) : task === firstFunction ? await this.#functionGates(run, tasks, task) : "next";
+      const outcome = task.gate === undefined ? await this.#check(run, task, notes) : task === firstFunction ? await this.#functionGates(run, tasks, task) : "next";
       // A null outcome is a route: the stage runs again.
       if (outcome !== "next") return outcome;
     }
@@ -327,17 +334,19 @@ export class StageExecutor {
     return {
       kind: "advance", stageId: run.stage.id, nextStageId: next?.id ?? null, result: run.context.legacy ?? null,
       feedbackCycles: run.cursor.attempt - 1,
+      ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
     };
   }
 
   /** Runs one built-in check of the exit gate and waits for its manual approval; an outcome (or null, to run the stage again) ends this pass, "next" lets the next check run. */
-  async #check(run: Run, task: CompiledTask): Promise<StageOutcome | "next" | null> {
+  async #check(run: Run, task: CompiledTask, notes: string[]): Promise<StageOutcome | "next" | null> {
     const wasWaitingForApproval = run.cursor.list === "exit-gate" && run.cursor.taskInstanceId === task.id
       && run.cursor.state === "pending" && run.cursor.wakeAt === null;
     const step = await this.#runTask(run, task, "exit-gate");
     if (step.kind === "aborted") return { kind: "parked", stageId: run.stage.id, reason: "aborted", wakeAt: null };
     if (step.kind === "pending") return { kind: "parked", stageId: run.stage.id, reason: "pending", wakeAt: step.wakeAt };
     if (step.kind === "fail") return this.#route(run, task, "exit-gate", step);
+    if (step.note) notes.push(step.note);
     const manual = this.#o.manualGate?.({
       issueId: run.input.issueId, stageId: run.stage.id, gateId: task.id, stageEpoch: run.epoch,
       attempt: run.cursor.attempt, configured: task.manual === true, task: task.task,
@@ -482,7 +491,7 @@ export class StageExecutor {
         const next = tasks[tasks.findIndex((t) => t.id === task.id) + 1];
         await this.#moveTo(run, { list: next ? "actions" : "exit-gate", taskInstanceId: next?.id ?? null });
       }
-      return { kind: "pass" };
+      return passStep(list, result.output);
     }
     if (result.status === "fail") {
       // A failing act may still have produced the envelope its outcome reports.
@@ -526,7 +535,7 @@ export class StageExecutor {
   ): Promise<StageOutcome | null> {
     const { journal, settings } = this.#o;
     const { stage, cursor } = run;
-    const route = resolveRoute(failure.route, task.onFail, list);
+    const route = resolveRoute(failure.route, task.onFail, list, this.#o.registry.get(task.task)?.defaultOnFail);
     const where = `${stage.id}: ${task.id} failed`;
     const finish = async (outcome: StageOutcome, note: string): Promise<StageOutcome> => {
       journal.clearCursor(run.input.issueId, run.epoch);
