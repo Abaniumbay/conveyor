@@ -107,6 +107,13 @@ function runsFinished(value: unknown): boolean {
   return value.workflow_runs.length > 0 && value.workflow_runs.every((run) => isObject(run) && run.status === "completed");
 }
 
+/** Every run in a held check-run listing. */
+function allRuns(value: unknown): Json[] {
+  return (Array.isArray(value) ? value : [value])
+    .flatMap((page) => (isObject(page) && Array.isArray(page.check_runs) ? page.check_runs : []))
+    .filter(isObject);
+}
+
 /** The latest run of each check name in a held check-run listing (the highest id). */
 function latestRuns(value: unknown): Map<string, Json> {
   const runs = (Array.isArray(value) ? value : [value]).flatMap((page) => (isObject(page) && Array.isArray(page.check_runs) ? page.check_runs : []));
@@ -200,10 +207,16 @@ export class GitHubReadCache implements GitHubTransport {
       // Everything awaited is in: forget it, so the head is not read again for the life of the process.
       if (awaited) this.#awaited.delete(awaitedKey);
       const rerun = this.#rerun.get(commit.repository);
-      for (const id of rerun ?? []) {
-        if ([...latest.values()].some((run) => Number(run.id) === id)) return 0;
+      if (rerun) {
+        const held = new Set(allRuns(entry.value).map((run) => Number(run.id)));
+        const latestIds = new Set([...latest.values()].map((run) => Number(run.id)));
+        for (const id of [...rerun]) {
+          if (latestIds.has(id)) return 0;
+          // Only a listing that holds the run, no longer the latest, shows it replaced; another head's listing says nothing.
+          if (held.has(id)) rerun.delete(id);
+        }
+        if (rerun.size === 0) this.#rerun.delete(commit.repository);
       }
-      if (rerun) this.#rerun.delete(commit.repository);
       if (this.#delivered(commit.repository.slice("repos/".length))) return lifetimes.finishedChecks;
     }
     return Math.min(lifetimes.finishedChecks, lifetimes.runningChecks);

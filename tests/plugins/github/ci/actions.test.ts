@@ -333,6 +333,24 @@ describe("GitHub Actions CiProvider contract", () => {
       setSystemTime();
     }
   });
+  test("AC-2.1 a read of another head's finished listing does not make the rerun head's old run count as finished", async () => {
+    const transport = new FakeTransport();
+    const real = new GitHubActionsCiProvider(new GitHubAdapter(new GitHubReadCache(transport), "conveyor"), triggerSet);
+    transport.runs = [check(9, "Other", "completed", "success")];
+    await real.list(change, "commit-2");
+    transport.runs = [check(5, "Tests", "completed", "cancelled")];
+    await real.list(change, "commit-1");
+    await real.rerun(change, "5");
+    await real.list(change, "commit-1");
+    transport.runs = [check(9, "Other", "completed", "success")];
+    // The rerun dropped every listing; the first read stores it, the second is a held finished listing.
+    await real.list(change, "commit-2");
+    await real.list(change, "commit-2");
+    transport.runs = [check(5, "Tests", "completed", "cancelled")];
+    const before = checkGets(transport);
+    await real.list(change, "commit-1");
+    expect(checkGets(transport)).toBe(before + 1);
+  });
   test("AC-4.1 with a managed webhook, a head whose awaited checks all completed costs one check-run request", async () => {
     const transport = new FakeTransport();
     transport.workflows = new Set(["full-suite.yml"]);
