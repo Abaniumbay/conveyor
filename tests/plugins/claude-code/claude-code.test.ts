@@ -502,7 +502,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
     test("a run without a final event carries its summed usage as incomplete", async () => {
       const messages = [msg("m1", { input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 5 }), msg("m2", { input_tokens: 20, cache_read_input_tokens: 2000, output_tokens: 6 })];
       const exited = await (await runnable(stream(...messages, "exit 1"))).run().catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
-      const timedOut = await (await runnable(stream(...messages, "sleep 30"))).run({}, { timeoutMs: 20, interruptGraceMs: STOP_GRACE_MS }).catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      const timedOut = await (await runnable(stream(...messages, "sleep 30"))).run({}, { timeoutMs: 1_000, interruptGraceMs: STOP_GRACE_MS }).catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
       expect([exited.kind, timedOut.kind]).toEqual(["process", "timeout"]);
       for (const error of [exited, timedOut]) {
         expect(error.usage).toEqual({ inputTokens: 3030, cachedTokens: 3000, outputTokens: 11, outputExact: false });
