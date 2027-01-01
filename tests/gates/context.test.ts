@@ -61,6 +61,11 @@ test("the gate context carries every stored part, its version and no secret", as
   store.createRun({ id: "run-1", issueId: "i1", stageId: "planning", attempt: 1, kind: "producer", status: "running", configHash: "c", startedAt: "2026-01-01T00:00:01Z" });
   store.finishRun("run-1", { status: "succeeded", exitCode: 0, result: { outcome: "done", summary: "planned" }, sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, amount: 0, currency: "USD", source: "unavailable", durationMs: 1 } } as never);
 
+  const journal = store.executions();
+  journal.recordCiGateObservation({
+    issueId: "i1", stage: "implementation", expectedEpoch: journal.stageEpoch("i1"), taskKey: "ci", headSha: "head-1", outcome: "failed",
+    fingerprint: null, checkNames: ["Tests"], evidence: [], changeUrl: "https://x/pull/5",
+  });
   const config = { repositories: { repo: { ci: { mode: "advisory", token: "config-secret-value" } } } } as unknown as ConveyorConfig;
   const context = buildGateContext({ store, config }, "i1", "implementation")!;
 
@@ -74,6 +79,7 @@ test("the gate context carries every stored part, its version and no secret", as
   expect(context.dependencies.map((dependency) => dependency.number)).toEqual([9]);
   expect(context.change).toMatchObject({ number: 5, state: "open" });
   expect(context.ci.mode).toBe("advisory");
+  expect(context.ci.latest).toMatchObject({ stage: "implementation", headSha: "head-1", outcome: "failed", checkNames: ["Tests"] });
   expect(context.findings.map((finding) => finding.body)).toEqual(["Fix the thing"]);
   expect(context.notes.map((note) => note.text)).toEqual(["Chose A"]);
   expect(context.stage).toEqual({ current: "implementation", previous: "planning" });

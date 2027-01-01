@@ -2768,6 +2768,10 @@ describe("ConveyorService dashboard", () => {
     expect(dashboardViews(service).issueJourney("github:owner/repo#31")?.findings).toEqual([
       { id: finding.id, type: "general", state: "open", author: "owner", location: "a.ts:4", url: "https://example.com/reviews/2", summary: "Rename this" },
     ]);
+    store.gateEvaluations().record("github:owner/repo#31", { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "failed", message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" });
+    expect(dashboardViews(service).issueJourney("github:owner/repo#31")?.gateEvaluations).toEqual([
+      { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "failed", message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" },
+    ]);
     const reclassifications = () => store.events().read({ type: "finding.changed" }).filter((event) => (event.payload as { change: string }).change === "reclassified");
     const superuser = { kind: "user" as const, id: "operator", name: "operator", role: "superuser" as const };
     await service.commands.dispatch("finding.reclassify", { issueId: "github:owner/repo#31", findingId: finding.id, type: "security" }, superuser);

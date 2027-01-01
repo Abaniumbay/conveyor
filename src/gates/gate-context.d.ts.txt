@@ -32,7 +32,8 @@ export interface GateContext {
   /** The current change request, or null before one exists. */
   change: { id: string; number: number; url: string; state: string; mergedAt: string | null } | null;
   /** How the repository treats CI: required, advisory or disabled. */
-  ci: { mode: "required" | "advisory" | "disabled" };
+  /** The repository's CI mode and the newest recorded CI gate outcome for the item (null before CI ran). */
+  ci: { mode: "required" | "advisory" | "disabled"; latest: { stage: string; headSha: string; outcome: "passed" | "failed"; checkNames: string[]; createdAt: string } | null };
   /** The review findings, open and closed. */
   findings: Array<{ id: string; author: string; state: string; path: string | null; line: number | null; body: string; type: string; priority: string | null }>;
   /** The notes agents left on the item. */

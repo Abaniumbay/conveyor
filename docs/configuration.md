@@ -1264,7 +1264,7 @@ All the function entries of a list are evaluated and their failures are reported
 - `linkedTests`: the tests linked to each criterion.
 - `children` and `dependencies`: the related items.
 - `change`: the current change request, or `null`.
-- `ci`: the repository's CI `mode`.
+- `ci`: the repository's CI `mode` and `latest`, the newest recorded CI gate outcome for the item (`stage`, `headSha`, `outcome` `passed` or `failed`, `checkNames`, `createdAt`), or `null` before CI ran. Compare `latest.headSha` with your own view of the head when you need the state of the current head.
 - `findings`: the review findings.
 - `notes`: the notes agents left.
 - `stage`: the `current` stage and the `previous` one.

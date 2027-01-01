@@ -135,7 +135,7 @@ function causeOfTask(task: string): StopCause {
 
 /** The gate or step that fails an item: a script step by its own id, any other task by its name. */
 function gateOf(task: CompiledTask): string {
-  return task.gate ?? task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
+  return task.gate !== undefined || task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
 }
 
 const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;

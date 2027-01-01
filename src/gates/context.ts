@@ -13,7 +13,7 @@ export const GATE_CONTEXT_VERSION = 1 as const;
 
 export type GateContextStore = Pick<TaskStore,
   | "getIssue" | "listChildren" | "listDependencies" | "todos" | "criterionTestEvidence" | "getCurrentPullRequest"
-  | "findings" | "notes" | "listStageTransitions" | "listIssueRuns"
+  | "findings" | "notes" | "listStageTransitions" | "listIssueRuns" | "executions"
 >;
 
 type Reference = { id: string; number: number; title: string; state: string };
@@ -28,7 +28,8 @@ export interface GateContext {
   children: Reference[];
   dependencies: Reference[];
   change: { id: string; number: number; url: string; state: string; mergedAt: string | null } | null;
-  ci: { mode: "required" | "advisory" | "disabled" };
+  /** The repository's CI `mode` and the newest recorded CI gate outcome for the item (`latest`, null before CI ran). */
+  ci: { mode: "required" | "advisory" | "disabled"; latest: { stage: string; headSha: string; outcome: "passed" | "failed"; checkNames: string[]; createdAt: string } | null };
   findings: Array<{ id: string; author: string; state: string; path: string | null; line: number | null; body: string; type: string; priority: string | null }>;
   notes: Array<{ id: string; kind: string; text: string; stage: string; author: string }>;
   stage: { current: string; previous: string | null };
@@ -56,6 +57,10 @@ export function buildGateContext(
   const runs = newestFirst.slice().reverse();
   const previous = [...transitions].reverse().find((transition) => transition.toStage === stageId && transition.fromStage !== null)?.fromStage ?? null;
   const visited = [...new Set(transitions.flatMap((transition) => (transition.fromStage ? [transition.fromStage] : [])))].filter((stage) => stage !== stageId);
+  const observation = store.executions().latestCiGateObservation(issueId);
+  const latestCi = observation
+    ? { stage: observation.stage, headSha: observation.headSha, outcome: observation.outcome, checkNames: [...observation.checkNames], createdAt: observation.createdAt }
+    : null;
   return {
     version: GATE_CONTEXT_VERSION,
     issue: { id: issue.id, number: issue.sourceNumber, url: issue.sourceUrl, title: issue.title, body: issue.body, state: issue.sourceState, labels: [...issue.labels] },
@@ -69,7 +74,7 @@ export function buildGateContext(
     children: store.listChildren(issueId).flatMap((child) => reference(child.issueId) ?? []),
     dependencies: store.listDependencies(issueId).flatMap((id) => reference(id) ?? []),
     change: pull ? { id: pull.id, number: pull.number, url: pull.url, state: pull.state, mergedAt: pull.mergedAt } : null,
-    ci: { mode: deps.config.repositories[issue.repositoryId]?.ci.mode ?? "disabled" },
+    ci: { mode: deps.config.repositories[issue.repositoryId]?.ci.mode ?? "disabled", latest: latestCi },
     findings: store.findings().listVisible(issueId).map((finding) => ({
       id: finding.id, author: finding.author, state: finding.state, path: finding.path, line: finding.line, body: finding.body, type: finding.type, priority: finding.priority,
     })),

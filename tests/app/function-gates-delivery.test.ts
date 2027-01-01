@@ -16,15 +16,25 @@ const scripts = {
 
 describe("function gates through the service", () => {
   test("function gates run in the service with no worker and are recorded in the item history", async () => {
+    // Every job a stage can start is an agent run or a script run; count both before each execution of a stage.
+    let world: DeliveryWorld | undefined;
+    const jobs: Array<{ stage: string; started: number }> = [];
     const w = await deliveryWorld({
+      onExecute: ({ stage }) => { jobs.push({ stage, started: (world?.agentRuns.length ?? 0) + (world?.scriptRuns.length ?? 0) }); },
       functionGates: {
         scripts,
         enter: [{ id: "entered", gate: "checks.js#always" }],
         exit: [{ id: "checked", gate: "checks.js#always" }],
       },
     });
+    world = w;
     worlds.push(w);
     await w.drive();
+    // The gated stage started no job: the count is the same at the next execution as at the gated stage's own.
+    const at = jobs.findIndex((entry) => entry.stage === "gated");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(jobs[at + 1]).toBeDefined();
+    expect(jobs[at + 1]!.started).toBe(jobs[at]!.started);
     // The stage has no agent and no worker job of its own.
     expect(w.agentRuns).not.toContain("gated");
     expect(w.store.listRunsForStage("issue", "gated", "producer")).toEqual([]);
