@@ -8,6 +8,8 @@ import { Steering } from "../../src/app/steering";
 import { systemClock } from "../../src/app/clock";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
+import { ContainerSetupError } from "../../src/isolation/agent-container";
+import { deliverPushEvents } from "../../src/web/push";
 import type { Harness, SteeringRunInput } from "../../src/harness/types";
 import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
 import { codexProfile } from "../../src/plugins/codex/profile";
@@ -1045,5 +1047,48 @@ describe("Steering", () => {
     const failures = world.store.listRunsByKind("steering").flatMap((run) => world.store.listRunEvents(run.id))
       .filter((event) => event.type === "operator.stopSummaryFailed").map((event) => event.payload);
     expect(failures).toEqual([{ issueId: "issue-1", stopId: "stop-1", kind: "failed", reason: "No harness is available for runner type codex" }]);
+  });
+  const SETUP = "the working folder /h would expose the protected service location /h/.conveyor";
+
+  test("AC-4.2: a stop-explanation run that cannot set up its container records the state; a started Operator run ends it", async () => {
+    let failing = true;
+    const harness: Harness = {
+      id: "codex", capabilities: { sessionResume: true }, profile: codexProfile,
+      run: async () => { throw new ContainerSetupError(SETUP); },
+      steer: async () => { if (failing) throw new Error("model exploded"); return SUMMARY; },
+    };
+    const { world, steering } = await setup({ harness });
+    world.items.add(1, ["conveyor", "conveyor:implementation", "conveyor:blocked"]);
+    world.seed(1, { stage: "implementation", state: "blocked" });
+    steering.startStopSummary("issue-1", "stop-1");
+    await steering.waitForStopSummaries();
+    expect(steering.operatorProblem("operator")?.reason).toContain(SETUP);
+    await steering.waitFor(await steering.start("Tidy the board"));
+    expect(steering.operatorProblem("operator")).toBeNull();
+  });
+
+  test("AC-5.1: one push about the Operator per outage, with the setup error; a setup failure after a run started notifies again", async () => {
+    const outcomes: ("setup" | "other" | "ok")[] = ["setup", "setup", "ok", "setup", "other"];
+    const { world, steering } = await setup({
+      runSteering: async () => {
+        const next = outcomes.shift();
+        if (next === "setup") throw new ContainerSetupError(SETUP);
+        if (next === "other") throw new Error("model exploded");
+        return SUMMARY;
+      },
+    });
+    const account = world.store.createDashboardUser("owner", "hash");
+    world.store.putPushSubscription(account.id, "https://push.example/a", { p256dh: "k", auth: "s" });
+    const sent: string[] = [];
+    const sender = async (_: unknown, payload: string) => { sent.push(payload); };
+    const configuration = { publicKey: "public", privateKey: "private", subject: "mailto:ops@example.test" };
+    const counts: number[] = [];
+    for (let run = 0; run < 5; run += 1) {
+      await steering.waitFor(await steering.start("Tidy the board"));
+      await deliverPushEvents(world.store, () => null, configuration, sender);
+      counts.push(sent.length);
+    }
+    expect(counts).toEqual([1, 1, 1, 2, 2]);
+    for (const payload of sent) expect(JSON.parse(payload)).toEqual({ category: "environment", url: "/steering", body: `The Operator cannot work: ${SETUP}` });
   });
 });

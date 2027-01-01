@@ -17,14 +17,14 @@ import { isHarnessRunner, type McpServers, type RunnerConfig } from "../../confi
 import type { HarnessPlugin } from "../../core/plugins";
 import { resolveMcpServers, stageAgents, type ResolvedMcpServer } from "../../config/mcp-servers";
 import { probeAgentMcpServers } from "../../isolation/mcp-probe";
-import { ContainerSetupError, type AgentContainer } from "../../isolation/agent-container";
+import { containerStateLocations, ContainerSetupError, resolveHarnessExecutable, type AgentContainer } from "../../isolation/agent-container";
 import { coordinatorContainer } from "../../isolation/coordinator-container";
 import { resolveRunAccess } from "../../config/run-access";
 import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
 import { printJson, type Command, type CommandContext } from "../command";
-import { coordinatorRuns } from "../../config/coordinator-runs";
+import { coordinatorRuns, operatorWorkspaceProblem } from "../../config/coordinator-runs";
 import { inspectSandboxedScriptSteps } from "./config";
 import type { EnvironmentSummary } from "../../environment/summary";
 import { control, serviceRunning } from "../control-client";
@@ -36,6 +36,7 @@ import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
 import { redactSecrets } from "../../config/compose";
 import { pluginContext, PluginRegistry } from "../../core/plugins";
 import { operatorProblem } from "../../app/operator-problem";
+import { CODEX_RELEASE_MANIFEST } from "../../plugins/codex/launch";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
@@ -522,7 +523,21 @@ export function operatorCheck(config: ConveyorConfig): DoctorCheck | null {
   const name = "Operator";
   const harnesses = new PluginRegistry(PLUGINS, pluginContext(config)).harnesses();
   const problem = operatorProblem(config, harnesses, steering.agent);
-  if (!problem) return { name, status: "ok", detail: `agent ${steering.agent} runs the Operator on a ${config.runners[config.agents[steering.agent]!.runner]?.type} runner` };
+  if (!problem) {
+    // The rules a run's start applies to its working folder and harness command (nothing is started here).
+    const runner = config.runners[config.agents[steering.agent]!.runner]!;
+    const folder = operatorWorkspaceProblem(config);
+    if (folder !== null) return { name, status: "fail", detail: `The Operator cannot work: ${folder}`, fix: "set web.steering.workspace to a folder that holds none of the Conveyor home, the state and artifacts folders or the other protected service locations (not the service user's home folder)" };
+    if (!existsSync(steering.workspace)) return { name, status: "fail", detail: `The Operator cannot work: the working folder ${steering.workspace} does not exist`, fix: "create the folder, or set web.steering.workspace to an existing folder" };
+    if (isHarnessRunner(runner)) {
+      try {
+        resolveHarnessExecutable({ stateLocations: containerStateLocations({ ...config, root: config.root }) }, { command: runner.command, env: {}, ...(runner.type === "codex" ? { releaseManifest: CODEX_RELEASE_MANIFEST } : {}) });
+      } catch (error) {
+        return { name, status: "fail", detail: `The Operator cannot work: ${error instanceof Error ? error.message : String(error)}`, fix: `set runners.${config.agents[steering.agent]!.runner}.command to an installed executable file outside the protected service locations` };
+      }
+    }
+    return { name, status: "ok", detail: `agent ${steering.agent} runs the Operator on a ${runner.type} runner` };
+  }
   return {
     name, status: "fail",
     detail: `The Operator cannot work: ${problem.reason}${problem.runnerType ? ` (runner type ${problem.runnerType})` : ""}. Stop explanations, recovery, the scheduled check and requests from the dashboard all need it.`,

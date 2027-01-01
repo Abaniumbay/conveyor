@@ -884,9 +884,19 @@ export class ConveyorStore {
       .map(({ stopId, ...event }) => stopId === null ? event : { ...event, stopId });
   }
 
-  /** The text of an environment report, built from its stored problem; null for any other event. */
+  /** Reports that the Operator cannot work (its container cannot be set up) to every subscription, once; the event's target is the setup error. */
+  reportOperatorSetupFailure(reason: string): void {
+    const id = `operator:${randomUUID()}`;
+    this.#database.transaction(() => {
+      this.#database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?)").run(id, reason.slice(0, 250), new Date().toISOString());
+      this.#database.query("INSERT INTO push_event_subscriptions(event_id, subscription_id) SELECT ?, s.id FROM push_subscriptions s").run(id);
+    })();
+  }
+
+  /** The text of an environment report, built from its stored problem (or, for the Operator's, its setup error); null for any other event. */
   pushEventText(event: PushEvent): string | null {
     if (event.category !== "environment") return null;
+    if (event.id.startsWith("operator:")) return `The Operator cannot work: ${event.target}`;
     const problem = this.#environmentChecks.problem(event.id.slice("environment:".length));
     return problem ? `${event.target}: ${problem.detail}`.slice(0, 300) : null;
   }

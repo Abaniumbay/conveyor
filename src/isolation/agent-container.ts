@@ -280,13 +280,47 @@ export function containerHarnessCommand(filesystem: Pick<AgentFilesystemOptions,
   }
 }
 
+/** A directory that must not enclose service state (a working folder that holds the artifacts root). */
+export function assertDirectoryHoldsNoState(container: Pick<AgentContainer, "stateLocations">, label: string, directory: string): void {
+  const real = resolveFilesystemPath(directory);
+  const exposed = container.stateLocations.find((location) => location !== real && location.startsWith(`${real}/`));
+  if (exposed) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${exposed}`);
+}
+
 /** The run's own directories must not enclose service state (a working folder that holds the artifacts root). */
 export function assertNoStateInside(container: Pick<AgentContainer, "stateLocations">, filesystem: Pick<AgentFilesystemOptions, "workspace" | "home" | "scratch">): void {
   for (const [label, directory] of [["the working folder", filesystem.workspace], ["the private home", filesystem.home], ["the scratch directory", filesystem.scratch]] as const) {
-    const real = resolveFilesystemPath(directory);
-    const exposed = container.stateLocations.find((location) => location !== real && location.startsWith(`${real}/`));
-    if (exposed) throw new ContainerSetupError(`${label} ${real} would expose the protected service location ${exposed}`);
+    assertDirectoryHoldsNoState(container, label, directory);
   }
+}
+
+/**
+ * The harness executable a run mounts and starts, by its resolved host path: installed, an executable file, and
+ * outside the protected service locations (a standalone release holds only its own directory). `own` are the run's own
+ * directories, where state may lie. Throws a {@link ContainerSetupError}.
+ */
+export function resolveHarnessExecutable(
+  container: Pick<AgentContainer, "stateLocations">,
+  filesystem: Pick<AgentFilesystemOptions, "command" | "env" | "releaseManifest">,
+  own: readonly string[] = [],
+): { executable: string; release: string | undefined } {
+  const executable = containerHarnessCommand(filesystem);
+  try {
+    if (!statSync(executable).isFile()) throw new Error("not a file");
+    accessSync(executable, constants.X_OK);
+  } catch {
+    throw new ContainerSetupError(`the harness command ${filesystem.command} cannot be made available in the container: ${executable} is not an executable file`);
+  }
+  const release = filesystem.releaseManifest ? standaloneRelease(executable, filesystem.releaseManifest) : undefined;
+  if (release) {
+    // An installer may keep its releases inside the harness's own home (Codex: ~/.codex/packages). That one release is mounted and the home around it stays out; a release that holds service state is refused.
+    const held = container.stateLocations.find((location) => location === release || location.startsWith(`${release}/`));
+    if (held) throw new ContainerSetupError(`the release directory of the harness command ${filesystem.command} ${release} would expose the protected service location ${held}`);
+  } else if (!own.some((material) => executable === material || executable.startsWith(`${material}/`))) {
+    const clash = container.stateLocations.find((location) => overlaps(executable, location));
+    if (clash) throw new ContainerSetupError(`the harness command ${filesystem.command} ${executable} would expose the protected service location ${clash}`);
+  }
+  return { executable, release };
 }
 
 /** Mount points the image itself provides; no grant may replace them. */
@@ -344,19 +378,15 @@ function agentMounts(container: AgentContainer, filesystem: AgentFilesystemOptio
   for (const directory of git.directories) add(directory, directory, filesystem.writableGit !== true && !writable.has(directory));
   for (const file of git.files) add(file, file, true);
 
-  const executable = containerHarnessCommand(filesystem);
   const program = (label: string, real: string) => {
     guard(label, real);
     add(real, real, true);
   };
-  const release = filesystem.releaseManifest ? standaloneRelease(executable, filesystem.releaseManifest) : undefined;
+  const { executable, release } = resolveHarnessExecutable(container, filesystem, [folder, home, scratch]);
   if (release) {
-    // An installer may keep its releases inside the harness's own home (Codex: ~/.codex/packages). That one release is mounted and the home around it stays out; a release that holds service state is refused.
-    const held = container.stateLocations.find((location) => inside(location, release));
-    if (held) throw new ContainerSetupError(`the release directory of the harness command ${filesystem.command} ${release} would expose the protected service location ${held}`);
     add(executable, executable, true);
     add(release, release, true);
-  } else program(`the harness command ${filesystem.command}`, executable);
+  } else add(executable, executable, true);
   for (const runtime of filesystem.runtime ?? []) {
     // A bare command name is found by the image's own PATH.
     if (!path.isAbsolute(runtime)) continue;

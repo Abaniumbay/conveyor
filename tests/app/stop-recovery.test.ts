@@ -1,3 +1,4 @@
+import { ContainerSetupError } from "../../src/isolation/agent-container";
 import { readFile } from "node:fs/promises";
 
 import { WORKER_FACTS } from "../support/worker-world";
@@ -1399,6 +1400,36 @@ describe("the Operator's availability", () => {
     }
   });
 
+  const SETUP = "the working folder /h would expose the protected service location /h/.conveyor";
+
+  test("AC-6.1/AC-4.3 a container that cannot be set up hands the stop over at once, with the setup error, and the dashboard says the Operator cannot work", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ recovery: { windowMs: 10_000 }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { throw new ContainerSetupError(SETUP); });
+    w.stop("stop-1", "item");
+    // No backoff is ever waited for: the controlled clock would fire one, and the run count would show it.
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
+    await w.settle();
+    expect(w.runs).toHaveLength(1);
+    expect(clock.fired).toEqual([]);
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain(SETUP);
+    expect(w.service.dashboardSources().operatorProblem()?.reason).toContain(SETUP);
+  });
+
+  test("AC-6.2 with a fallback agent the setup failure is tried once on it, then handed over without a retry", async () => {
+    const clock = new ControlledClock(1_000_000);
+    const w = await make({ recovery: { windowMs: 10_000, fallbackAgent: "standby" }, clock });
+    w.seed("item", 1);
+    w.setBody(async () => { throw new ContainerSetupError(SETUP); });
+    w.stop("stop-1", "item");
+    // No backoff is ever waited for: the controlled clock would fire one, and the run count would show it.
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
+    await w.settle();
+    expect(w.runs.map((run) => run.agent)).toEqual(["primary", "fallback"]);
+    expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain(SETUP);
+  });
+
   test("AC-49.1 without a usable fallback a usage-limited run runs again after a delay, spending no attempt", async () => {
     const clock = new ControlledClock(1_000_000);
     const w = await make({ backoff: 40, clock });
@@ -1689,7 +1720,8 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
     await owner.deliver();
     expect(owner.sent).toEqual([]);
     clock.advance(requested + 300 + 5 - clock.now() + 5);
-    await until(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
+    // No backoff is ever waited for: the controlled clock would fire one, and the run count would show it.
+    await clock.driveBackoffs(() => w.store.recoveryStop("stop-1")?.status === "handed-over");
     await w.settle();
     expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
     expect(messages(w).find((message) => message.startsWith("Operator handover"))).toContain("not visible");
