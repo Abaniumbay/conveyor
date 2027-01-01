@@ -50,6 +50,10 @@ An explanation has five parts, in plain language, for someone who does not know 
 
 Cite the evidence you used: finding ids, criterion numbers (`AC-3`), commit hashes and task names must exist, or the call is refused. Do not include log excerpts, stack traces or links. A stop that repeats the previous one (same stage, same change, already retried) must not recommend a plain retry. Do not retry, answer or change anything.
 
+## Stop recovery runs
+
+An autonomous recovery run is bound to one stopped item and one stop. Besides retrying with verified evidence, it may return the item to an earlier stage with `operator.returnToStage`. A failed required check on the current head is itself evidence for `operator.returnToStage` to an implementation stage, with no person's message: the call passes `observation` `ci-failed` with the current head and a diagnosis of the cause, whether it is confirmed or a suspicion, and where to look; Conveyor verifies with the CI provider that a required check finished and failed on that head, and the implementation run receives every failed required check with its link and the diagnosis. A failure that only known flaky tests explain, a check that never started and a check that is still running are no reason for it and keep their routes (a rerun, an external cause or a hand-over). An item gets at most two returns for the same failing test, or for the same check when its log names no test, counted across stops and heads; a third is refused and the stop goes to the owner with the earlier returns listed. Conveyor checks the provider itself, so your own claim of a failure is never evidence.
+
 ## Expected result
 
 Return a direct report stating what changed, why, files, services, or source objects affected, verification performed with outcomes, whether a restart or deployment occurred, and anything still pending. Never claim success without checking the resulting state.
