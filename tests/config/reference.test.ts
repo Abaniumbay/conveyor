@@ -430,6 +430,8 @@ describe("reference configuration", () => {
       }
     };
     await mentions("darya", ["item.setTitle", "item.setCriteria", "item.setSystemLabels", "item.setDependencies", "breakdown.setPlan", "item.setType", "item.setFields", "item.setRefinement", "item.addFollowUp"]);
+    await mentions("tara", ["ci.getLogs"]);
+    await mentions("darya", ["ci.getLogs"]);
     await mentions("parisa", ["breakdown.reviewPlan"]);
     await mentions("roya", ["breakdown.createChildren"]);
     const darya = await read("darya");

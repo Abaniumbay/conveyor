@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorService } from "../../src/app/service";
-import type { CiChange, CiProvider, CiRun } from "../../src/app/ci-provider";
+import { CiLinkNotFoundError, type CiChange, type CiLinkedTarget, type CiProvider, type CiRun } from "../../src/app/ci-provider";
 import type { ConveyorConfig } from "../../src/config/load";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { CodeHost } from "../../src/codehost/types";
@@ -33,6 +33,14 @@ export class FakeRecoveryCi implements CiProvider {
   listGate: Promise<void> | null = null;
   /** How many listings reached the gate. */
   listArrivals = 0;
+  /** Jobs and runs a link or an id can name, by the text that names them, and the repository they belong to. */
+  targets: Array<{ repository: string; references: string[]; target: CiLinkedTarget }> = [];
+  async linked(repository: string, reference: string): Promise<CiLinkedTarget> {
+    this.reads.push(`linked ${repository} ${reference}`);
+    const found = this.targets.find((entry) => entry.repository === repository && entry.references.includes(reference));
+    if (!found) throw new CiLinkNotFoundError(`${reference} is not a job or run of ${repository}`);
+    return found.target;
+  }
   async start() { return []; }
   async list(_change: CiChange, commit: string) { if (this.listGate) { this.listArrivals += 1; await this.listGate; } return this.byCommit[commit] ?? this.runs; }
   async rerun(_change: CiChange, runId: string) {

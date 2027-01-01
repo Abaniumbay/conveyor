@@ -10,17 +10,17 @@ import { junitCases, type JunitCase } from "../tasks/change-criteria";
 
 /** A report that fails more tests than this is not evidence that fits the gate's snapshot: it names none. */
 const MAX_FAILED_TESTS = 200;
-const ERROR_LINES = 3;
 const ERROR_CHARS = 2_000;
-/** What one failed test of a report keeps, and the size of a report that is read at all: evidence is bounded like the logs are. */
-const TEST_ERROR_CHARS = 1_000;
 export const MAX_REPORT_CHARS = 5_000_000;
 /** How the gate reads JUnit: no entry larger than the limit is inflated, and every matching file is still read. */
 export const REPORT_READ = { maxBytes: MAX_REPORT_CHARS, boundOnly: true } as const;
 
+/** `file.ext:42:17` → a location whose line and column do not matter. */
+const LOCATION = /(\.\w+):\d+(?::\d+)?/g;
+
 /** The same error twice, whatever differs only in timestamps, paths, ids, durations or hashes. */
 export function errorSignature(error: string): string {
-  return error.split("\n").map(normalizeCiDiagnostic).filter(Boolean).join(" ").slice(0, ERROR_CHARS);
+  return error.split("\n").map((line) => normalizeCiDiagnostic(line.replace(LOCATION, "$1:<line>"))).filter(Boolean).join(" ").slice(0, ERROR_CHARS);
 }
 
 const QUALIFIED = /\s[>›]\s|::|[/.:]/;
@@ -47,8 +47,20 @@ export function failuresFromLog(log: string | null | undefined): FailedTest[] | 
   }
   if (named.size === 0 || named.size > MAX_FAILED_TESTS) return null;
   // A log's error lines belong to the job, not to one test: they are the error of a test only when it is the one that failed.
-  const error = named.size === 1 ? [...new Set(lines.filter((line) => ERROR_LINE.test(line) && !TEST_FAILURE_LINE.test(line)))].slice(0, ERROR_LINES).join("\n") : "";
+  const error = named.size === 1 ? errorBlock(lines) : "";
   return [...named.keys()].map((name) => ({ suite: null, file: null, name, error }));
+}
+
+/**
+ * The whole failure a log shows: from its first error line through the lines that follow (the expected and received values, the
+ * source location) up to the next line that reports a test, bounded by {@link ERROR_CHARS}.
+ */
+function errorBlock(lines: readonly string[]): string {
+  const start = lines.findIndex((line) => ERROR_LINE.test(line) && !TEST_FAILURE_LINE.test(line));
+  if (start < 0) return "";
+  const rest = lines.slice(start);
+  const end = rest.findIndex((line, index) => index > 0 && TEST_FAILURE_LINE.test(line));
+  return rest.slice(0, end < 0 ? undefined : end).join("\n").slice(0, ERROR_CHARS);
 }
 
 /** A report cut off or malformed is no evidence: its tags nest and close properly, and every testcase was counted. */
@@ -81,7 +93,7 @@ export function failuresFromReports(reports: readonly CiTestReport[], run: Pick<
     if (report.content.length > MAX_REPORT_CHARS) return null;
     const cases = junitCases(report.content, report.path);
     if ("error" in cases || !wellFormed(report.content, cases.length)) return null;
-    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite ?? test.suiteName ?? null, file: test.file ?? null, name: test.name, error: (test.message ?? "").slice(0, TEST_ERROR_CHARS) });
+    for (const test of cases.filter(failedCase)) failures.push({ suite: test.suite ?? test.suiteName ?? null, file: test.file ?? null, name: test.name, error: (test.message ?? "").slice(0, ERROR_CHARS) });
     if (failures.length > MAX_FAILED_TESTS) return null;
   }
   return failures.length > 0 ? failures : null;

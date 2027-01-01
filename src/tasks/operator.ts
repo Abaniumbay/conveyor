@@ -40,6 +40,10 @@ const failureLogInput = z.object({
   headSha: z.string().min(1).optional(),
   /** The provider's id of a check run on the current head (named `checkRunId` because `runId` is the grant's own scope). */
   checkRunId: z.string().min(1).optional(),
+  /** A CI job or run of the item's repository, by URL or id, whichever change it belongs to (the same input as `ci.getLogs`). */
+  job: z.string().min(1).optional(),
+  /** Return the part of the log around this text. */
+  find: z.string().min(1).optional(),
 }).strict();
 const ciRerunInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
 const returnToStageInput = z.object({ itemId: z.string().min(1), stage: z.string().min(1), evidence: z.string().min(12).max(4_000), note: z.string().max(4_000).optional() }).strict();
@@ -214,13 +218,14 @@ function recovery(deps: Deps, name: string): NonNullable<NonNullable<Deps["opera
 const getFailureLog: TaskDefinition<unknown, z.infer<typeof failureLogInput>, Deps> = {
   name: "operator.getFailureLog",
   kind: "tool",
-  description: "Read the complete failure log (no tail limit) of a failed check on the stop's current head, or of the failed script step of the stopped attempt. Returns an explicit unavailable result when the log cannot be read.",
+  description: "Read the complete failure log (no tail limit) of a failed check on the stop's current head, or of the failed script step of the stopped attempt. With `job` (a URL or id of a CI job or run of the item's repository, whichever pull request or commit it belongs to) it reads that job at the attempt the link names, or a run's failed jobs (or the one named by `checkName`); a job of another repository is refused. With `find` it returns the lines around that text. Returns an explicit unavailable result when the log cannot be read.",
   reads: [], writes: [], invalidates: [], input: failureLogInput,
   async run({ deps, input }) {
     return pass(await recovery(deps, "operator.getFailureLog").getFailureLog({
       itemId: input!.itemId,
       ...(input!.checkName ? { checkName: input!.checkName } : {}), ...(input!.stepId ? { stepId: input!.stepId } : {}),
       ...(input!.headSha ? { headSha: input!.headSha } : {}), ...(input!.checkRunId ? { checkRunId: input!.checkRunId } : {}),
+      ...(input!.job ? { job: input!.job } : {}), ...(input!.find ? { find: input!.find } : {}),
     }));
   },
 };

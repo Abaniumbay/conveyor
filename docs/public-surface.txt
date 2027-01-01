@@ -1120,6 +1120,8 @@ task-input change.uncheckCriterion criterionId
 task-input change.uncheckCriterion criterionIds
 task-input change.uncheckCriterion headSha
 task-input ci.getLogs checkName
+task-input ci.getLogs find
+task-input ci.getLogs job
 task-input ci.getLogs lines
 task-input conversation.get limit
 task-input item.addFollowUp note
@@ -1190,8 +1192,10 @@ task-input operator.correctStopCause stopId
 task-input operator.findItem reference
 task-input operator.getFailureLog checkName
 task-input operator.getFailureLog checkRunId
+task-input operator.getFailureLog find
 task-input operator.getFailureLog headSha
 task-input operator.getFailureLog itemId
+task-input operator.getFailureLog job
 task-input operator.getFailureLog stepId
 task-input operator.getItemHistory beforeEventSequence
 task-input operator.getItemHistory beforeRunId

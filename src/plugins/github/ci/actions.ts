@@ -2,7 +2,7 @@ import { parse as parseYaml } from "yaml";
 import { inflateRawSync } from "node:zlib";
 
 import { FOCUSED_LOG_BREAK } from "../../../app/ci-gate";
-import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
+import { CiLinkNotFoundError, CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiLinkedJob, type CiLinkedTarget, type CiReportReadOptions, type CiProvider, type CiRun, type CiTestReport, type CiTestReportLocator } from "../../../app/ci-provider";
 import { GitHubTransportError, type GitHubActionsJob, type GitHubAdapter, type GitHubCheckRun } from "../shared/adapter";
 
 export interface GitHubActionsTrigger {
@@ -25,6 +25,20 @@ export function parseGitHubActionsTriggers(value: unknown, path = "ci provider t
     if (!Array.isArray(replaces) || replaces.some((name) => typeof name !== "string" || !name)) throw new Error(`${path}[${index}].replaces must be a list of names`);
     return { label: trigger.label, workflow: trigger.workflow, check: trigger.check, replaces: replaces as string[] };
   });
+}
+
+/** The pull request number a log read is attributed to; a linked read has none. */
+function changeNumber(change: CiChange): number | undefined {
+  return change.changeId === "" ? undefined : Number(change.changeId);
+}
+
+function linkedJob(job: GitHubActionsJob, id: number): CiLinkedJob {
+  const status = job.status ?? "completed";
+  return {
+    id: String(id), name: job.name ?? String(id), url: job.html_url ?? null, state: neutralState(status, job.conclusion ?? null),
+    canRerun: false, hasLog: true, ...(job.run_attempt === undefined ? {} : { attempt: String(job.run_attempt) }),
+    ...(job.run_id === undefined ? {} : { group: String(job.run_id) }), commit: job.head_sha ?? null,
+  };
 }
 
 function skipped(run: CiRun): boolean { return run.state === "skipped"; }
@@ -312,11 +326,35 @@ export class GitHubActionsCiProvider implements CiProvider {
   }
 
   async log(change: CiChange, runId: string, lines = 200): Promise<string> {
-    return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId), Number(change.changeId)), lines);
+    return focusGitHubActionsLog(await this.github.jobLog(change.repository, Number(runId), changeNumber(change)), lines);
   }
 
   async fullLog(change: CiChange, runId: string): Promise<string> {
-    return this.github.jobLog(change.repository, Number(runId), Number(change.changeId));
+    return this.github.jobLog(change.repository, Number(runId), changeNumber(change));
+  }
+
+  async linked(repository: string, reference: string): Promise<CiLinkedTarget> {
+    const text = reference.trim();
+    const job = /\/actions\/runs\/\d+\/job\/(\d+)|\/actions\/jobs\/(\d+)|^(\d+)$/.exec(text);
+    const attempt = /\/actions\/runs\/(\d+)\/attempts\/(\d+)/.exec(text);
+    const run = /\/actions\/runs\/(\d+)\/?(?:[?#].*)?$/.exec(text);
+    try {
+      if (job) {
+        const id = Number(job[1] ?? job[2] ?? job[3]);
+        return { kind: "job", jobs: [linkedJob(await this.github.githubActionsJob(repository, id), id)] };
+      }
+      if (attempt || run) {
+        const found = attempt ?? run!;
+        const jobs = await this.github.workflowRunJobs(repository, Number(found[1]), attempt ? Number(attempt[2]) : undefined);
+        return { kind: "run", jobs: jobs.map((entry) => linkedJob(entry, entry.id ?? 0)) };
+      }
+    } catch (error) {
+      if (error instanceof GitHubTransportError && /\b404\b|Not Found/i.test(`${error.stderr} ${error.message}`)) {
+        throw new CiLinkNotFoundError(`${text} is not a job or run of ${repository}`);
+      }
+      throw error;
+    }
+    throw new CiLinkNotFoundError(`${text} is not a job or run of ${repository}: give a job or run URL, or a job id`);
   }
 
   async checkIdentity(change: CiChange, run: CiRun): Promise<string | null> {

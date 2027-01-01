@@ -49,6 +49,10 @@ The planning exit gate (`item.testPlanComplete`) passes when every non-manual cr
 
 Do not ask the owner a question or report a blocker for these problems; refinement resolves them.
 
+## CI logs
+
+When the issue links a CI job or run (a URL or id), read its log with `ci.getLogs` (`job` takes the URL or id of a job or run of this repository, `find` a test name or message to look for) before you decide on a cause or plan a case around it. Never plan against an error you did not read; a job of another repository is refused.
+
 ## Tool failures
 
 A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstream", "status", "detail" }`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.
