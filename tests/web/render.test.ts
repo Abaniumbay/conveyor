@@ -5,6 +5,7 @@ import { renderDashboard } from "../support/render-dashboard";
 import { h } from "preact";
 import renderToString from "preact-render-to-string";
 import { OperatorChat, viewTitle } from "../../src/web/render";
+import { GateEvaluations } from "../../src/web/app/details";
 import { BUILD } from "../../src/version";
 import { dashboardCss, quotaHeaderCss, themeInitScript } from "../../src/web/styles";
 import type { DashboardView, DashboardViewModel, IssueCardViewModel, ReportTrendPoint, ReportViewModel, SetupViewModel } from "../../src/web/types";
@@ -2899,4 +2900,17 @@ describe("Approval needed", () => {
       }
     }
   });
+});
+
+test("the item page lists function gate evaluations", () => {
+  const html = renderToString(h(GateEvaluations, {
+    entries: [
+      { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "passed", message: "", evaluatedAt: "2026-10-01T10:00:00Z" },
+      { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "failed", message: "Finish <b>these</b>", evaluatedAt: "2026-10-01T10:05:00Z" },
+      { stage: "planning", list: "enter-gate", gateId: "planReady", gate: "plan.js#ready", result: "error", message: "boom", evaluatedAt: "2026-10-01T10:06:00Z" },
+    ],
+  }));
+  for (const text of ["implementation", "todos", "todos.js#finished", "passed", "failed", "Finish &lt;b>these&lt;/b>", "planning", "planReady", "plan.js#ready", "error", "boom"]) expect(html).toContain(text);
+  expect(html).not.toContain("<b>these</b>");
+  expect(renderToString(h(GateEvaluations, { entries: [] }))).toBe("");
 });

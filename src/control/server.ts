@@ -15,7 +15,7 @@ import { buildFindingReport, parseSince } from "../app/finding-report";
 import type { ReportPeriod } from "../web/types";
 import { workerSteps, workerView } from "../app/worker-page";
 import { workerProblems } from "../app/worker-problems";
-import { itemTransitions } from "../app/item-history";
+import { itemGateEvaluations, itemTransitions } from "../app/item-history";
 import { COORDINATOR_MACHINE, runningMachines } from "../app/running-machines";
 import type { StepExecution } from "../db/step-executions";
 import type { ControlSources } from "../app/control-sources";
@@ -416,7 +416,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
         if (method === "GET" && !action) return json(item(sources, issueId));
-        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [], runs: itemRuns(sources, issueId), approvals: approvalChanges(sources, issueId) });
+        if (method === "GET" && action === "history") return json({ item: itemReference(sources, issueId), transitions: itemTransitions(sources.config, sources.store, issueId) ?? [], gates: itemGateEvaluations(sources.store, issueId), runs: itemRuns(sources, issueId), approvals: approvalChanges(sources, issueId) });
         if (method === "GET" && action === "logs") {
           const after = Number(url.searchParams.get("after") ?? "0");
           if (!Number.isSafeInteger(after) || after < 0) throw new ControlError("after must be an event id", 400);

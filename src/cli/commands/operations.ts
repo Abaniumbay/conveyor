@@ -245,6 +245,7 @@ export const itemShow: Command = {
 interface HistoryRun { id: string; stageId: string; stepId: string | null; kind: string; startedAt: string; finishedAt: string | null; outcome: string | null; machine: Machine | null }
 interface Transition { fromStage: string | null; toStage: string | null; kind: string; status: string; resultStatus: string | null; reason: string | null; actor: string; createdAt: string }
 
+interface GateEntry { stage: string; list: string; gateId: string; gate: string; result: string; message: string; evaluatedAt: string }
 interface ApprovalChange { stage: string; required: boolean; createdAt: string }
 
 export const itemHistory: Command = {
@@ -252,13 +253,14 @@ export const itemHistory: Command = {
   usage: "<item>",
   summary: "list an item's stage transitions, oldest first",
   async run(context) {
-    const history = await control<{ item: string; transitions: Transition[]; runs: HistoryRun[]; approvals: ApprovalChange[] }>(context, "GET", itemPath(context, "/history"));
+    const history = await control<{ item: string; transitions: Transition[]; gates?: GateEntry[]; runs: HistoryRun[]; approvals: ApprovalChange[] }>(context, "GET", itemPath(context, "/history"));
     if (context.json) return printJson(context, history);
     if (history.transitions.length === 0 && history.runs.length === 0 && history.approvals.length === 0) return context.out(`${history.item} has no transitions yet.`);
     const lines = history.transitions.map((entry) =>
       `${entry.createdAt}  ${entry.kind.padEnd(10)} ${entry.fromStage ?? "-"} -> ${entry.toStage ?? "-"}  ${entry.resultStatus ?? entry.status}  ${entry.actor}${entry.reason ? `\n    ${entry.reason}` : ""}`,
     );
     for (const change of history.approvals) lines.push(`${change.createdAt}  approval   ${change.stage}  approval requirement turned ${change.required ? "on" : "off"}`);
+    for (const gate of history.gates ?? []) lines.push(`${gate.evaluatedAt}  gate       ${gate.stage} ${gate.list} ${gate.gateId} (${gate.gate})  ${gate.result}${gate.message ? `\n    ${gate.message}` : ""}`);
     if (history.runs.length > 0) {
       lines.push("Runs and steps:");
       for (const run of history.runs) {

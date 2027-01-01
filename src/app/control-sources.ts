@@ -40,7 +40,7 @@ export type ControlStore =
   & Pick<JournalStore, "listStageTransitions" | "listStageStates" | "executions" | "currentStopId" | "stopExplanations">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
   & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter" | "stepExecutions">
-  & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence">
+  & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence" | "gateEvaluations">
   & Pick<AccountStore, "operatorMcpTokenIsActive">
   & EnvironmentStore
   & EventStore
