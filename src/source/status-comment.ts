@@ -1,3 +1,5 @@
+import { ESTIMATE_NOTE, PRICE_UNKNOWN } from "../web/format";
+
 export interface StatusIssue {
   number: number;
   title: string;
@@ -220,7 +222,7 @@ export function renderStatusComment(input: StatusCommentInput): string {
     const runLines = [
       `- State: ${text(run.state)} · Duration: ${duration(run.durationMs)}`,
       `- Usage: ${usage}`,
-      ...(run.costUsd === null ? [] : [`- Cost: ${cost(run.costUsd)}`]),
+      `- Cost: ${run.costUsd === null ? PRICE_UNKNOWN : `${cost(run.costUsd)} ${ESTIMATE_NOTE}`}`,
       optionalLine("Run ID", run.id),
     ];
     lines.push("", ...section("Latest run", runLines));

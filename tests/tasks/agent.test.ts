@@ -377,6 +377,27 @@ describe("agent.run", () => {
     expect(interrupted.store.stepExecutions().ofRun(interrupted.leases[0]!.runId)).toMatchObject({ outcome: "interrupted", finishedAt: expect.any(String) });
   });
 
+  test("a failed run stores the usage and cost its error carries, and zeros for a plain error", async () => {
+    const stored = async (error: Error) => {
+      const w = await world();
+      w.setBehaviour(() => { throw error; });
+      await w.run(false).catch(() => undefined);
+      const runId = w.leases[0]!.runId;
+      return {
+        status: (w.store.getRun(runId) as { status: string }).status,
+        row: w.store.sqlite().query("SELECT input_tokens, cached_tokens, output_tokens, output_exact, source, amount FROM usage_cost_entries WHERE run_id = ?").get(runId),
+      };
+    };
+    const carrying = (usage: object, cost?: object) => Object.assign(new Error("the harness broke"), { usage, ...(cost ? { cost } : {}) });
+    expect(await stored(carrying({ inputTokens: 3030, cachedTokens: 3000, outputTokens: 11, outputExact: false }))).toEqual({
+      status: "failed", row: { input_tokens: 3030, cached_tokens: 3000, output_tokens: 11, output_exact: 0, source: "unavailable", amount: 0 },
+    });
+    expect((await stored(carrying({ inputTokens: 2, cachedTokens: 0, outputTokens: 50, outputExact: true }, { amount: 0.5, currency: "USD", source: "reported" }))).row).toEqual(
+      { input_tokens: 2, cached_tokens: 0, output_tokens: 50, output_exact: 1, source: "reported", amount: 0.5 },
+    );
+    expect((await stored(new Error("plain"))).row).toEqual({ input_tokens: 0, cached_tokens: 0, output_tokens: 0, output_exact: 0, source: "unavailable", amount: 0 });
+  });
+
   test("an agent's settings.environment and its run context reach its harness, beside the harness's own variables", async () => {
     const w = await world();
     Object.assign(w.deps.config.agents.kaveh!, { environment: { NUGET_PACKAGES: "/caches/nuget" } });

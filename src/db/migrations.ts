@@ -4,6 +4,8 @@ const TODO_CLOSEOUT_NOTE = "Closed by Conveyor when the implementation stage pas
 export interface Migration {
   version: number;
   sql: string;
+  /** A column added before the SQL runs, unless the table already has it (a database rolled back by hand). */
+  addsColumn?: { table: string; column: string; definition: string };
 }
 
 export const migrations: readonly Migration[] = [
@@ -1875,6 +1877,16 @@ export const migrations: readonly Migration[] = [
         observation_id INTEGER PRIMARY KEY REFERENCES ci_gate_observations(id) ON DELETE CASCADE,
         named_json TEXT NOT NULL
       );
+    `,
+  },
+  {
+    version: 85,
+    addsColumn: { table: "usage_cost_entries", column: "output_exact", definition: "INTEGER NOT NULL DEFAULT 0" },
+    sql: `
+      -- usage_cost_entries.output_exact (added by Conveyor before this SQL): 1 when the output count is the run's final count, 0 when it is partial.
+      -- Rows recorded before the column keep their numbers and count as partial. The totals index covers it, so the cost sums stay index-only.
+      DROP INDEX IF EXISTS usage_cost_entries_totals_idx;
+      CREATE INDEX usage_cost_entries_totals_idx ON usage_cost_entries(run_id, amount, duration_ms, input_tokens, output_tokens, cached_tokens, source, output_exact);
     `,
   },
 ];

@@ -34,3 +34,65 @@ export function stageTimes(transitions: readonly TimedTransition[], now: { state
   });
   return { seconds, waited };
 }
+
+/** What sent the item back into a stage it had been in before. */
+export type RoundCause =
+  | { kind: "review-finding"; text: string; fixes: readonly string[] }
+  | { kind: "failed-gate"; gate: string | null; text: string; fixes: readonly string[] }
+  | { kind: "person"; actor: string; text: string | null };
+
+/** One stay of an item in a stage: from an entry into it to the next move, a stop's wait left out. */
+export interface StageRound {
+  seconds: number;
+  /** Absent for the first round of a stage. */
+  cause?: RoundCause;
+}
+
+/** The part of a transition the rounds need beyond the times. */
+export interface RoundTransition extends TimedTransition {
+  reason?: string | null;
+  requiredFixes?: readonly string[];
+  /** The gate or step that sent the item back (a correction). */
+  gate?: string | null;
+  /** Who moved the item, as "Name · Title". */
+  actor?: string | null;
+}
+
+/** Moves that continue the stay in a stage instead of starting a new one. */
+const CONTINUES_ROUND = new Set(["stopped", "resumed", "restarted"]);
+/** The titles of Conveyor's own actors; a return made by anyone else is a person's. */
+const SYSTEM_ACTOR = /·\s*(Orchestrator|Script|AI Agent)$/;
+
+function roundCause(entry: RoundTransition): RoundCause {
+  const text = entry.reason?.trim() || "";
+  const fixes = entry.requiredFixes ?? [];
+  const gate = entry.gate ?? null;
+  if (gate !== null && /finding/i.test(gate)) return { kind: "review-finding", text, fixes };
+  if (gate === null && entry.actor && !SYSTEM_ACTOR.test(entry.actor)) return { kind: "person", actor: entry.actor, text: text || null };
+  return { kind: "failed-gate", gate, text, fixes };
+}
+
+/**
+ * The rounds of each stage, oldest first: one per entry into the stage, with the working time of that stay and, for every round after
+ * the first, what sent the item back. The seconds of a stage's rounds add up to its time in `stageTimes`.
+ */
+export function stageRounds(transitions: readonly RoundTransition[], now: { state: string }, nowMs: number): ReadonlyMap<string, readonly StageRound[]> {
+  const finished = now.state === "done" || now.state === "completed";
+  const entries = transitions.filter((transition) => transition.toStage).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const rounds = new Map<string, StageRound[]>();
+  let open: StageRound | null = null;
+  entries.forEach((entry, index) => {
+    const stage = entry.toStage!;
+    const list = rounds.get(stage) ?? [];
+    if (!open || !CONTINUES_ROUND.has(entry.kind) || open !== list.at(-1)) {
+      open = { seconds: 0, ...(list.length > 0 ? { cause: roundCause(entry) } : {}) };
+      list.push(open);
+      rounds.set(stage, list);
+    }
+    const start = Date.parse(entry.createdAt);
+    const next = entries[index + 1];
+    const end = next ? Date.parse(next.createdAt) : finished ? start : nowMs;
+    if (entry.kind !== "stopped" && Number.isFinite(start) && Number.isFinite(end) && end > start) open.seconds += (end - start) / 1000;
+  });
+  return rounds;
+}

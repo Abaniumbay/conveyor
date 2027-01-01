@@ -1045,7 +1045,7 @@ function serve(): void {
         // Only stages with agents use tokens; script stages show their time alone.
         usage: reached.filter((stage) => stage.actors.some((actor) => actor.type === "agent")).map((stage, index) => ({
           stageId: stage.id, runs: 1 + (index % 2), runSeconds: 240 + index * 310,
-          inputTokens: 180_000 + index * 95_000, outputTokens: 9_000 + index * 4_200, cachedTokens: 120_000 + index * 60_000, amount: 0.42 + index * 0.37,
+          inputTokens: 180_000 + index * 95_000, outputTokens: 9_000 + index * 4_200, cachedTokens: 120_000 + index * 60_000, amount: 0.42 + index * 0.37, unpricedRuns: 0, outputIncomplete: false,
         })),
         skippedReviews: [], findings: [],
       };

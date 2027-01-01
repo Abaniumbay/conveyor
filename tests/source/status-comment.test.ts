@@ -57,7 +57,7 @@ describe("status comment renderer", () => {
       "### Latest run",
       "- State: completed · Duration: 1m 30s",
       "- Usage: 120 input tokens, 30 output tokens",
-      "- Cost: $0.0042 USD",
+      "- Cost: $0.0042 USD (estimate at API prices, not a subscription charge)",
       "- Run ID: run-9",
       "",
       "### Questions",
@@ -93,7 +93,8 @@ describe("status comment renderer", () => {
 
     expect(markdown).toContain("- State: unavailable · Duration: unavailable");
     expect(markdown).toContain("- Usage: unavailable");
-    expect(markdown).not.toContain("- Cost:");
+    expect(markdown).toContain("- Cost: price unknown");
+    expect(markdown).not.toContain("$");
     expect(markdown).not.toContain("### Acceptance criteria");
     expect(markdown).not.toContain("### Relationships");
     expect(markdown).toContain("Conveyor closes only active completed roll-up parents; other issues remain open.");

@@ -40,6 +40,7 @@ export function itemTransitions(
     resultStatus: transition.resultStatus,
     reason: transition.error ?? transition.reason,
     requiredFixes: transition.requiredFixes,
+    gate: transition.gate,
     actor: transition.actor
       ? `${transition.actor.name}${transition.actor.title ? ` · ${transition.actor.title}` : ""}`
       : actorFor(transition.fromStage ?? transition.toStage),

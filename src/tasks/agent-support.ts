@@ -79,6 +79,8 @@ export function producerConversationMessage(stageId: string, result: RunEnvelope
 
 export function failedEnvelope(error: unknown, durationMs: number): RunEnvelope {
   const message = error instanceof Error ? error.message : String(error);
+  // A runner error carries what the run used before it failed.
+  const carried = error as { usage?: RunEnvelope["usage"]; cost?: RunEnvelope["cost"] } | null;
   return {
     stageResult: {
       outcome: "failure",
@@ -88,8 +90,8 @@ export function failedEnvelope(error: unknown, durationMs: number): RunEnvelope 
       metrics: {},
     },
     sessionId: null,
-    usage: { ...EMPTY_USAGE },
-    cost: { ...UNAVAILABLE_COST },
+    usage: { ...EMPTY_USAGE, outputExact: false, ...(error instanceof Error ? carried?.usage : undefined) },
+    cost: { ...UNAVAILABLE_COST, ...(error instanceof Error ? carried?.cost : undefined) },
     durationMs,
     exitCode: 1,
     artifacts: [],

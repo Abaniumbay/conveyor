@@ -80,7 +80,8 @@ export interface RunEnvelope {
     stopExplanation?: StopExplanationResult | null;
   };
   sessionId: string | null;
-  usage: z.output<typeof usageSchema>;
+  /** `outputExact` false: the output count is partial (a run without a final event); absent means exact. */
+  usage: z.output<typeof usageSchema> & { outputExact?: boolean };
   cost: z.output<typeof costSchema>;
   durationMs: number;
   exitCode: number;
