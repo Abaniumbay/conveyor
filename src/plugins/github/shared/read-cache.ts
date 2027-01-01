@@ -43,9 +43,14 @@ type Kind = "issue" | "change" | "permission" | "checks" | "log" | "other";
 
 /**
  * Reads that are never copied: they report on GitHub itself or on its deliveries, not on repository
- * data, or (releases and their tags) are recorded with the time GitHub answered.
+ * data, or (releases and their tags, a deploy's runs and statuses) are recorded with the time GitHub answered.
  */
-const UNCACHED = [/^rate_limit/, /^repos\/[^/]+\/[^/]+\/(?:hooks|releases|git\/ref\/tags|git\/tags)(?:\/|\?|$)/];
+const UNCACHED = [
+  /^rate_limit/,
+  /^repos\/[^/]+\/[^/]+\/(?:hooks|releases|git\/ref\/tags|git\/tags)(?:\/|\?|$)/,
+  // A deploy result is read to see it change: a workflow's runs and their jobs, a commit's statuses and a branch's newest commits.
+  /^repos\/[^/]+\/[^/]+\/(?:actions\/workflows\/[^/]+\/runs|actions\/runs\/\d+\/jobs|commits\/[^/?]+\/statuses|commits\?)/,
+];
 
 type Json = Record<string, unknown>;
 
