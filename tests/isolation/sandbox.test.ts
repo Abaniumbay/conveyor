@@ -512,6 +512,36 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
     }
   });
 
+  test("each bubblewrap report of a vanished mask destination starts the launch again without that mask", async () => {
+    const reports: Array<(socket: string) => string> = [
+      (socket) => `bwrap: Can't create file at ${socket}: No such file or directory`,
+      (socket) => `bwrap: Can't mkdir parents for ${socket}: No such file or directory`,
+      (socket) => `bwrap: Can't bind mount /oldroot/dev/null on ${socket}: Unable to find "${socket}" in mount table`,
+      (socket) => `bwrap: Can't bind mount /oldroot/dev/null on ${socket}: realpath(${socket}): No such file or directory`,
+    ];
+    for (const [index, report] of reports.entries()) {
+      const root = await shortTemporaryDirectory("conveyor-report-", { socketPath: "vanishing.sock", visibleInSandbox: true });
+      const vanishing = path.join(root, "vanishing.sock");
+      const staying = path.join(root, "staying.sock");
+      const servers = [await listenUnixSocket(vanishing), await listenUnixSocket(staying)];
+      try {
+        const fake = await fakeBwrap(path.join(root, `fake${index}`), { vanish: [vanishing], report });
+        const sandboxed = sandboxCommand({ argv: ranCommand, env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
+        const result = await runSandboxed(sandboxed, fake.executable);
+        expect(result.code).toBe(0);
+        expect(result.stdout.trim()).toBe("ran");
+        expect(result.stderr).not.toContain(vanishing);
+        const calls = await fake.calls();
+        expect(calls).toHaveLength(2);
+        expect(masksSocket(calls[0], vanishing) && masksSocket(calls[0], staying)).toBe(true);
+        expect(masksSocket(calls.at(-1), staying) && !masksSocket(calls.at(-1), vanishing)).toBe(true);
+      } finally {
+        await Promise.all(servers.map((server) => closeServer(server).catch(() => undefined)));
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   test("a masked socket of another run that is gone when the launch starts does not fail it", async () => {
     const root = await shortTemporaryDirectory("conveyor-gone-", { socketPath: "gone.sock", visibleInSandbox: true });
     const socket = path.join(root, "gone.sock");
@@ -533,7 +563,11 @@ describeSandbox("sandboxCommand (bwrap --unshare-net)", () => {
       const missing = "bwrap: Can't find source path /does/not/exist: No such file or directory";
       const unrelated = `bwrap: Can't bind mount /oldroot/dev/null on /var/tmp/not-masked/x: Unable to find "/var/tmp/not-masked/x" in mount table`;
       const stillThere = `bwrap: Can't bind mount /oldroot/dev/null on ${live}: Unable to find "${live}" in mount table`;
-      for (const [index, failure] of [missing, unrelated, stillThere].entries()) {
+      const mkdirLive = `bwrap: Can't mkdir parents for ${live}: No such file or directory`;
+      const mkdirUnrelated = "bwrap: Can't mkdir parents for /var/tmp/not-masked/x: No such file or directory";
+      const resolveLive = `bwrap: Can't bind mount /oldroot/dev/null on ${live}: realpath(${live}): No such file or directory`;
+      const resolveUnrelated = "bwrap: Can't bind mount /oldroot/dev/null on /var/tmp/not-masked/x: realpath(/var/tmp/not-masked/x): No such file or directory";
+      for (const [index, failure] of [missing, unrelated, stillThere, mkdirLive, mkdirUnrelated, resolveLive, resolveUnrelated].entries()) {
         const fake = await fakeBwrap(path.join(root, `failing${index}`), { failure });
         const sandboxed = sandboxCommand({ argv: ranCommand, env: { PATH: process.env.PATH ?? "" }, dataProxySocket: data.socketPath });
         expect(masksSocket(sandboxed.argv.join(" "), live)).toBe(true);

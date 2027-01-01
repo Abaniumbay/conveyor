@@ -13,7 +13,7 @@ export interface FakeBwrap {
  * first of `vanish` that still exists, it removes that path and fails with bubblewrap's report of a masked socket that
  * disappeared; with `failure` it fails with that message; otherwise it runs the real bubblewrap with the same arguments.
  */
-export async function fakeBwrap(directory: string, options: { vanish?: readonly string[]; failure?: string; real?: string } = {}): Promise<FakeBwrap> {
+export async function fakeBwrap(directory: string, options: { vanish?: readonly string[]; report?: (socket: string) => string; failure?: string; real?: string } = {}): Promise<FakeBwrap> {
   await mkdir(directory, { recursive: true });
   const executable = path.join(directory, "bwrap");
   const log = path.join(directory, "calls.log");
@@ -22,7 +22,7 @@ export async function fakeBwrap(directory: string, options: { vanish?: readonly 
     "#!/bin/sh",
     `printf '%s\\n' "$*" >> ${quote(log)}`,
     ...(options.vanish ?? []).flatMap((socket) => [
-      `if [ -e ${quote(socket)} ]; then rm -rf ${quote(socket)}; echo ${quote(`bwrap: Can't bind mount /oldroot/dev/null on ${socket}: Unable to find "${socket}" in mount table`)} >&2; exit 1; fi`,
+      `if [ -e ${quote(socket)} ]; then rm -rf ${quote(socket)}; echo ${quote((options.report ?? ((path) => `bwrap: Can't bind mount /oldroot/dev/null on ${path}: Unable to find "${path}" in mount table`))(socket))} >&2; exit 1; fi`,
     ]),
     ...(options.failure ? [`echo ${quote(options.failure)} >&2`, "exit 1"] : [`exec ${quote(options.real ?? Bun.which("bwrap") ?? "bwrap")} "$@"`]),
   ];

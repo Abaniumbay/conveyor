@@ -339,11 +339,14 @@ export function verifyAgentWrapper(launch: Pick<SandboxedCommand, "argv" | "env"
 
 /**
  * What bubblewrap prints when a socket it masks with `--ro-bind /dev/null <socket>` is gone: the mount
- * target no longer exists (`Can't create file at`), or it vanished while the mounts were being made.
+ * target no longer exists (`Can't create file at`, `Can't mkdir parents for`), or it vanished while the mounts were being
+ * made (`Can't bind mount ... on <target>: ` with a missing mount table entry, or a destination that cannot be resolved or opened).
+ * A report only ever leads to a relaunch when the path it names is a mask of the launch that is gone from the host.
  */
 const VANISHED_MASK = [
-  /Can't bind mount \/oldroot\/dev\/null on (\S+): Unable to find "/g,
+  /Can't bind mount \/oldroot\/dev\/null on (\S+): /g,
   /Can't create file at (\S+): /g,
+  /Can't mkdir parents for (\S+): /g,
 ];
 
 /** Whether bubblewrap's message names a mask target (a candidate for `withoutVanishedMask`). */
