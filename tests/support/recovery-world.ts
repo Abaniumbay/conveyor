@@ -127,7 +127,7 @@ function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig 
       operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
       standby: { runner: "fallback", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
     },
-    pipelines: { default: { stages: [options.execution ? { id: "implementation", run: { type: "agent", agent: "operator" } } : { id: "implementation" }, { id: "review" }, { id: "merge" }] } },
+    pipelines: { default: { stages: [options.execution ? { id: "implementation", run: { type: "agent", agent: "operator" }, exitGate: [{ task: "workspace.pushed" }] } : { id: "implementation", exitGate: [{ task: "workspace.pushed" }] }, { id: "review" }, { id: "merge" }] } },
     repositories: {
       repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: { ignoreChecks: ["lint"] } },
       tracker: { source: "github", address: "owner/tracker", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },

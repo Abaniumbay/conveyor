@@ -10,8 +10,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
-import type { ConversationStore, ItemStore, JournalStore, RecoveryStore, RunLogStore, AccountStore } from "../db/ports";
-import type { StoredIssue } from "../db/store";
+import { stageIdHasRole } from "../config/stage-roles";
+import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RecoveryStore, RunLogStore, AccountStore } from "../db/ports";
+import type { RecoveryAttempt, StoredIssue } from "../db/store";
 import { withEventContext } from "../events/context";
 import { log, Redactor } from "../log/logger";
 import { LinkedLogError, readLinkedLogs } from "./ci-linked-log";
@@ -20,6 +21,7 @@ import type { ItemReader } from "../source/types";
 import { criteriaOf } from "../tasks/item";
 import type { TaskDeps } from "../tasks/deps";
 import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider, type CiRun } from "./ci-provider";
+import { failuresFromLog } from "./flaky";
 import { latestStop, latestStopReason } from "./item-history";
 import { isUsageLimitError } from "./retry-policy";
 import type { Clock } from "./clock";
@@ -40,6 +42,15 @@ type Recoverable = NonNullable<OperatorFacade["recovery"]>;
 
 /** What the Operator may claim as verifiable evidence for a retry; each is checked against observed state. */
 export type RecoveryObservation = { kind: string; reference?: string | undefined };
+
+/** What the Operator found when it returns an item on a failed required check. */
+export interface ReturnDiagnosis { cause: string; certainty: "confirmed" | "suspicion"; where: string }
+
+/** How many failed-check returns an item gets for the same failing test, or for the same check when its log names no test. */
+export const FAILED_CHECK_RETURN_LIMIT = 2;
+/** The most failed checks the feedback of a return lists with their links; the note stays within the 4000-character retry note limit. */
+const MAX_LISTED_CHECKS = 8;
+const LIMIT_TEXT = "two";
 
 /** What the service observes, beyond the store, to verify evidence. */
 export interface RecoveryObservations {
@@ -82,6 +93,7 @@ export interface RecoveryDeps {
     & Pick<RunLogStore, "appendRunEvent" | "listIssueRuns" | "listRunEvents">
     & Pick<ConversationStore, "appendConversationMessage" | "listConversationMessages" | "getQuestion" | "getOpenQuestionForIssue">
     & Pick<AccountStore, "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications">
+    & Pick<EvidenceStore, "flakyTests">
     & RecoveryStore;
   source: Pick<ItemReader, "getIssue">;
   /** Runs the recovery agent to completion; throws when the run failed. */
@@ -99,7 +111,7 @@ export interface RecoveryDeps {
   /** The complete log of the failed script step of the item's stopped attempt. */
   scriptLog: (issue: StoredIssue, stopId: string, stepId?: string) => Promise<{ content: string } | { unavailable: string } | null>;
   /** Retries the item on the Operator's behalf, optionally into an earlier stage; nothing is written when `expectedStopId` is no longer the item's stop. */
-  retry: (itemId: string, note: string, returnStage?: string, expectedStopId?: string) => Promise<{ status: "started" | "queued"; stageId: string }>;
+  retry: (itemId: string, note: string, returnStage?: string, expectedStopId?: string, feedback?: string) => Promise<{ status: "started" | "queued"; stageId: string }>;
   /** Whether a stop of the item is being recorded: its transition is pending, though the source may already show the stop. */
   stopPending: (issueId: string) => boolean;
   /** Verifies the evidence of a retry that rests on source text or a person's message. */
@@ -365,7 +377,9 @@ export class Recovery {
       "This is autonomous stop recovery, not an owner request. You have exactly one stopped item and one stop.",
       `Item ${issue.id}, stop ${scope.stopId}. Recorded stop reason: ${reason}`,
       "Read the item's history first. Retry only with verifiable evidence: pass an observation (dependency-merged, usage-limit-cleared, worker-available, base-moved or ci-green with the head) Conveyor can check, or quote source text or a person's message recorded after the stop.",
-      "For a failed required check on the current head you may request one rerun; read the complete failure log with operator.getFailureLog first. To return the item to an earlier configured stage, give verified evidence. Answer an open question only when the quoted evidence decides it. File an external cause only with verified evidence.",
+      "For a failed required check on the current head you may request one rerun; read the complete failure log with operator.getFailureLog first. To return the item to an earlier configured stage, give verified evidence.",
+      `A failed required check on the current head is itself evidence for operator.returnToStage to an implementation stage: pass observation ci-failed with the current head and a diagnosis (the cause, whether it is confirmed or a suspicion, and where to look). Conveyor verifies with the CI provider that a required check finished and failed on that head; no person's message is needed. A failure that only known flaky tests explain, a check that never started and a check that is still running are no reason for it and keep their routes (rerun, external cause, hand over). The item gets at most ${LIMIT_TEXT} returns for the same failing test, or the same check when its log names no test; then the stop goes to the owner.`,
+      "Answer an open question only when the quoted evidence decides it. File an external cause only with verified evidence.",
       `Each cause is attempted at most ${RECOVERY_ATTEMPT_LIMIT} times. When only a person can act, call operator.handOver with the reason and the choices the owner has. You can never merge, deploy, change configuration, close, pause, approve a criterion or dismiss a finding.`,
     ].join("\n");
   }
@@ -447,7 +461,7 @@ export class Recovery {
   // ---- Handover -------------------------------------------------------------------------------------
 
   /** Hands the current stop to the owner once: records what the Operator tried and releases the notification. */
-  handOver(issueId: string, stopId: string, reason: string, scope: Scope | null, choices?: string): void {
+  handOver(issueId: string, stopId: string, reason: string, scope: Scope | null, choices?: string, earlier: readonly RecoveryAttempt[] = []): void {
     const { store } = this.#deps;
     // A stop the item has moved past is never announced, whatever is observed about it later.
     if (store.currentStopId(issueId) !== stopId) { this.#clear(issueId, stopId); return; }
@@ -462,6 +476,7 @@ export class Recovery {
       attempts.length === 0
         ? "Attempted recovery: nothing was attempted."
         : ["Attempted recovery:", ...attempts.map((attempt, index) => `${index + 1}. ${attempt.createdAt} ${attempt.action}: ${attempt.evidence}`)].join("\n"),
+      ...(earlier.length > 0 ? [["Earlier failed-check returns:", ...earlier.map((attempt, index) => `${index + 1}. ${attempt.createdAt} ${attempt.evidence}`)].join("\n")] : []),
       ...(scope && scope.unavailable.length > 0 ? [`Logs unavailable: ${scope.unavailable.join("; ")}`] : []),
       `Choices: ${choices ?? [
         ...(questions.length > 0 ? ["answer the open question"] : []),
@@ -801,7 +816,7 @@ export class Recovery {
     return { status: "requested" };
   }
 
-  async #returnToStage(scope: Scope, input: { itemId: string; stage: string; evidence: string; note?: string | undefined }): Promise<{ status: "started" | "queued"; stageId: string }> {
+  async #returnToStage(scope: Scope, input: { itemId: string; stage: string; evidence: string; note?: string | undefined; observation?: RecoveryObservation | undefined; diagnosis?: ReturnDiagnosis | undefined }): Promise<{ status: "started" | "queued"; stageId: string }> {
     const issue = this.#scoped(scope, input.itemId, "act");
     const repository = this.#deps.config.repositories[issue.repositoryId]!;
     const stages = this.#deps.config.pipelines[repository.pipeline]?.stages.map((stage) => stage.id) ?? [];
@@ -810,12 +825,108 @@ export class Recovery {
     if (target < 0 || current < 0 || target >= current) {
       throw new Error(`cannot return to ${input.stage}: allowed earlier stages are ${stages.slice(0, Math.max(0, current)).join(", ") || "none"}`);
     }
+    if (input.observation) {
+      if (input.observation.kind !== "ci-failed") throw new Error(`the evidence is not verified: unknown observation ${input.observation.kind}`);
+      return this.#returnOnFailedCheck(scope, issue, input.stage, input.evidence, input.observation, input.diagnosis);
+    }
     const verified = await this.#verifyFenced(scope, issue, input.evidence, undefined);
     const attempt = this.#attempt(scope, "return-to-stage", `${verified}; ${input.evidence}`);
     const outcome = await this.#deps.retry(issue.id, `Operator recovery: returned to ${input.stage}. ${input.evidence}`, input.stage, scope.stopId).catch((error) => { this.#refund(attempt); throw error; });
     scope.disposition = "acted";
     this.#record(scope, "return-to-stage", { stage: input.stage }, input.evidence, outcome.status, outcome.stageId);
     return outcome;
+  }
+
+  /**
+   * Returns the item to an implementation stage because a required check failed on its current head. Conveyor verifies the failure
+   * with the CI provider itself; nothing the Operator says is evidence. Each failing test (or failed check that names none) is counted
+   * on its own, across stops and heads, so the ordinary per-stop attempt count is not spent.
+   */
+  async #returnOnFailedCheck(scope: Scope, issue: StoredIssue, stage: string, evidence: string, observation: RecoveryObservation, diagnosis: ReturnDiagnosis | undefined): Promise<{ status: "started" | "queued"; stageId: string }> {
+    const { store, config } = this.#deps;
+    if (!stageIdHasRole(config, issue.repositoryId, stage, "implementation")) throw new Error(`${stage} is not an implementation stage; a failed check returns the item only to a stage that implements`);
+    if (!diagnosis?.cause?.trim() || !diagnosis.where?.trim() || (diagnosis.certainty !== "confirmed" && diagnosis.certainty !== "suspicion")) {
+      throw new Error("a return on a failed check needs the diagnosis: the cause, whether it is confirmed or a suspicion, and where to look");
+    }
+    const found = await this.#verifyFailedChecks(scope, issue, observation);
+    const causes = found.keys.map((key) => ({ ...key, cause: `ci-failed:${createHash("sha256").update(key.key).digest("hex").slice(0, 24)}` }));
+    const full = causes.filter((entry) => store.recoveryAttemptCount(issue.id, entry.cause) >= FAILED_CHECK_RETURN_LIMIT);
+    const limit = `the item already had ${LIMIT_TEXT} returns for ${full.map((entry) => entry.label).join(", ")}; the stop goes to the owner`;
+    if (full.length > 0) {
+      const earlier = store.listRecoveryAttempts(issue.id).filter((attempt) => full.some((entry) => entry.cause === attempt.cause));
+      this.handOver(issue.id, scope.stopId, `Limit reached: ${limit}.`, scope, undefined, earlier);
+      throw new Error(`limit reached: ${limit}`);
+    }
+    const names = found.runs.map((run) => run.name);
+    const text = `required checks ${names.join(", ")} failed on head ${found.headSha}`;
+    const detail = `${text}; cause (${diagnosis.certainty}): ${diagnosis.cause.trim()}; where to look: ${diagnosis.where.trim()}`;
+    const recorded: string[] = [];
+    const refundAll = () => { for (const id of recorded) this.#refund(id); };
+    for (const entry of causes) {
+      const id = store.recordRecoveryAttempt({ issueId: issue.id, cause: entry.cause, stopId: scope.stopId, action: "return-to-stage", evidence: `${detail}; for ${entry.label}`, limit: FAILED_CHECK_RETURN_LIMIT, ref: entry.key });
+      if (id === null) { refundAll(); throw new Error(`limit reached: ${limit}`); }
+      recorded.push(id);
+    }
+    const note = this.#failedCheckNote(stage, found, diagnosis);
+    const outcome = await this.#deps.retry(issue.id, note, stage, scope.stopId, note).catch((error) => { refundAll(); throw error; });
+    scope.disposition = "acted";
+    this.#record(scope, "return-to-stage", { stage, observation }, `${detail}; ${evidence}`, outcome.status, outcome.stageId);
+    return outcome;
+  }
+
+  /** The feedback of the implementation run: the failed required checks with their links, the diagnosis, and the failing tests. */
+  #failedCheckNote(stage: string, found: { headSha: string; runs: CiRun[]; tests: string[] }, diagnosis: ReturnDiagnosis): string {
+    const listed = found.runs.slice(0, MAX_LISTED_CHECKS).map((run) => `- ${run.name.slice(0, 100)}: ${(run.url ?? "no link").slice(0, 200)}`);
+    const more = found.runs.length > listed.length ? [`- and ${found.runs.length - listed.length} more failed required checks`] : [];
+    return [
+      `Operator recovery: returned to ${stage} because required checks failed on the current head ${found.headSha}.`,
+      `Cause (${diagnosis.certainty}): ${diagnosis.cause.trim()}`,
+      `Where to look: ${diagnosis.where.trim()}`,
+      "Failed required checks:", ...listed, ...more,
+      ...(found.tests.length > 0 ? [`Failing tests: ${found.tests.slice(0, 10).map((name) => name.slice(0, 100)).join("; ")}`] : []),
+    ].join("\n").slice(0, 4_000);
+  }
+
+  /**
+   * What a failed-check return rests on, read from the CI provider: every required check of the current head has finished, at least
+   * one failed and started, and a test that is not known flaky (or no named test at all) explains the failure. Throws otherwise.
+   */
+  async #verifyFailedChecks(scope: Scope, issue: StoredIssue, observation: RecoveryObservation): Promise<{ headSha: string; runs: CiRun[]; tests: string[]; keys: Array<{ key: string; label: string }> }> {
+    const refuse = (reason: string) => new Error(`the evidence is not verified: ${reason}`);
+    const ci = await this.#deps.ci(issue);
+    this.#scoped(scope, issue.id, "act");
+    if (!ci) throw refuse("the item has no change request");
+    if (!observation.reference || observation.reference !== ci.headSha) {
+      throw refuse(`head mismatch (the observation names ${(observation.reference ?? "no head").slice(0, 7)}, the current head is ${ci.headSha.slice(0, 7)})`);
+    }
+    const ignored = new Set(ci.ignoredChecks);
+    const required = (await ci.provider.list(ci.change, ci.headSha)).filter((run) => !ignored.has(run.name));
+    this.#scoped(scope, issue.id, "act");
+    const open = required.filter((run) => run.state === "queued" || run.state === "running");
+    if (open.length > 0) throw refuse(`required check ${open.map((run) => run.name).join(", ")} is still running on the current head; wait for it to finish`);
+    const failed = required.filter((run) => run.state === "failed" && run.neverStarted === undefined);
+    if (failed.length === 0) {
+      throw refuse(required.some((run) => run.state === "failed")
+        ? "the failed required check never started, which is not a code failure; it keeps its route (an external cause or a rerun)"
+        : "no required check finished and failed on the current head");
+    }
+    const logs = await Promise.all(failed.map(async (run) => {
+      if (!run.hasLog) return null;
+      try { return (ci.provider.fullLog ? await ci.provider.fullLog(ci.change, run.id) : null) ?? await ci.provider.log(ci.change, run.id); } catch { return null; }
+    }));
+    this.#scoped(scope, issue.id, "act");
+    const named = logs.map((log) => failuresFromLog(log));
+    const flaky = this.#deps.store.flakyTests();
+    if (named.every((tests) => tests !== null && tests.every((test) => flaky.isKnown(issue.repositoryId, test)))) {
+      throw refuse("every failing test is known flaky; a flaky failure is no reason to return the item");
+    }
+    const keys: Array<{ key: string; label: string }> = [];
+    for (const [index, tests] of named.entries()) {
+      if (tests === null) keys.push({ key: `check:${failed[index]!.name}`, label: `check ${failed[index]!.name}` });
+      else for (const test of tests) if (!flaky.isKnown(issue.repositoryId, test)) keys.push({ key: `test:${test.name}`, label: `test ${test.name}` });
+    }
+    const tests = named.flatMap((list) => list ?? []).map((test) => test.name);
+    return { headSha: ci.headSha, runs: failed, tests: [...new Set(tests)], keys: keys.filter((entry, index) => keys.findIndex((other) => other.key === entry.key) === index) };
   }
 
   /** Files (once per verified cause, durably) a tracking issue and links the item to it. */

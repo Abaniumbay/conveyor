@@ -218,7 +218,7 @@ Gate open: advance. Gate `fail`: run the stage's actions again with `run.feedbac
 | `operator.requestCiRerun` | tool | - | - | Request a rerun of one failed, rerunnable required check on the stopped item's current head through the CI provider. |
 | `operator.retryItem` | tool | - | - | Retry an eligible stopped board item after the owner explicitly requests it. |
 | `operator.retryStoppedItem` | tool | - | - | Retry a scheduled-check target only after inspecting its history and quoting current evidence that the blocker is resolved or a new attempt is warranted. |
-| `operator.returnToStage` | tool | - | - | Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there. |
+| `operator.returnToStage` | tool | - | - | Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there. Evidence is source text or a person's message recorded after the stop, or observation ci-failed with the current head and a diagnosis (cause, certainty confirmed or suspicion, where to look): Conveyor then verifies a failed required check on the current head, which must not be a flaky-only failure, a check that never started or a check still running. At most two returns per failing test or check. |
 | `operator.trackExternalCause` | tool | - | - | Report a verified cause outside the item: files one tracking issue per cause (or links the item to the existing one). Needs an observation Conveyor can verify. |
 
 ### release
