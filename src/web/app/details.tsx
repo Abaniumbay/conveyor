@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
-import type { FindingViewModel, IssueActivityViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
+import type { FindingViewModel, IssueActivityViewModel, IssueGateEvaluationViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
 import { formatClock, formatDateTime, formatElapsed } from "./format";
 
 type Load<T> = { status: "idle" | "loading" | "ready" | "failed"; data: T | null };
@@ -350,6 +350,27 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
           </li>
         );
       })}
+    </ol>
+    <GateEvaluations entries={data.gateEvaluations} />
+  </>;
+}
+
+const GATE_MARKS: Record<string, string> = { passed: "✓", failed: "✗", error: "!" };
+
+/** The function gates' answers during the item's stages: stage, gate, result and the gate's message as text. */
+export function GateEvaluations({ entries }: { entries?: readonly IssueGateEvaluationViewModel[] | undefined }) {
+  if (!entries?.length) return null;
+  return <>
+    <h3 class="journey-history-title">Gates</h3>
+    <ol class="journey-list" data-gate-list>
+      {entries.map((entry, index) => (
+        <li key={`${entry.evaluatedAt}:${index}`} class={`journey-event journey-event--gate-${entry.result}`}>
+          <span class="journey-event-mark" aria-hidden="true">{GATE_MARKS[entry.result] ?? "•"}</span>
+          <span class="journey-event-text"><strong>{entry.gateId}</strong> <span>{entry.gate}</span> <span class="journey-event-kind">{entry.result}</span> <span>{entry.stage} · {entry.list === "enter-gate" ? "enter" : "exit"}</span></span>
+          <span class="journey-event-meta"><Time value={entry.evaluatedAt} /></span>
+          {entry.message && <p class="journey-reason">{entry.message}</p>}
+        </li>
+      ))}
     </ol>
   </>;
 }

@@ -12,6 +12,7 @@ import type { CodeHost } from "../codehost/types";
 import type { StoredQuestion } from "../db/store";
 import type { TaskDeps, TaskStore } from "./deps";
 import { stageIdHasRole } from "../config/stage-roles";
+import type { CompiledTask } from "./plan";
 import { reviewScopeOf, scopeStatement, unknownScope, type ReviewScope } from "./review-scope";
 
 /** What the handover reads: todos, answered questions, findings (refreshed from the code host), the change, its CI and earlier runs. */
@@ -215,6 +216,22 @@ function reviewScopePart(scope: ReviewScope) {
   return { ...range, changedFiles: changedLines.length, statement: scopeStatement(scope) };
 }
 
+/** The function gates of the run's stage with the values they get after repository overrides; absent when the stage has none. */
+function gatesPart(deps: HandoverDeps, stageId: string) {
+  const stage = deps.config.plans?.find((plan) => plan.repositoryId === deps.repository.id)?.stages.find((candidate) => candidate.id === stageId);
+  const listed = (tasks: readonly CompiledTask[] | undefined) =>
+    (tasks ?? []).flatMap((task) => (task.gate === undefined ? [] : [{ id: task.id, gate: task.gate, with: task.with }]));
+  const enter = listed(stage?.enterGate);
+  const exit = listed(stage?.exitGate);
+  if (enter.length === 0 && exit.length === 0) return {};
+  return {
+    gates: {
+      note: "Conveyor evaluates these functions on the item's stored state; a failed exit gate runs this stage again with its message. Their limits are the `with` values.",
+      enter, exit,
+    },
+  };
+}
+
 /** The handover for one run: the same shape for every harness and agent. On the review stage it carries the review's scope. */
 export async function buildHandover(
   deps: HandoverDeps,
@@ -237,6 +254,7 @@ export async function buildHandover(
         instruction: "This item must remain one item. Give its whole scope acceptance criteria; if it cannot remain whole, report needs-input with a concrete reason. Do not create children.",
       },
     } : {}),
+    ...gatesPart(deps, input.stageId),
     todos: todosPart(deps),
     ...notesPart(deps),
     testPlan: testPlanPart(deps),

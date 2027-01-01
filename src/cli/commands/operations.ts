@@ -245,20 +245,27 @@ export const itemShow: Command = {
 interface HistoryRun { id: string; stageId: string; stepId: string | null; kind: string; startedAt: string; finishedAt: string | null; outcome: string | null; machine: Machine | null }
 interface Transition { fromStage: string | null; toStage: string | null; kind: string; status: string; resultStatus: string | null; reason: string | null; actor: string; createdAt: string }
 
+interface GateEntry { stage: string; list: string; gateId: string; gate: string; result: string; message: string; evaluatedAt: string }
 interface ApprovalChange { stage: string; required: boolean; createdAt: string }
+
+/** The history lines of an item's function gate evaluations. */
+function gateLines(gates: GateEntry[] = []): string[] {
+  return gates.map((gate) => `${gate.evaluatedAt}  gate       ${gate.stage} ${gate.list} ${gate.gateId} (${gate.gate})  ${gate.result}${gate.message ? `\n    ${gate.message}` : ""}`);
+}
 
 export const itemHistory: Command = {
   name: "item history",
   usage: "<item>",
   summary: "list an item's stage transitions, oldest first",
   async run(context) {
-    const history = await control<{ item: string; transitions: Transition[]; runs: HistoryRun[]; approvals: ApprovalChange[] }>(context, "GET", itemPath(context, "/history"));
+    const history = await control<{ item: string; transitions: Transition[]; gates?: GateEntry[]; runs: HistoryRun[]; approvals: ApprovalChange[] }>(context, "GET", itemPath(context, "/history"));
     if (context.json) return printJson(context, history);
     if (history.transitions.length === 0 && history.runs.length === 0 && history.approvals.length === 0) return context.out(`${history.item} has no transitions yet.`);
     const lines = history.transitions.map((entry) =>
       `${entry.createdAt}  ${entry.kind.padEnd(10)} ${entry.fromStage ?? "-"} -> ${entry.toStage ?? "-"}  ${entry.resultStatus ?? entry.status}  ${entry.actor}${entry.reason ? `\n    ${entry.reason}` : ""}`,
     );
     for (const change of history.approvals) lines.push(`${change.createdAt}  approval   ${change.stage}  approval requirement turned ${change.required ? "on" : "off"}`);
+    lines.push(...gateLines(history.gates));
     if (history.runs.length > 0) {
       lines.push("Runs and steps:");
       for (const run of history.runs) {
@@ -267,6 +274,22 @@ export const itemHistory: Command = {
       }
     }
     context.out(lines.join("\n"));
+  },
+};
+
+export const gateTry: Command = {
+  name: "gate try",
+  usage: "<item> <stage> <gate>",
+  summary: "run one configured function gate on an item's current state and print the result; nothing is recorded or moved",
+  async run(context) {
+    const item = positional(context, 0, "item (for example conveyor:90)");
+    const stage = positional(context, 1, "stage id");
+    const gate = positional(context, 2, "gate id");
+    const result = await control<{ item: string; kind: "passed" | "failed" | "error"; message: string }>(context, "POST", `/v1/items/${encodeURIComponent(item)}/gate`, { stage, gate });
+    if (context.json) printJson(context, result);
+    else context.out(`${result.item} ${stage} ${gate}: ${result.kind}${result.message ? `\n${result.message}` : ""}`);
+    // passed 0, failed 1, error 3: a script can tell a gate that says no from a gate that could not run.
+    return result.kind === "passed" ? EXIT.ok : result.kind === "failed" ? EXIT.failure : EXIT.config;
   },
 };
 

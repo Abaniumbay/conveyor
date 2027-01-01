@@ -88,6 +88,8 @@ import { CALL_SOURCES, CallMeter, withCallSource, type CallSource, type Provider
 import type { FindingType } from "../db/review-findings";
 import { setLongTimeout, type LongTimeout } from "./long-timeout";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier } from "../engine/stage-executor";
+import { gateEvaluator, tryGate } from "../gates/evaluator";
+import type { GateRuntime } from "../gates/runtime";
 import { systemClock, type Clock } from "./clock";
 
 const FOLLOW_UP_GATE_TASK = "item.followUps";
@@ -146,6 +148,8 @@ interface ServiceImplementations {
   waitEvents?: WaitEventListenerFactory;
   /** Measures the state directories in the background for `status`; none without one. */
   diskSnapshot?: DiskSnapshot | undefined;
+  /** Runs the function gates of stages; without one a stage with a function gate stops at it. */
+  gates?: Pick<GateRuntime, "evaluate"> | undefined;
 }
 
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;
@@ -276,6 +280,7 @@ export class ConveyorService {
   /** Steering runs, scheduled Operator checks and stop summaries. */
   readonly #steering: Steering;
   readonly #diskSnapshot: DiskSnapshot | null;
+  readonly #gates: Pick<GateRuntime, "evaluate"> | null;
 
   constructor(
     readonly config: ConveyorConfig,
@@ -283,7 +288,7 @@ export class ConveyorService {
     itemSource: ItemSourceClient,
     implementations: ServiceImplementations = {},
   ) {
-    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null;
+    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null; this.#gates = implementations.gates ?? null;
     this.#plugins = implementations.plugins ?? new PluginRegistry([], pluginContext(config));
     this.#webhooks = new WebhookSupervisor({
       config,
@@ -505,7 +510,7 @@ export class ConveyorService {
   static async create(
     config: ConveyorConfig,
     itemSource: ItemSourceClient,
-    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution" | "diskSnapshot"> = {},
+    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution" | "diskSnapshot" | "gates"> = {},
   ): Promise<ConveyorService> {
     await ensureRuntimeDirectories(config);
     const store = await ConveyorStore.open(config.settings.database, {
@@ -1620,6 +1625,7 @@ export class ConveyorService {
       manualGate: this.manualGateStatus,
       manualGateWaiting: this.manualGateWaiting,
       boardApproval: this.boardApprovalStatus,
+      ...(this.#gates ? { gates: gateEvaluator({ runtime: this.#gates, store: this.store, config: this.config }) } : {}),
       waitFallback: (repositoryId, kind) => this.waitFallbackMs(repositoryId, kind),
       admitInFlight: (currentIssue, targetStageId) => this.#scheduler.inFlightAdmission(currentIssue, targetStageId),
       gateOnly,
@@ -3005,6 +3011,18 @@ export class ConveyorService {
   }
 
   /** What the control socket, the release coordinator and the operator MCP read, and the commands they send. */
+  /** Runs one function gate of a stage on an item's current state without recording or moving anything. */
+  private async tryGate(input: { issueId: string; stage: string; gate: string }): Promise<{ refused: string } | { kind: "passed" | "failed" | "error"; message: string }> {
+    const issue = this.store.getIssue(input.issueId);
+    if (!issue) return { refused: `unknown item ${input.issueId}` };
+    const stage = this.config.plans.find((plan) => plan.repositoryId === issue.repositoryId)?.stages.find((candidate) => candidate.id === input.stage);
+    if (!stage) return { refused: `repository ${issue.repositoryId} has no stage "${input.stage}"` };
+    const entry = [...(stage.enterGate ?? []), ...stage.exitGate].find((task) => task.id === input.gate && task.gate !== undefined);
+    if (!entry?.gate) return { refused: `stage "${input.stage}" has no function gate "${input.gate}"` };
+    if (!this.#gates) return { refused: "function gates are not available in this service" };
+    return tryGate({ runtime: this.#gates, store: this.store, config: this.config }, { issueId: input.issueId, stageId: input.stage, gate: entry.gate, with: entry.with });
+  }
+
   controlSources(): ControlSources {
     return {
       config: this.config,
@@ -3023,6 +3041,7 @@ export class ConveyorService {
       canResumeRollupParent: (issueId) => this.canResumeRollupParent(issueId),
       canRetryIssue: (issueId) => this.canRetryIssue(issueId),
       retryTargetStage: (issueId) => this.retryTargetStage(issueId),
+      tryGate: (input) => this.tryGate(input),
       createIssue: (input) => this.createIssue(input),
       drain: (reason, upgrade) => this.drain(reason, upgrade),
       resumeAdmission: () => this.resumeAdmission(),

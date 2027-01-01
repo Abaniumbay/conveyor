@@ -23,6 +23,7 @@ import { CriterionApprovals, ReviewBaselines, StageEntryBaselines } from "./revi
 import { ReviewThreads } from "./review-threads";
 import { ReviewRounds } from "./review-rounds";
 import { ItemNotes } from "./item-notes";
+import { GateEvaluations } from "./gate-evaluations";
 import { ItemTodos } from "./todos";
 import { StopExplanations } from "./stop-explanations";
 import { ReleaseLookups } from "./release-lookups";
@@ -519,6 +520,7 @@ export class ConveyorStore {
   readonly #manualGates: ManualGateApprovals;
   readonly #todos: ItemTodos;
   readonly #notes: ItemNotes;
+  readonly #gateEvaluations: GateEvaluations;
   readonly #stopExplanations: StopExplanations;
   readonly #releaseLookups: ReleaseLookups;
   readonly #workers: Workers;
@@ -543,6 +545,7 @@ export class ConveyorStore {
     this.#manualGates = new ManualGateApprovals(database);
     this.#todos = new ItemTodos(database);
     this.#notes = new ItemNotes(database);
+    this.#gateEvaluations = new GateEvaluations(database);
     this.#stopExplanations = new StopExplanations(database, (issueId) => this.currentStopId(issueId));
     this.#releaseLookups = new ReleaseLookups(database);
     this.#workers = new Workers(database);
@@ -648,6 +651,11 @@ export class ConveyorStore {
   /** The short notes agents leave on each item. */
   notes(): ItemNotes {
     return this.#notes;
+  }
+
+  /** What each function gate answered, for the item's history. */
+  gateEvaluations(): GateEvaluations {
+    return this.#gateEvaluations;
   }
 
   /** The release lookups recorded on each item. */

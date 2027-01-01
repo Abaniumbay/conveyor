@@ -53,7 +53,7 @@ describe("reference configuration", () => {
     expect((quality.exitGate[0] as { with?: unknown }).with ?? {}).toEqual({});
 
     const implementation = byId("implementation");
-    expect(implementation.exitGate.map((task) => task.id)).toEqual(["pushed", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
+    expect(implementation.exitGate.map((task) => task.id)).toEqual(["pushed", "todos", "testsPerCriterion", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
     expect(implementation.exitGate.find((task) => task.id === "ciGate")).toMatchObject({ task: "ci.passed", wait: { timeoutMs: 3 * 3_600_000, pollMs: 60_000 } });
     expect(implementation.actions.find((task) => task.id === "baseTests")).toMatchObject({ task: "change.baseTestsRun", kind: "act" });
     expect(implementation.exitGate.find((task) => task.id === "baseTestsFailed")).toMatchObject({ task: "change.baseTestsFailed", kind: "check", onFail: null });
@@ -216,7 +216,7 @@ describe("reference configuration", () => {
     const { actions, gate, reviewActions, review } = gates("service");
     expect(actions).toEqual(["workspace", "implement", "ensureChange", "baseTests", "startCi"]);
     expect(actions).toContain("startCi");
-    expect(gate).toEqual(["pushed", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
+    expect(gate).toEqual(["pushed", "todos", "testsPerCriterion", "criteriaSynced", "criterionTests", "baseTestsFailed", "ciDefined", "ciGate", "criterionTestReports"]);
     const implementation = config.plans[0]!.stages.find((stage) => stage.id === "implementation")!;
     expect(implementation.exitGate.find((task) => task.id === "criterionTests")).toMatchObject({
       task: "change.criterionTestsVerified", kind: "check", onFail: null,
@@ -238,7 +238,7 @@ describe("reference configuration", () => {
 
   test("the packaged defaults are section values, and every file is embedded as a builtin", async () => {
     expect(await referenceYamlFiles()).toEqual(["agents.yaml", "harnesses.yaml", "providers.yaml", "stages.yaml"]);
-    const onDisk = [...await referenceYamlFiles(), ...(await readdir(path.join(EXAMPLES, "config/instructions"))).map((file) => `instructions/${file}`)];
+    const onDisk = [...await referenceYamlFiles(), ...(await readdir(path.join(EXAMPLES, "config/instructions"))).map((file) => `instructions/${file}`), ...(await readdir(path.join(EXAMPLES, "config/scripts"))).map((file) => `scripts/${file}`)];
     // `pipelines.yaml` is a deprecated builtin kept so installations created before `stages:` still load.
     expect(Object.keys(BUILTIN_FILES).filter((file) => file !== "pipelines.yaml").sort()).toEqual(onDisk.sort());
     expect(BUILTIN_FILES["pipelines.yaml"]).toBeDefined();

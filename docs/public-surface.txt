@@ -11,6 +11,10 @@ builtin instructions/test-planner.md
 builtin instructions/work-breakdown.md
 builtin pipelines.yaml
 builtin providers.yaml
+builtin scripts/cases.js
+builtin scripts/criteria.js
+builtin scripts/tests.js
+builtin scripts/todos.js
 builtin stages.yaml
 cli conveyor admin delete-account
 cli conveyor admin reset-password
@@ -26,6 +30,7 @@ cli conveyor db vacuum
 cli conveyor diagnostics export
 cli conveyor doctor
 cli conveyor events
+cli conveyor gate try
 cli conveyor init
 cli conveyor item answer
 cli conveyor item choose
@@ -265,6 +270,14 @@ config repositories.<name>.overrides.stages.<name>.actions.<name>.wait
 config repositories.<name>.overrides.stages.<name>.actions.<name>.wait.poll
 config repositories.<name>.overrides.stages.<name>.actions.<name>.wait.timeout
 config repositories.<name>.overrides.stages.<name>.actions.<name>.with
+config repositories.<name>.overrides.stages.<name>.enter-gate
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.onFail
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.onFail.return
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.onFail.stop
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.wait
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.wait.poll
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.wait.timeout
+config repositories.<name>.overrides.stages.<name>.enter-gate.<name>.with
 config repositories.<name>.overrides.stages.<name>.exit-gate
 config repositories.<name>.overrides.stages.<name>.exit-gate.<name>.onFail
 config repositories.<name>.overrides.stages.<name>.exit-gate.<name>.onFail.return
@@ -460,7 +473,15 @@ config stages[].approval
 config stages[].childrenStartAt
 config stages[].concurrency
 config stages[].description
+config stages[].enter-gate
+config stages[].enter-gate[].gate
+config stages[].enter-gate[].id
+config stages[].enter-gate[].onFail
+config stages[].enter-gate[].onFail.return
+config stages[].enter-gate[].onFail.stop
+config stages[].enter-gate[].with
 config stages[].exit-gate
+config stages[].exit-gate[].gate
 config stages[].exit-gate[].id
 config stages[].exit-gate[].manual
 config stages[].exit-gate[].onFail

@@ -9,3 +9,13 @@ declare module "*.woff2" {
   const file: string;
   export default file;
 }
+
+declare module "*.txt" {
+  const text: string;
+  export default text;
+}
+
+declare module "*/examples/config/scripts/*.js" {
+  const text: string;
+  export default text;
+}

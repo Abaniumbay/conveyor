@@ -3393,3 +3393,30 @@ describe("conveyor status disk reporting without walking directories", () => {
     }
   });
 });
+
+describe("conveyor gate try", () => {
+  test("gate try prints the result and exits 0 on pass, differently on fail and error", async () => {
+    const home = await initialisedHome();
+    const answers = [{ kind: "passed", message: "" }, { kind: "failed", message: "2 open todos" }, { kind: "error", message: "boom" }];
+    const requests: Array<{ path: string; body: unknown }> = [];
+    const control = await serveControlSocket(path.join(home, "run/control.sock"), async (request) => {
+      requests.push({ path: new URL(request.url).pathname, body: await request.json() });
+      return Response.json({ item: "repo:9", ...answers[requests.length - 1]! });
+    });
+    try {
+      const codes: number[] = [];
+      for (const [kind, message] of [["passed", ""], ["failed", "2 open todos"], ["error", "boom"]] as const) {
+        const result = await cli("gate", "try", "repo:9", "implementation", "todos", "--home", home);
+        codes.push(result.code);
+        expect(result.out).toContain(kind);
+        if (message) expect(result.out).toContain(message);
+      }
+      expect(codes[0]).toBe(EXIT.ok);
+      expect(new Set(codes).size).toBe(3);
+      expect(requests[0]).toEqual({ path: "/v1/items/repo%3A9/gate", body: { stage: "implementation", gate: "todos" } });
+      expect((await cli("gate", "try", "repo:9", "implementation", "--home", home)).code).toBe(EXIT.usage);
+    } finally {
+      await control.stop();
+    }
+  });
+});

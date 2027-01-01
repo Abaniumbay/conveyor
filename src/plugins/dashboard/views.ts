@@ -13,7 +13,7 @@ import { workerProblems } from "../../app/worker-problems";
 import { githubOutageLine } from "../../app/github-outage";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
-import { itemTransitions } from "../../app/item-history";
+import { itemGateEvaluations, itemTransitions } from "../../app/item-history";
 import { ACTIVITY_EVENTS, activityActor, activityEventTypes } from "./activity";
 import type { ConveyorConfig } from "../../config/load";
 import { isNativeStage } from "../../config/schema";
@@ -1314,6 +1314,7 @@ export class DashboardViews {
       issueId,
       now,
       transitions,
+      gateEvaluations: itemGateEvaluations(this.#store, issueId),
       usage: [...this.#store.costSummaryByStage({ issueId })].map(([stageId, cost]) => ({
         stageId, runs: cost.runs, runSeconds: Math.round(cost.durationMs / 1000),
         inputTokens: cost.inputTokens, outputTokens: cost.outputTokens, cachedTokens: cost.cachedTokens,

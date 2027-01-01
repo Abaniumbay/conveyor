@@ -1,0 +1,5 @@
+---
+section: Added
+---
+
+Stages take JavaScript or TypeScript function gates. An `enter-gate` list (before the actions) and an `exit-gate` list accept entries `{ id, gate: "<file>#<function>", with?, onFail? }`, with the file in `<home>/scripts/`. The service evaluates them itself, with no worker job, in a confined process with no network, environment or filesystem access, against a versioned, secret-free context; the failures of a list are reported together and the first failing entry's `onFail` routes. Every evaluation is recorded in the item's history and shown on the dashboard, the agent's handover lists the stage's gates, `conveyor config check` validates the gate files and `conveyor gate try <item> <stage> <gate>` runs one gate without moving the item. The packaged stages now limit criteria per item (15, refinement), planned cases per criterion (5, planning), linked tests per criterion (5) and open todos (implementation, which also needs a finished todo list before it can leave). Configurations without function gates keep their plan hash. See docs/configuration.md.

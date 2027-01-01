@@ -6,6 +6,10 @@ import { CryptoHasher } from "bun";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import cases from "../../examples/config/scripts/cases.js" with { type: "text" };
+import criteria from "../../examples/config/scripts/criteria.js" with { type: "text" };
+import tests from "../../examples/config/scripts/tests.js" with { type: "text" };
+import todos from "../../examples/config/scripts/todos.js" with { type: "text" };
 import agents from "../../examples/config/agents.yaml" with { type: "text" };
 import harnesses from "../../examples/config/harnesses.yaml" with { type: "text" };
 import breakdownReviewer from "../../examples/config/instructions/breakdown-reviewer.md" with { type: "text" };
@@ -32,6 +36,10 @@ export const BUILTIN_FILES: Readonly<Record<string, string>> = {
   "instructions/test-planner.md": testPlanner,
   "instructions/work-breakdown.md": workBreakdown,
   "providers.yaml": providers,
+  "scripts/cases.js": cases,
+  "scripts/criteria.js": criteria,
+  "scripts/tests.js": tests,
+  "scripts/todos.js": todos,
   "pipelines.yaml": pipelines,
   "stages.yaml": stages,
 };

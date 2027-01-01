@@ -20,7 +20,7 @@ async function git(cwd: string, ...args: string[]) {
   return { out: out.trim(), code };
 }
 
-async function setup(options: { ci?: "ok" | "throws" | "none"; changeHead?: string; ignoreChecks?: string[]; noSplit?: boolean; artifactError?: Error } = {}) {
+async function setup(options: { ci?: "ok" | "throws" | "none"; changeHead?: string; ignoreChecks?: string[]; noSplit?: boolean; artifactError?: Error; plans?: unknown[] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-handover-"));
   directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
@@ -35,7 +35,7 @@ async function setup(options: { ci?: "ok" | "throws" | "none"; changeHead?: stri
   const artifacts: Array<Record<string, unknown>> = [];
   const deps = {
     store, git: {} as never,
-    config: { labels: { metadata: { noSplit: "workflow:keep-whole" } }, repositories: { repo: { ci: { ignoreChecks: options.ignoreChecks ?? [] } } }, agents: { kaveh: { name: "Kaveh", title: "Implementer" }, jamshid: { name: "Jamshid", title: "Implementer" } } },
+    config: { plans: options.plans ?? [], labels: { metadata: { noSplit: "workflow:keep-whole" } }, repositories: { repo: { ci: { ignoreChecks: options.ignoreChecks ?? [] } } }, agents: { kaveh: { name: "Kaveh", title: "Implementer" }, jamshid: { name: "Jamshid", title: "Implementer" } } },
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1",
     codeHost: options.changeHead === undefined ? null : {
@@ -292,5 +292,32 @@ describe("handover notes", () => {
     add(w.store, "i2", "elsewhere");
     const handover = await w.build();
     expect("notes" in handover).toBe(false);
+  });
+});
+
+describe("handover gates", () => {
+  const task = (id: string, extra: Record<string, unknown> = {}) => ({ id, task: "x", kind: "check", with: {}, ...extra });
+  const plans = [{
+    repositoryId: "repo",
+    stages: [
+      { id: "implementation", enterGate: [task("planReady", { task: "gate.function", gate: "plan.js#ready", with: { a: 1 } })], exitGate: [task("pushed"), task("todos", { task: "gate.function", gate: "todos.js#finished", with: { maxOpen: 3 } })] },
+      { id: "review", exitGate: [task("other", { task: "gate.function", gate: "other.js#f", with: { n: 1 } })] },
+      { id: "plain", exitGate: [task("pushed")] },
+    ],
+  }];
+
+  test("the handover lists the stage's function gates with effective with", async () => {
+    const w = await setup({ ci: "none", plans });
+    const handover = await w.build();
+    expect(handover.gates).toMatchObject({
+      enter: [{ id: "planReady", gate: "plan.js#ready", with: { a: 1 } }],
+      exit: [{ id: "todos", gate: "todos.js#finished", with: { maxOpen: 3 } }],
+    });
+    expect(JSON.stringify(handover.gates)).not.toContain("other.js");
+    expect(JSON.stringify(handover.gates)).not.toContain('"pushed"');
+
+    const plain = await buildHandover(w.deps, { runId: "r", stageId: "plain", agentId: "kaveh", kind: "producer", workspace: { path: w.workspace, branch: "conveyor/7" } });
+    expect("gates" in plain).toBe(false);
+    expect(plain.todos).toEqual(handover.todos);
   });
 });

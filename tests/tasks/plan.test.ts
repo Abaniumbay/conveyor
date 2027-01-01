@@ -398,6 +398,56 @@ describe("stagePlanHash", () => {
   });
 });
 
+const HASHES = ["d731dfd3f33d17e44a9c875e01d39b9fe6862be36cf3540ae5bcbaa4c2b70b76", "be574740429d0e36dcabe421fe22d12f48c7f1e294173b5d60833193f286fa48", "056b512d87592243b1140abdbedc69d18729ca0fa8ecdab3f72c0bd0b4a7100e"];
+
+describe("function gates", () => {
+  const gated = () => ({
+    stages: [
+      stage("impl", [{ task: "workspace.ensure" }], [
+        { task: "workspace.pushed" },
+        { id: "todos", gate: "todos.js#finished", with: { maxOpen: 9 } },
+        { id: "tests", gate: "tests.js#perCriterion", with: { max: 5 }, onFail: { return: "review" } },
+      ], { "enter-gate": [{ id: "planReady", gate: "plan.js#ready", with: { a: 1 } }] }),
+      stage("review", [], [{ task: "workspace.pushed" }]),
+    ],
+  });
+
+  test("function gates compile in order with effective with and onFail", () => {
+    const overrides = {
+      overrides: { stages: { impl: {
+        "exit-gate": { todos: { with: { maxOpen: 3 }, onFail: { stop: "blocked" } } },
+        "enter-gate": { planReady: { with: { a: 2 } } },
+      } } },
+    };
+    const impl = compile(gated(), overrides).stages[0]!;
+    expect(impl.exitGate.map((task) => task.id)).toEqual(["workspace.pushed", "todos", "tests"]);
+    expect(impl.exitGate[0]!.gate).toBeUndefined();
+    expect(impl.exitGate[0]!.task).toBe("workspace.pushed");
+    expect(impl.exitGate[1]).toMatchObject({ gate: "todos.js#finished", with: { maxOpen: 3 }, onFail: { stop: "blocked" } });
+    expect(impl.exitGate[2]).toMatchObject({ gate: "tests.js#perCriterion", with: { max: 5 }, onFail: { return: "review" } });
+    expect(impl.enterGate).toHaveLength(1);
+    expect(impl.enterGate![0]).toMatchObject({ id: "planReady", gate: "plan.js#ready", with: { a: 2 } });
+
+    const unknown = { overrides: { stages: { impl: { "enter-gate": { nope: { with: {} } } } } } };
+    expect(errorsOf(gated(), unknown)).toContain('repositories.sample.overrides.stages.impl.enter-gate: unknown instance "nope"');
+  });
+
+  test("a stage without function gates keeps its plan hash", () => {
+    const base = stage("impl", [{ task: "workspace.ensure" }], [{ task: "workspace.pushed" }, { task: "ci.passed", wait: { poll: "5s" } }], { retries: 3 });
+    const manual = stage("review", [{ task: "agent.run" }], [{ task: "agent.done" }], { approval: "manual" });
+    const hashes = compile({ stages: [base, manual, stage("ship", [], [{ task: "workspace.pushed" }])] }, { overrides: { stages: { ship: { skip: true } } } })
+      .stages.map(stagePlanHash);
+    expect(hashes).toEqual(HASHES);
+    const plain = compile({ stages: [base] }).stages[0]!;
+    expect(Object.keys(plain)).not.toContain("enterGate");
+    expect(Object.keys(plain.exitGate[0]!)).not.toContain("gate");
+
+    const withExit = stagePlanHash(compile({ stages: [{ ...base, "exit-gate": [...base["exit-gate"], { id: "f", gate: "a.js#f" }] }] }).stages[0]!);
+    const withEnter = stagePlanHash(compile({ stages: [{ ...base, "enter-gate": [{ id: "f", gate: "a.js#f" }] }] }).stages[0]!);
+    expect(new Set([hashes[0], withExit, withEnter]).size).toBe(3);
+  });
+});
+
 describe("renderPlan", () => {
   test("renders numbered lists, implicit loads, wait and onFail", () => {
     const plan = compile(

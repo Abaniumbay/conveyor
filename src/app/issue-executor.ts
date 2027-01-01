@@ -8,7 +8,7 @@ import { testPlanIdentity } from "../source/managed-sections";
 import { applyStageTransition, type TransitionSource } from "../core/transition";
 import type { ConversationStore, DatabaseStore, EvidenceStore, ItemStore, JournalStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
-import { StageExecutor, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier, type StageOutcome } from "../engine/stage-executor";
+import { StageExecutor, type BoardApprovalResolver, type GateEvaluator, type ManualGateResolver, type ManualGateWaitingNotifier, type StageOutcome } from "../engine/stage-executor";
 import { CONTEXT_SCHEMA_VERSION, type TaskContext } from "../tasks/context";
 import { createTaskRegistry } from "../tasks/catalogue";
 import type { TaskDeps } from "../tasks/deps";
@@ -53,6 +53,8 @@ export interface IssueExecutorDependencies {
   manualGateWaiting?: ManualGateWaitingNotifier;
   /** Resolves the item-specific final board approval for native stages. */
   boardApproval?: BoardApprovalResolver;
+  /** Evaluates a stage's function gates; the service's own, never a job on a worker. */
+  gates?: GateEvaluator;
   /** The fallback deadline of an event wait in a repository; null while it must poll. */
   waitFallback?: (repositoryId: string, kind: WaitKind) => number | null;
   /** Admits an item before it enters the repository's configured code-pipeline interval. */
@@ -77,6 +79,17 @@ export class IssueExecutor {
     const { config } = this.dependencies;
     return config.plans.find((plan) => plan.repositoryId === repositoryId)
       ?? compilePipeline({ config, repositoryId, registry: createTaskRegistry() });
+  }
+
+  /** The gate resolvers and the gate evaluator the service provided, left out when it gave none. */
+  #optionalServices(): Pick<IssueExecutorDependencies, "manualGate" | "manualGateWaiting" | "boardApproval" | "gates"> {
+    const { manualGate, manualGateWaiting, boardApproval, gates } = this.dependencies;
+    return {
+      ...(manualGate ? { manualGate } : {}),
+      ...(manualGateWaiting ? { manualGateWaiting } : {}),
+      ...(boardApproval ? { boardApproval } : {}),
+      ...(gates ? { gates } : {}),
+    };
   }
 
   async execute(issue: StoredIssue): Promise<StageOutcome> {
@@ -195,9 +208,7 @@ export class IssueExecutor {
             warning: message,
           });
         },
-        ...(this.dependencies.manualGate ? { manualGate: this.dependencies.manualGate } : {}),
-        ...(this.dependencies.manualGateWaiting ? { manualGateWaiting: this.dependencies.manualGateWaiting } : {}),
-        ...(this.dependencies.boardApproval ? { boardApproval: this.dependencies.boardApproval } : {}),
+        ...this.#optionalServices(),
         ...(this.dependencies.waitFallback ? { fallbackMs: (kind: WaitKind) => this.dependencies.waitFallback!(issue.repositoryId, kind) } : {}),
         settings: { maxReturns: config.settings.maxReturns },
       });

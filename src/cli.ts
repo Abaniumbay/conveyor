@@ -8,6 +8,9 @@ if (import.meta.main) {
   if (command === INTERNAL.bridge) {
     const { runBridge } = await import("./isolation/bridge");
     await runBridge(rest[0]);
+  } else if (command === INTERNAL.gate) {
+    const { runGateProgram } = await import("./gates/runtime");
+    await runGateProgram();
   } else if (command === INTERNAL.mcp) {
     const { runMcpCli } = await import("./mcp/cli");
     await runMcpCli(rest).catch((error: unknown) => {

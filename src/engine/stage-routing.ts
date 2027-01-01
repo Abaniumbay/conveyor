@@ -4,7 +4,9 @@ import type { Route } from "../tasks/contract";
 export function resolveRoute(
   fromResult: Route | undefined,
   onFail: Route | null,
-  list: "actions" | "exit-gate",
+  list: "actions" | "exit-gate" | "enter-gate",
 ): Route {
-  return fromResult ?? onFail ?? (list === "actions" ? { stop: "blocked" } : { retry: true });
+  const route = fromResult ?? onFail ?? (list === "exit-gate" ? { retry: true } : { stop: "blocked" });
+  // Nothing has run when an enter gate fails, so there is nothing to run again.
+  return list === "enter-gate" && "retry" in route ? { stop: "blocked" } : route;
 }

@@ -1232,6 +1232,45 @@ overrides:
 
 A skipped stage keeps its position in the repository's plan and is marked `skipped`, but it has no actions, no exit-gate tasks and no entry approval, so an item passes through it. An override or skip for a stage that is not in the list, or for a task that does not exist, fails `config check`, naming the repository and the stage. `config check` prints the one stage list and, per repository, only its overrides and skipped stages.
 
+### Function gates (JavaScript or TypeScript)
+
+A stage can check an item with your own code. Besides `exit-gate`, a stage takes an `enter-gate` list, evaluated before the stage's actions start, and either list takes function entries next to task entries:
+
+```yaml
+stages:
+  - id: implementation
+    enter-gate:
+      - { id: hasPlan, gate: "plan.js#present" }
+    exit-gate:
+      - { id: pushed, task: workspace.pushed }
+      - { id: todos, gate: "todos.js#finished", with: { maxOpen: 9 }, onFail: { return: planning } }
+```
+
+An entry is `{ id, gate: "<file>#<function>", with?, onFail? }`. `<file>` is a `.js` or `.ts` file in `<home>/scripts/`, relative to that folder (no absolute path, no `..`, and a symlink that leaves the folder is refused). `<function>` is a function the file exports. The function receives the context (below) and the entry's `with` object, and returns `{ pass: boolean, message?: string }` (it may be `async`). Anything else, an exception, a time over the limit or output over 1 MB is an error. The packaged stages use the files `criteria.js`, `cases.js`, `tests.js` and `todos.js` that Conveyor ships; a file of the same name in `<home>/scripts/` takes their place.
+
+Conveyor evaluates a gate itself: there is no worker job and no agent run. The function runs in a confined process with no network, no environment variables and no access to the filesystem beyond its own file folder, and it is stopped after 10 seconds. It decides only; it cannot change the item.
+
+All the function entries of a list are evaluated and their failures are reported together, one line per entry. The first failing entry's `onFail` routes the item: `retry`, `stop` or `return: <stage>`. An exit-gate defaults to `retry`, an enter-gate to `stop` (an enter-gate cannot retry). An error always stops the item as `blocked`, whatever `onFail` says. A repository changes an entry with `overrides.stages.<stage>.exit-gate.<id>` or `overrides.stages.<stage>.enter-gate.<id>` (`with` and `onFail`).
+
+`conveyor config check` loads every gate file a configuration names and reports a missing file, a name the file does not export, a path outside the folder and a file that does not parse. To run one gate on a real item without moving it or recording anything, use `conveyor gate try <item> <stage> <gate>`: it prints what the gate answered and exits 0 for passed, 1 for failed and 3 for an error. Every evaluation during a stage is recorded in the item's history (`conveyor item history`) and shown on the item's dashboard page; the agent's handover lists the gates of its stage.
+
+**The context (version 1).** A gate receives a fresh, secret-free copy of what Conveyor stores for the item. `version` is the shape's version; a new number means a field changed incompatibly. `<home>/scripts/gate-context.d.ts` declares the type (`GateContext`); `import type { GateContext } from "./gate-context"` in a TypeScript gate. The fields are:
+
+- `version`: `1`.
+- `issue`: id, number, url, title, body, state and labels.
+- `criteria`: the acceptance criteria (`id`, `text`, `manual`).
+- `testPlan`: the recorded cases and constraints, or `null`.
+- `todos`: the todo list (`id`, `text`, `status`, `note`).
+- `linkedTests`: the tests linked to each criterion.
+- `children` and `dependencies`: the related items.
+- `change`: the current change request, or `null`.
+- `ci`: the repository's CI `mode` and `latest`, the newest recorded CI gate outcome for the item (`stage`, `headSha`, `outcome` `passed` or `failed`, `checkNames`, `createdAt`), or `null` before CI ran. Compare `latest.headSha` with your own view of the head when you need the state of the current head.
+- `findings`: the review findings.
+- `notes`: the notes agents left.
+- `stage`: the `current` stage and the `previous` one.
+- `earlierStages`: the stages the item passed, with their runs.
+- `lastResult`: the last agent result, or `null`.
+
 ### Manual exit-gate approval
 
 Set `manual: true` on a named **native** `exit-gate` task to require a configured manual approval after that task's automatic check passes. `manual` is invalid on an action and is not available on legacy stages. For example, this keeps the normal CI result as a prerequisite while adding a human decision:

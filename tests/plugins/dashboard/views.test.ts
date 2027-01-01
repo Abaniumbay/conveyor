@@ -3929,6 +3929,14 @@ describe("finding priorities on the Journey", () => {
   const create = (store: ConveyorStore, body: string, type: "bug" | "style", priority?: "P1" | "P2" | "P3") =>
     store.findings().create({ issueId: "item", runId: null, author: "reviewer", headSha: "head", body, type, ...(priority ? { priority } : {}) });
 
+  test("the journey carries the function gate evaluations of the item", async () => {
+    const { store, journey } = await journeyWorld();
+    const entry = { stage: "review", list: "exit-gate" as const, gateId: "todos", gate: "todos.js#finished", result: "failed" as const, message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" };
+    store.gateEvaluations().record("item", entry);
+    expect(journey().gateEvaluations).toEqual([entry]);
+    store.close();
+  });
+
   test("AC-41.1: each finding carries its priority, and one without a priority carries none", async () => {
     const { store, journey } = await journeyWorld();
     const first = create(store, "Blocking", "bug", "P1");

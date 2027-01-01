@@ -7,7 +7,7 @@ import path from "node:path";
 import { BUILD } from "./version";
 
 /** Internal subcommands; not listed in `conveyor --help`. */
-export const INTERNAL = { mcp: "__mcp", bridge: "__bridge" } as const;
+export const INTERNAL = { mcp: "__mcp", bridge: "__bridge", gate: "__gate" } as const;
 
 /** The argv that runs `conveyor <subcommand> ...args` with this executable (or this checkout). */
 export function selfCommand(subcommand: string, ...args: string[]): string[] {

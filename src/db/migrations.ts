@@ -1835,4 +1835,22 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS events_type_occurred_at ON events(type, occurred_at);
     `,
   },
+  {
+    version: 82,
+    sql: `
+      -- One row per evaluation of a function gate during a stage, for the item's history. The message can quote the item's text, so it is kept here and not in the event log.
+      CREATE TABLE IF NOT EXISTS gate_evaluations (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        stage TEXT NOT NULL,
+        list TEXT NOT NULL CHECK (list IN ('enter-gate', 'exit-gate')),
+        gate_id TEXT NOT NULL,
+        gate TEXT NOT NULL,
+        result TEXT NOT NULL CHECK (result IN ('passed', 'failed', 'error')),
+        message TEXT NOT NULL,
+        evaluated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS gate_evaluations_issue ON gate_evaluations(issue_id, seq);
+    `,
+  },
 ];

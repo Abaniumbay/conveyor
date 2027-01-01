@@ -40,7 +40,7 @@ export type ControlStore =
   & Pick<JournalStore, "listStageTransitions" | "listStageStates" | "executions" | "currentStopId" | "stopExplanations">
   & Pick<ConversationStore, "getQuestion" | "listOpenQuestions" | "listConversationMessages">
   & Pick<RunLogStore, "listIssueRuns" | "listIssueRunEventsAfter" | "stepExecutions">
-  & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence">
+  & Pick<EvidenceStore, "listIndicators" | "criterionTestEvidence" | "gateEvaluations">
   & Pick<AccountStore, "operatorMcpTokenIsActive">
   & EnvironmentStore
   & EventStore
@@ -78,6 +78,11 @@ export interface ControlSources {
   canRetryIssue(issueId: string): boolean;
   /** The stage a retry of the item goes to when it is not the current one, or null. */
   retryTargetStage(issueId: string): string | null;
+  /**
+   * Runs one configured function gate of a stage on the item's current state. Nothing is recorded or
+   * moved. `refused` names why no gate was run: an unknown item, stage or gate.
+   */
+  tryGate(input: { issueId: string; stage: string; gate: string }): Promise<{ refused: string } | { kind: "passed" | "failed" | "error"; message: string }>;
   /** Creates and enrolls an issue in an onboarded repository; only the operator MCP offers it. */
   createIssue(input: { repository: string; title: string; body: string; idempotencyKey?: string | undefined }): Promise<{ issueId: string; number: number; url: string }>;
   /** Stops admitting new work for a release switch; running work continues. Idempotent. */

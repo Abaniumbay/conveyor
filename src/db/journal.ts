@@ -511,6 +511,14 @@ export class ExecutionStore {
     });
   }
 
+  /** The newest CI gate outcome recorded for the item, whatever its stage or head; `null` when CI never ran for it. */
+  latestCiGateObservation(issueId: string): CiGateObservation | null {
+    const row = this.#db
+      .query("SELECT * FROM ci_gate_observations WHERE issue_id = ? ORDER BY id DESC LIMIT 1")
+      .get(issueId) as CiGateObservationRow | null;
+    return row ? ciGateObservation(row) : null;
+  }
+
   getExecution(id: string): TaskExecutionRecord | null {
     const row = this.#db.query("SELECT * FROM task_executions WHERE id = ?").get(id) as ExecutionRow | null;
     return row ? toRecord(row) : null;

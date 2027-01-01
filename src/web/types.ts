@@ -336,6 +336,18 @@ export interface IssueJourneyTransitionViewModel {
   completedAt: string | null;
 }
 
+/** One evaluation of a function gate during a stage, for the item's history. */
+export interface IssueGateEvaluationViewModel {
+  stage: string;
+  list: "enter-gate" | "exit-gate";
+  gateId: string;
+  /** `<file>#<function>`. */
+  gate: string;
+  result: "passed" | "failed" | "error";
+  message: string;
+  evaluatedAt: string;
+}
+
 export interface SkippedReviewViewModel {
   author: string | null;
   url: string;
@@ -381,6 +393,8 @@ export interface IssueJourneyViewModel {
     since: string | null;
   };
   transitions: readonly IssueJourneyTransitionViewModel[];
+  /** The function gates' answers during the item's stages, oldest first. */
+  gateEvaluations?: readonly IssueGateEvaluationViewModel[];
   /** What the item's runs used in each stage they ran in; a stage without runs has no entry. */
   usage: readonly StageUsageViewModel[];
   skippedReviews: readonly SkippedReviewViewModel[];

@@ -3,9 +3,9 @@
 
 import type { ConveyorConfig } from "../config/load";
 import { isNativeStage } from "../config/schema";
-import type { ItemStore, JournalStore, RunLogStore } from "../db/ports";
+import type { EvidenceStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import { displayName } from "../web/format";
-import type { IssueJourneyTransitionViewModel } from "../web/types";
+import type { IssueGateEvaluationViewModel, IssueJourneyTransitionViewModel } from "../web/types";
 
 /** The item's transitions, oldest first; null for an unknown item. */
 export function itemTransitions(
@@ -46,6 +46,11 @@ export function itemTransitions(
     createdAt: transition.createdAt,
     completedAt: transition.completedAt,
   }));
+}
+
+/** What the function gates answered during the item's stages, oldest first. */
+export function itemGateEvaluations(store: Pick<EvidenceStore, "gateEvaluations">, issueId: string): IssueGateEvaluationViewModel[] {
+  return store.gateEvaluations().list(issueId);
 }
 
 function resultReason(value: unknown): string | null {

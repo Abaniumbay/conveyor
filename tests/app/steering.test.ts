@@ -23,6 +23,9 @@ afterEach(async () => {
   ));
 });
 
+// Source edits must be newer than the stop, which is recorded with the real clock.
+const laterThanStop = (): string => new Date(Date.now() + 86_400_000).toISOString();
+
 describe("ConveyorService steering", () => {
   test("shows explicit MCP progress and the final report without raw harness activity", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-steering-service-"));
@@ -229,7 +232,7 @@ describe("ConveyorService steering", () => {
         await expect(service.handleMcp({ tool: "operator.retryStoppedItem", input: { itemId: "stopped", note: "retry", evidence: "awaiting owner" } }, context.control.token)).rejects.toThrow("source content added after the recorded stop");
         const stoppedSource = sourceIssues.get(2)!;
         stoppedSource.body = `${stoppedSource.body}\nA typo elsewhere was corrected.`;
-        stoppedSource.updatedAt = "2027-01-02T00:00:00Z";
+        stoppedSource.updatedAt = laterThanStop();
         await expect(service.handleMcp({ tool: "operator.retryStoppedItem", input: { itemId: "stopped", note: "retry", evidence: "The accepted release is stable." } }, context.control.token)).rejects.toThrow("source content added after the recorded stop");
         await expect(service.handleMcp({ tool: "operator.answerItemQuestion", input: { questionId: question.id, answer: "owner preference", evidence: "The accepted release is stable." } }, context.control.token)).rejects.toThrow("Choose one of the available answers");
         await expect(service.handleMcp({ tool: "operator.answerItemQuestion", input: { questionId: question.id, answer: "stable", evidence: "not present in the source" } }, context.control.token)).rejects.toThrow("unambiguous quote");
@@ -302,7 +305,7 @@ describe("ConveyorService steering", () => {
     });
     store.completeStageTransition("stopped-transition");
     sourceIssues.set(2, { id: "stopped", number: 2, url: "https://example.test/2", title: "Stopped", body: "The accepted release is stable.", state: "open", stateReason: null, labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], updatedAt: "2026-01-01T00:00:00Z" });
-    store.upsertIssue({ id: "retryable", repositoryId: "repo", sourceNumber: 4, sourceUrl: "https://example.test/4", title: "Retryable", body: "The missing release note is now present.", sourceState: "open", labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], sourceUpdatedAt: "2027-01-01T00:00:00Z" });
+    store.upsertIssue({ id: "retryable", repositoryId: "repo", sourceNumber: 4, sourceUrl: "https://example.test/4", title: "Retryable", body: "The missing release note is now present.", sourceState: "open", labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], sourceUpdatedAt: laterThanStop() });
     store.setIssueProjection("retryable", { stage: "implementation", state: "blocked", warning: "awaiting release note" });
     store.setStageState({ issueId: "retryable", stageId: "implementation", status: "blocked", feedbackCycle: 0, configHash: config.hash });
     store.beginStageTransition({
@@ -310,7 +313,7 @@ describe("ConveyorService steering", () => {
       detail: { reason: "awaiting release note", requiredFixes: [], resultStatus: "blocked", sourceSnapshot: { title: "Retryable", body: "" } },
     });
     store.completeStageTransition("retryable-transition");
-    sourceIssues.set(4, { id: "retryable", number: 4, url: "https://example.test/4", title: "Retryable", body: "The missing release note is now present.", state: "open", stateReason: null, labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], updatedAt: "2027-01-01T00:00:00Z" });
+    sourceIssues.set(4, { id: "retryable", number: 4, url: "https://example.test/4", title: "Retryable", body: "The missing release note is now present.", state: "open", stateReason: null, labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], updatedAt: laterThanStop() });
     store.upsertIssue({ id: "unresolved", repositoryId: "repo", sourceNumber: 3, sourceUrl: "https://example.test/3", title: "Unresolved", body: "", sourceState: "open", labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], sourceUpdatedAt: "2026-01-01T00:00:00Z" });
     store.setIssueProjection("unresolved", { stage: null, state: "blocked", warning: "needs owner" });
     sourceIssues.set(3, { id: "unresolved", number: 3, url: "https://example.test/3", title: "Unresolved", body: "", state: "open", stateReason: null, labels: ["conveyor", "conveyor:implementation", "conveyor:blocked"], updatedAt: "2026-01-01T00:00:00Z" });
