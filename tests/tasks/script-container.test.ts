@@ -11,7 +11,7 @@ import type { ExecutionBackend } from "../../src/execution/types";
 import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
-import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
+import { InfrastructureError, ScriptFailedError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
 import { MEMORY_CAPTURE_TARGET } from "../../src/isolation/container-launch";
 import { commandOf } from "../support/container-command";
@@ -137,7 +137,7 @@ async function fakes(engines: readonly Engine[] = ENGINES, extra: readonly strin
   };
 }
 
-interface Options { repositoryId?: string; repositories?: Record<string, Record<string, unknown>>; engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown>; agentEgress?: Record<string, unknown> }
+interface Options { repositoryId?: string; repositories?: Record<string, Record<string, unknown>>; engine?: Engine | null; ociRuntime?: string; image?: boolean; environment?: Record<string, string | null>; noWorkspace?: boolean; rootLists?: (base: string) => Record<string, unknown>; agentEgress?: Record<string, unknown>; /** The worker saw the container's command wrapper never end after the run failed. */ wrapperNeverEnded?: boolean }
 
 async function world(options: Options = {}) {
   const base = await shortTemporaryDirectory("cv-ctr-", { visibleInSandbox: true, socketPath: "state/artifacts/script-net-000000000000/service-65535.sock" });
@@ -159,7 +159,14 @@ async function world(options: Options = {}) {
   const deps = {
     store: { ...NO_ENVIRONMENT, getIssue: () => ({ id: "i1", sourceNumber: 7 }), getActiveWorkspace: () => (options.noWorkspace ? null : { path: workspace, branch: "conveyor/7" }) },
     // Every step goes to a worker, which launches the job it is sent with the local backend; the job's launch is what these tests are about.
-    execution: { agent: localBackend.agent, script: (job) => localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job) } as ExecutionBackend,
+    execution: { agent: localBackend.agent, script: async (job) => {
+      const prepared = await localBackend.script(job.confinement === "container" ? { ...job, remote: undefined } : job);
+      if (!options.wrapperNeverEnded) return prepared;
+      // What a worker reports (`shellMissing`) when the container's wrapper wrote none of its capture.
+      const marked = (process: object) => new Proxy(process, { get: (target, key) => (key === "shellMissing" ? true : bound(target, key)) });
+      const bound = (target: object, key: string | symbol) => { const value = Reflect.get(target, key, target); return typeof value === "function" ? value.bind(target) : value; };
+      return new Proxy(prepared, { get: (target, key) => (key === "start" ? (input: string) => marked(target.start(input)) : bound(target, key)) });
+    } } as ExecutionBackend,
     config,
     repository: { id: options.repositoryId ?? "repo", address: "owner/repo", folder: repository, baseBranch: "main" },
     issueId: "i1",
@@ -841,23 +848,74 @@ describe("the run network of a container", () => {
 
   test("AC-6.6: an image without /bin/sh is a setup failure that names the shell, the image and the capture that needs it; a missing program is not mistaken for it", async () => {
     const fake = await fakes();
-    await fake.behave("echo 'Error: crun: executable file `/bin/sh` not found: No such file or directory' >&2; status=127");
     const w = await world();
+    const missing: Array<[string, string]> = [
+      ["echo 'Error: crun: executable file `/bin/sh` not found: No such file or directory' >&2; status=127", "crun names the shell"],
+      ["echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=1", "catatonit exit 1"],
+      ["echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=126", "catatonit exit 126"],
+      ["echo 'Error: crun: open executable: No such file or directory: OCI runtime attempted to invoke a command that was not found' >&2; status=127", "crun open executable 127"],
+      ["echo 'Error: OCI runtime error: crun: open executable: No such file or directory' >&2; status=126", "crun open executable 126"],
+      ["echo 'Error: OCI runtime error: runc: exec: \"/bin/sh\": stat /bin/sh: no such file or directory' >&2; status=127", "runc style"],
+      ["echo 'conmon: warning' >&2; echo 'Error: crun: open executable: No such file or directory' >&2; echo 'trailing' >&2; status=127", "extra stderr lines"],
+    ];
+    for (const [snippet, label] of missing) {
+      await fake.behave(snippet);
+      const error = await rejection(w.run());
+      expect(error, label).toBeInstanceOf(InfrastructureError);
+      expect(error!.message, label).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
+      expect(error!.message, label).toContain("memory-kill capture");
+      expect(error!.message, label).not.toMatch(/out of memory/i);
+      expect(fake.containers(), label).toEqual([]);
+    }
+    const own: Array<[string, string, RegExp]> = [
+      ["echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127", "bun not found", /exited 127 in the podman container: .*bun/],
+      ["echo '/bin/sh: 1: helper: not found' >&2; status=127", "sh's own not found", /exited 127 in the podman container: .*helper/],
+      ["echo '/bin/sh: line 1: exec: helper: not found' >&2; status=127", "bash's own not found", /exited 127 in the podman container: .*helper/],
+      ["echo '/bin/sh: helper: not found' >&2; status=127", "busybox's own not found", /exited 127 in the podman container: .*helper/],
+      ["status=127", "127 silent", /exited 127 in the podman container/],
+      ["status=1", "1 silent", /failed: process exited with code 1/],
+      ["echo 'cp: cannot stat x: No such file or directory' >&2; status=1", "cp failure", /failed: process exited with code 1/],
+      ["echo 'out'; echo 'boom' >&2; status=1", "exit 1 with output", /failed: process exited with code 1/],
+      ["echo '/bin/sh not found'; status=127", "stdout mentions shell", /127/],
+    ];
+    for (const [snippet, label, expected] of own) {
+      await fake.behave(snippet);
+      const error = await rejection(w.run());
+      expect(error, label).toBeInstanceOf(ScriptFailedError);
+      expect(error!.message, label).toMatch(expected);
+      expect(error!.message, label).not.toContain("has no shell");
+      expect(error!.message, label).not.toContain("memory-kill capture");
+    }
+  });
+
+  test("AC-1, AC-2: a run that ends with exit 1 and no output at all, its container's wrapper never having ended, is an image without /bin/sh; no other failure is", async () => {
+    // The failing Real Podman 4.9 run: "script.run apply failed: process exited with code 1", no engine text, no stdout.
+    const fake = await fakes();
+    const w = await world({ wrapperNeverEnded: true });
+    await fake.behave("status=1");
     const error = await rejection(w.run());
     expect(error).toBeInstanceOf(InfrastructureError);
     expect(error!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
     expect(error!.message).toContain("memory-kill capture");
     expect(error!.message).not.toMatch(/out of memory/i);
     expect(fake.containers()).toEqual([]);
-    // Podman's init process reports a missing shell with exit 1 and its own message.
-    await fake.behave("echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=1");
-    const init = await rejection(w.run());
-    expect(init!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
-    expect(init!.message).toContain("memory-kill capture");
-    await fake.behave("echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127");
-    const other = await rejection(w.run());
-    expect(other!.message).toMatch(/exited 127 in the podman container: .*bun/);
-    expect(other!.message).not.toContain("has no shell");
+    for (const [snippet, label] of [
+      ["status=2", "exit 2"],
+      ["status=127", "exit 127 silent"],
+      ["echo 'boom' >&2; status=1", "stderr text"],
+      ["echo out; status=1", "stdout text"],
+    ] as const) {
+      await fake.behave(snippet);
+      const other = await rejection(w.run());
+      expect(other, label).toBeInstanceOf(ScriptFailedError);
+      expect(other!.message, label).not.toContain("has no shell");
+    }
+    // The same silent exit 1 of a run whose wrapper ended (nothing reported) stays the script's failure.
+    const ran = await world();
+    await fake.behave("status=1");
+    const own = await rejection(ran.run());
+    expect(own).toBeInstanceOf(ScriptFailedError);
+    expect(own!.message).not.toContain("has no shell");
   });
 
   test("AC-6.4: a script container that cannot start releases the holder and the run network, and the error is an infrastructure error", async () => {

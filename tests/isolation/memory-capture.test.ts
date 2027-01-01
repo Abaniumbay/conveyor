@@ -209,6 +209,21 @@ describe("the memory events of a capture, as the watch reads them", () => {
     expect(watch.memoryPeak).toBe(62914560);
   });
 
+  test("the watch says the shell is missing when the container's wrapper wrote neither file, and not when it wrote either", async () => {
+    const seen = async (write: (folder: string) => Promise<void>) => {
+      const f = await fixture(null);
+      const watch = watchProcessLimit("podman", path.join(f.folder, "no-such-engine"), "c1", {}, { captureFolder: f.capture });
+      await write(f.capture);
+      await watch.finish();
+      await watch.finish();
+      return watch.shellMissing;
+    };
+    expect(await seen(async () => undefined)).toBe(true);
+    expect(await seen(put(""))).toBe(false);
+    expect(await seen(peak(PEAK))).toBe(false);
+    expect(watchProcessLimit("docker", "none", "c1", {}, {}).shellMissing).toBe(false);
+  });
+
   test("AC-2.5: only a small regular file of the capture folder is read, never a link, for the record and for the peak", async () => {
     const linked = (name: string, text: string) => async (folder: string) => {
       const target = path.join(folder, "..", `elsewhere-${name}-${process.pid}`);

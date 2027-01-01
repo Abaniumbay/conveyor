@@ -60,8 +60,15 @@ const ENGINE_FAILURES = [125, 126, 127];
  */
 function throwIfShellMissing(container: { engine: string } | undefined, error: unknown, subject: string, image: string | undefined): void {
   if (container?.engine !== "podman" || !(error instanceof RunnerProcessError) || error.stdout.trim() !== "") return;
-  const engineSaid = error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode) && /\/bin\/sh/.test(error.stderr) && /not found|no such file/i.test(error.stderr);
-  if (!engineSaid && !/failed to exec pid1: No such file or directory/i.test(error.stderr)) return;
+  const stderr = error.stderr;
+  const engineExited = error.exitCode !== null && ENGINE_FAILURES.includes(error.exitCode);
+  // A shell that started prints its own "/bin/sh: 1: name: not found" (dash), "/bin/sh: line 1: ..." (bash) or "/bin/sh: name: not found" (busybox); that is the script failing, not the shell missing.
+  const shellRan = /^\/bin\/sh: /m.test(stderr);
+  // The engine names the shell, or (crun) says it could not open the executable: the command it runs directly is always /bin/sh.
+  const engineSaid = engineExited && !shellRan && ((/\/bin\/sh/.test(stderr) && /not found|no such file/i.test(stderr)) || /open executable: No such file or directory/i.test(stderr));
+  // The engine's message can be lost when the container ends at once: the worker then saw that the command wrapper never ended, and nothing was written.
+  const wrapperNeverEnded = error.shellMissing && error.exitCode === 1 && stderr.trim() === "";
+  if (!engineSaid && !wrapperNeverEnded && !/failed to exec pid1: No such file or directory/i.test(stderr)) return;
   throw new InfrastructureError(`${subject} could not start: the image${image ? ` ${image}` : ""} has no shell (/bin/sh), which the memory-kill capture of a container step needs: use an image that has /bin/sh`, { cause: error });
 }
 

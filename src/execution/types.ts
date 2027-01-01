@@ -31,6 +31,8 @@ export interface ProcessLimitWatch {
   readonly killedForMemory: boolean;
   /** The highest memory use in bytes the container recorded; null when it recorded none. Known once `finish` returned. */
   readonly memoryPeak: number | null;
+  /** Whether the container's command wrapper (the memory-kill capture) never ended inside it, so its shell never ran; known once `finish` returned. */
+  readonly shellMissing: boolean;
 }
 
 /** A started process: its output as it is written, its end, and the two ways to stop it. */
@@ -45,6 +47,8 @@ export interface ExecutionProcess {
   readonly memoryKilled?: boolean | undefined;
   /** With a memory kill: the highest memory use in bytes its container recorded; null or absent when it recorded none. */
   readonly memoryPeak?: number | null | undefined;
+  /** Once it exited non-zero: whether its container's command wrapper never ended, which is how an image without /bin/sh looks when the engine's own message was lost. */
+  readonly shellMissing?: boolean | undefined;
   /** Asks the process to stop; safe after it ended. */
   terminate(): void;
   /** Ends the process at once; safe after it ended. */
