@@ -2664,6 +2664,54 @@ describe("config check needs an image, not a container runtime", () => {
   }, 120_000);
 });
 
+describe("config check names the runs that need a container runtime or image", () => {
+  const STAGE = "{ id: verify, concurrency: 1, actions: [{ id: note, task: item.criteriaDefined }], exit-gate: [{ task: item.criteriaDefined }] }";
+
+  /** A home whose repository runs base tests on the coordinator; `lines` are the root settings of the container. */
+  async function baseTestsHome(lines: string[]): Promise<string> {
+    const root = await nativeHome([STAGE], { app: { folder: await temporary(), extra: "settings:\n  baseTests: { command: ./base-tests.sh, report: junit.xml }\n" } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const text = (await readFile(entry, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "");
+    await writeFile(entry, text.replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    return root;
+  }
+
+  test("AC-6.1: a run that needs a container and has no runtime is an error in the text and the JSON report, naming the run and the setting", async () => {
+    const root = await baseTestsHome(["image: { reference: example.com/app:1 }"]);
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    expect(text.out).not.toContain("Configuration is valid");
+    expect(text.err).toContain("Error: the base tests of repository app");
+    expect(text.err).toContain("settings.containerRuntime");
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toEqual([expect.stringContaining("the base tests of repository app")]);
+    expect(report.coordinatorContainerErrors[0]).toContain("settings.containerRuntime");
+    expect(report.coordinatorContainerErrors[0]).not.toContain("settings.image");
+  }, 120_000);
+
+  test("AC-6.1: a run that needs a container and has no image is an error naming settings.image", async () => {
+    const root = await baseTestsHome(["containerRuntime: { engine: podman }"]);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(json.code).toBe(EXIT.config);
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toEqual([expect.stringContaining("the base tests of repository app")]);
+    expect(report.coordinatorContainerErrors[0]).toContain("settings.image");
+    expect(report.coordinatorContainerErrors[0]).not.toContain("settings.containerRuntime (engine");
+    expect((await cli("config", "check", "--home", root)).err).toContain("Error: the base tests of repository app");
+  }, 120_000);
+
+  test("AC-6.1: with a runtime and an image every run has its container and the check is valid", async () => {
+    const root = await baseTestsHome(["containerRuntime: { engine: podman }", "image: { reference: example.com/app:1 }"]);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(json.code).toBe(EXIT.ok);
+    expect(JSON.parse(json.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
+  }, 120_000);
+});
+
 describe("doctor container runtime and images", () => {
   const REF = "example.com/app:1";
   const HOST = process.arch === "arm64" ? "linux/arm64" : "linux/amd64";
@@ -2764,6 +2812,34 @@ exit 2
         expect(checks[0]!.fix).toContain(engine);
       }
     }
+  }, 120_000);
+
+  const BASE_TESTS = "settings:\n  baseTests: { command: ./base-tests.sh, report: junit.xml }\n";
+
+  test("AC-6.2: with no container runtime, doctor fails the runtime check and names the runs that need one", async () => {
+    const root = await home({ root: REFERENCE }, undefined, BASE_TESTS);
+    await fakes({});
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("settings.containerRuntime is not set");
+    expect(checks[0]!.detail).toContain("the base tests of repository app");
+    expect(checks[0]!.fix).toContain("settings.containerRuntime");
+  }, 120_000);
+
+  test("AC-6.2: with no runs that need a container and no runtime, doctor has no runtime check", async () => {
+    const root = await home({ root: REFERENCE });
+    await fakes({});
+    expect(await container(root, "container runtime")).toEqual([]);
+  }, 120_000);
+
+  test("AC-6.2: an engine that is not installed fails the runtime check, naming the runs that cannot start", async () => {
+    const root = await home({ root: REFERENCE }, "podman", BASE_TESTS);
+    await fakes({});
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("not installed");
+    expect(checks[0]!.detail).toContain("cannot start");
+    expect(checks[0]!.detail).toContain("the base tests of repository app");
   }, 120_000);
 
   test("AC-3.1: a rootful Podman fails with a rootless fix that does not say to install", async () => {
