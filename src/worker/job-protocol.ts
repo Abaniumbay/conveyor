@@ -173,7 +173,9 @@ export const outputSchema = z.union([
   z.object({ exit: z.number().int(), processLimit: z.number().int().positive().optional(), memoryKilled: z.literal(true).optional(), memoryPeak: z.number().int().positive().optional(), shellMissing: z.literal(true).optional() }).strict(),
 ]);
 
-const commandName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/);
+export const commandName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+-]{0,99}$/);
+/** A host the probe can try: a bare name, no scheme or path. */
+export const probeHost = z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/);
 /**
  * What a preflight probes in a container started like a job's own (its image, resources, network policy and services), over an empty
  * working folder. `timeoutMs` bounds all of it on the worker: what is left is removed when it passes.
@@ -184,7 +186,7 @@ export const preflightRequestSchema = z.object({
   httpsHosts: hosts.nullable(),
   resources,
   commands: z.array(commandName).max(200),
-  hosts: z.array(z.string().regex(/^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,253}[A-Za-z0-9])?$/)).max(100),
+  hosts: z.array(probeHost).max(100),
   /** The harness an agent environment starts, by type; null for a script. */
   harness: z.string().min(1).max(40).nullable(),
   /** The launch the probe runs through: an agent environment's own, or (absent) a script step's. A worker that predates it resets the stream. */

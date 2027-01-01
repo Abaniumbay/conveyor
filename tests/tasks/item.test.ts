@@ -803,6 +803,33 @@ describe("item tools", () => {
       expect(((await tool("item.get", w.deps(), {})).output as { testPlan: { cases: unknown[]; constraints: unknown } }).testPlan).toMatchObject({ cases: [{ id: "AC-1.1", criterionId: "AC-1" }], constraints });
     });
 
+    test("AC-1.1 setTestPlan records needs and a plan without needs stays valid", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      const needs = { commands: [{ command: "dart", cases: ["AC-1.1", "AC-2.1"] }], hosts: [{ host: "pub.dev", cases: ["AC-2.1"] }] };
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1"), kase("AC-2.1", "AC-2")], constraints, needs });
+      expect(parseManagedSections(w.store.getIssue("i1")!.body).sections["test-plan"]).toContain("pub.dev");
+      expect(((await tool("item.get", w.deps(), {})).output as { testPlan: { needs: unknown } }).testPlan.needs).toEqual(needs);
+      await tool("item.setTestPlan", w.deps(), { cases: [kase("AC-1.1", "AC-1"), kase("AC-2.1", "AC-2")], constraints });
+      expect(((await tool("item.get", w.deps(), {})).output as { testPlan: { needs?: unknown } }).testPlan.needs ?? null).toBeNull();
+    });
+
+    test("AC-1.2 setTestPlan refuses a need that names a case not in the plan", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      const cases = [kase("AC-1.1", "AC-1")];
+      await expect(tool("item.setTestPlan", w.deps(), { cases, constraints, needs: { commands: [{ command: "dart", cases: ["AC-1.1", "AC-9.9"] }] } })).rejects.toThrow(/AC-9\.9[\s\S]*dart|dart[\s\S]*AC-9\.9/);
+      await expect(tool("item.setTestPlan", w.deps(), { cases, constraints, needs: { hosts: [{ host: "pub.dev", cases: ["AC-9.9"] }] } })).rejects.toThrow(/pub\.dev[\s\S]*AC-9\.9/);
+      expect(w.store.getIssue("i1")!.body).toBe(body);
+    });
+
+    test("AC-1.3 setTestPlan refuses a need the probe cannot take", async () => {
+      const w = await world(); w.add("i1", 5, { body });
+      const cases = [kase("AC-1.1", "AC-1")];
+      await expect(tool("item.setTestPlan", w.deps(), { cases, constraints, needs: { commands: [{ command: "rm -rf /", cases: ["AC-1.1"] }] } })).rejects.toThrow("rm -rf /");
+      await expect(tool("item.setTestPlan", w.deps(), { cases, constraints, needs: { hosts: [{ host: "https://pub.dev/x", cases: ["AC-1.1"] }] } })).rejects.toThrow("https://pub.dev/x");
+      await expect(tool("item.setTestPlan", w.deps(), { cases, constraints, needs: { commands: [{ command: "dart", cases: [] }] } })).rejects.toThrow("dart");
+      expect(w.store.getIssue("i1")!.body).toBe(body);
+    });
+
     test("setTestPlan refuses an unknown criterion id and names it", async () => {
       const w = await world(); w.add("i1", 5, { body });
       await expect(tool("item.setTestPlan", w.deps(), { cases: [kase("AC-9.1", "AC-9")], constraints })).rejects.toThrow("AC-9");

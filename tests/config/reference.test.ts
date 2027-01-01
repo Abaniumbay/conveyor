@@ -140,6 +140,12 @@ describe("reference configuration", () => {
     const planning = config.plans[0]!.stages.find((stage) => stage.id === "planning")!;
     expect(planning.actions).toMatchObject([{ task: "agent.run", with: { agent: "tara" } }]);
     expect(planning.exitGate.map((gate) => gate.task)).toContain("item.testPlanComplete");
+    // AC-2.5: the planned needs are checked after the plan is complete, before the item enters implementation; a missing need stops, it never reruns the planner.
+    const tasks = planning.exitGate.map((gate) => gate.task);
+    expect(tasks.indexOf("item.needsAvailable")).toBeGreaterThan(tasks.indexOf("item.testPlanComplete"));
+    expect(planning.exitGate.find((gate) => gate.task === "item.needsAvailable")!.onFail).toEqual({ stop: "blocked" });
+    const implementation = config.plans[0]!.stages.find((stage) => stage.id === "implementation")!;
+    expect([...implementation.actions, ...implementation.exitGate].map((entry) => entry.task)).not.toContain("item.needsAvailable");
     expect(config.agents.tara!.tasks).toContain("item.setTestPlan");
     expect(config.agents.tara!.instructions).not.toBe(config.agents.kaveh!.instructions);
   });
