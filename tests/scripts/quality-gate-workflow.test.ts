@@ -27,10 +27,10 @@ async function gateJob(): Promise<{ workflow: Workflow; job: Job; steps: Step[];
 }
 
 describe("quality-gate action in the Check workflow", () => {
-  test("the Tests and typecheck job runs it at one exact release, after the coverage test step", async () => {
+  test("the Tests and typecheck job runs its latest release, after the coverage test step", async () => {
     const { job, steps, index } = await gateJob();
     expect(job.name).toBe("Tests and typecheck");
-    expect(steps[index]!.uses).toBe("Abaniumbay/quality-gate@v2.0.0");
+    expect(steps[index]!.uses).toBe("Abaniumbay/quality-gate@latest");
     const coverage = steps.findIndex((step) => (step.run ?? "").includes("bun test --coverage") && (step.run ?? "").includes("--coverage-reporter=lcov"));
     expect(coverage).toBeGreaterThanOrEqual(0);
     expect(index).toBeGreaterThan(coverage);
