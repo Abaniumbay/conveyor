@@ -14,6 +14,7 @@ import type {
   MergeRefusal,
   ReviewArtifact,
   ReleasesResult,
+  RepositoryContentResult,
   ReviewThreadState,
 } from "../../../codehost/types";
 import { GitHubAdapter, GitHubTransportError } from "../shared/adapter";
@@ -120,6 +121,14 @@ export class GitHubCodeHost implements CodeHost {
   sourceFileUrl(input: { address: string; path: string; headSha: string; line?: number }): string {
     const line = input.line === undefined ? "" : `#L${input.line}`;
     return `https://github.com/${input.address}/blob/${input.headSha}/${input.path.split("/").map(encodeURIComponent).join("/")}${line}`;
+  }
+
+  repositoryVisibility(input: { repository: string }): Promise<"public" | "private"> {
+    return this.github.repositoryVisibility(input.repository);
+  }
+
+  readRepositoryContent(input: { repository: string; path: string; ref: string; maxBytes: number }): Promise<RepositoryContentResult> {
+    return this.github.readRepositoryContent(input.repository, input.path, input.ref, input.maxBytes);
   }
 
   listReleases(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult> {

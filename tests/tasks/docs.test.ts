@@ -4,6 +4,7 @@ import path from "node:path";
 
 import { renderTaskDocs } from "../../scripts/generate-task-docs";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
+import { GITHUB_READ_LIMIT } from "../../src/tasks/github-read";
 import { defineGroup, pass, TaskRegistry } from "../../src/tasks/contract";
 
 describe("docs/tasks.md", () => {
@@ -12,6 +13,16 @@ describe("docs/tasks.md", () => {
     if (actual !== renderTaskDocs(createTaskRegistry())) {
       throw new Error("docs/tasks.md is out of date: run `bun run scripts/generate-task-docs.ts`");
     }
+  });
+
+  test("the github.read row states the limit and the refusals, and the httpsHosts advice names the tool", async () => {
+    const read = async (file: string) => (await readFile(path.join(import.meta.dir, "../..", file), "utf8")).replaceAll(/\s+/g, " ");
+    const row = (await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8")).split("\n").find((line) => line.startsWith("| `github.read`"))!.replaceAll(/\s+/g, " ");
+    expect(row).toContain(`${GITHUB_READ_LIMIT} bytes`);
+    for (const word of ["binary", "private", "does not exist"]) expect(row).toContain(word);
+    const configuration = await read("docs/configuration.md");
+    const advice = configuration.slice(configuration.indexOf("`httpsHosts` is a whitelist"), configuration.indexOf("leave it out") + 200);
+    expect(advice).toContain("`github.read`");
   });
 
   test("AC-48.1: the todo.set reference describes the optional positive-integer weight", async () => {

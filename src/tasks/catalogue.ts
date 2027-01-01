@@ -13,6 +13,7 @@ import { itemGroup } from "./item";
 import { itemNotesGroup } from "./item-notes";
 import { legacyGroup } from "./legacy";
 import { operatorGroup } from "./operator";
+import { githubGroup } from "./github-read";
 import { releaseGroup } from "./release";
 import { scriptGroup } from "./script";
 import { todoGroup } from "./todo";
@@ -38,6 +39,7 @@ const NATIVE_GROUPS: TaskGroup<TaskDeps>[] = [
   conversationGroup,
   todoGroup,
   releaseGroup,
+  githubGroup,
   scriptGroup,
   operatorGroup,
 ];
