@@ -13,3 +13,10 @@ describe("the end of a job, as the coordinator parses it", () => {
     expect(outputSchema.safeParse({ exit: 0, memoryKilled: true, memoryPeak: 1.5 }).success).toBe(false);
   });
 });
+
+describe("the end of a job that found no shell", () => {
+  test("AC-1.1: shellMissing is the literal true next to an exit and is refused as false", () => {
+    expect(outputSchema.parse({ exit: 1, shellMissing: true })).toEqual({ exit: 1, shellMissing: true });
+    expect(outputSchema.safeParse({ exit: 1, shellMissing: false }).success).toBe(false);
+  });
+});

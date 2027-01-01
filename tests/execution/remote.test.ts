@@ -506,6 +506,17 @@ describe("a step on a worker that reuses its result", () => {
   });
 });
 
+describe("a step on a worker whose container's command wrapper never ended", () => {
+  test("AC-1.1: a silent exit 1 is a missing /bin/sh and any other failure stays the script's own, through the worker's end message", async () => {
+    const silent = await world();
+    const missing = await silent.run("cat > /dev/null; exit 1").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message }));
+    expect(JSON.stringify(missing)).toContain("has no shell (/bin/sh)");
+    const loud = await world();
+    const own = await loud.run("cat > /dev/null; echo broken >&2; exit 1").then(resultOf, (error: Error) => ({ kind: error.constructor.name, message: error.message }));
+    expect(JSON.stringify(own)).not.toContain("has no shell");
+  });
+});
+
 describe("a step on a worker whose container was killed for memory", () => {
   const FAILED = `cat > /dev/null; printf '{"outcome":"failure","summary":"bad","reason":"two tests failed"}'`;
   const CRASH = "cat > /dev/null; echo broken >&2; exit 3";
