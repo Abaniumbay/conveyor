@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -6,6 +7,8 @@ import { ContainerSetupError, type AgentContainer } from "../../../src/isolation
 import { resolveFilesystemPath } from "../../../src/core/paths";
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
 import { runCodex } from "../../../src/plugins/codex/codex";
+import { runCodexSteering } from "../../../src/plugins/codex/codex-steering";
+import { runCodexCheck } from "../../../src/plugins/codex/codex-check";
 import { commandOf } from "../../support/container-command";
 import { chatgptRecord, writeLogin } from "../../support/codex-login";
 import { fakeEngines, IMAGE, mountsOf, valueOf } from "../../support/fake-container-engine";
@@ -50,6 +53,59 @@ echo '{"type":"thread.started","thread_id":"t1"}'`);
     // The schema and the result directory are the only parts of the artifacts the container is given besides its own home and scratch.
     expect(mountsOf(argv).some((mount) => mount.target === resolveFilesystemPath(path.join(artifacts, "container-output")) && !mount.readOnly)).toBe(true);
     expect(await fake.bwrap()).toBe("");
+  });
+
+  test("AC-1.2: the Operator's Codex launch starts in the container too, and reports what the engine printed", async () => {
+    const fake = await fakeEngines(cleanups);
+    const base = await shortTemporaryDirectory("cv-cds-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
+    cleanups.push(() => rm(base, { recursive: true, force: true }));
+    const [workspace, artifacts, tools, codexHome] = ["ws", "artifacts/run", "tools", "codex-home"].map((name) => path.join(base, name)) as [string, string, string, string];
+    await Promise.all([workspace, artifacts, tools, codexHome].map((directory) => mkdir(directory, { recursive: true })));
+    const codex = path.join(tools, "codex");
+    await writeFile(codex, `#!/bin/sh\ntouch "${base}/ran-on-host"\n`);
+    await chmod(codex, 0o755);
+    await fake.behave(`echo '{"type":"item.completed","item":{"type":"agent_message","text":"the report"}}'`);
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+    const result = await runCodexSteering({
+      command: codex, workspace, artifactsDirectory: artifacts, prompt: "go", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: codex, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome }, egress: { httpsHosts: [] }, container,
+    });
+    expect(result.summary).toBe("the report");
+    const runs = await fake.runs();
+    expect(runs).toHaveLength(1);
+    const argv = runs[0]!;
+    expect(argv[argv.indexOf("--env-file") + 2]).toBe(IMAGE);
+    expect(commandOf("podman", argv.slice(argv.indexOf("--env-file") + 3))[0]).toBe(resolveFilesystemPath(codex));
+    expect(mountsOf(argv)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: true });
+    expect(await fake.bwrap()).toBe("");
+    expect(existsSync(path.join(base, "ran-on-host"))).toBe(false);
+  });
+
+  test("AC-3.2: a legacy verifier check starts in the container, read-only, and its result is read from the directory the container writes", async () => {
+    const fake = await fakeEngines(cleanups);
+    const base = await shortTemporaryDirectory("cv-cdk-", { visibleInSandbox: true, socketPath: "artifacts/run/net/relay.sock" });
+    cleanups.push(() => rm(base, { recursive: true, force: true }));
+    const [workspace, artifacts, tools, codexHome] = ["ws", "artifacts/run", "tools", "codex-home"].map((name) => path.join(base, name)) as [string, string, string, string];
+    await Promise.all([workspace, artifacts, tools, codexHome].map((directory) => mkdir(directory, { recursive: true })));
+    const codex = path.join(tools, "codex");
+    await writeFile(codex, `#!/bin/sh\ntouch "${base}/ran-on-host"\n`);
+    await chmod(codex, 0o755);
+    await fake.behave(`out=""; previous=""
+for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$argument"; done
+echo '{"version":1,"decision":"pass","status":"approved","reason":null,"evidence":["seen"],"requiredFixes":[],"criteria":[]}' > "$out"
+echo '{"type":"thread.started","thread_id":"t1"}'`);
+    const container: AgentContainer = { engine: "podman", image: { reference: IMAGE, pull: "missing" }, graceMs: 30_000, readyTimeoutMs: 30_000, stateLocations: [resolveFilesystemPath(path.join(base, "artifacts"))] };
+    const result = await runCodexCheck({
+      command: codex, workspace, artifactsDirectory: artifacts, prompt: "check", sandbox: "read-only", automaticApprovals: false,
+      mcp: { command: codex, args: ["mcp"] }, env: { ...defaultRunVariables(), CODEX_HOME: codexHome }, egress: { httpsHosts: [] }, container,
+    });
+    expect(result.decision).toBe("pass");
+    const runs = await fake.runs();
+    expect(runs).toHaveLength(1);
+    expect(runs[0]![runs[0]!.indexOf("--env-file") + 2]).toBe(IMAGE);
+    expect(mountsOf(runs[0]!)).toContainEqual({ source: resolveFilesystemPath(workspace), target: "/workspace", readOnly: true });
+    expect(await fake.bwrap()).toBe("");
+    expect(existsSync(path.join(base, "ran-on-host"))).toBe(false);
   });
 
   /** A Codex run in a container whose engine answers a valid result; `login` is the service's login record, `variables` the run's own. */

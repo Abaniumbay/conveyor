@@ -22,6 +22,7 @@ import { agentEgressFor } from "../../isolation/agent-egress";
 import { protectedServiceLocations, resolveToolchainPaths } from "../../isolation/toolchain-paths";
 import { resolveFilesystemPath } from "../../core/paths";
 import { printJson, type Command, type CommandContext } from "../command";
+import { coordinatorRuns } from "../../config/coordinator-runs";
 import { inspectSandboxedScriptSteps } from "./config";
 import type { EnvironmentSummary } from "../../environment/summary";
 import { control, serviceRunning } from "../control-client";
@@ -442,18 +443,34 @@ function printable(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`));
 }
 
+/** Nothing runs without isolation: the runs that start on the coordinator need the engine. */
+function missingRuntimeChecks(needing: string[]): DoctorCheck[] {
+  if (needing.length === 0) return [];
+  return [{
+    name: "container runtime", status: "fail", detail: `settings.containerRuntime is not set, and these runs start in a container on the coordinator: ${needing.join("; ")}`,
+    fix: "set settings.containerRuntime (engine docker or podman) in the root settings",
+  }];
+}
+
+/** A runtime that cannot be used stops every run that starts on the coordinator: the check names them. */
+function detailNaming(check: DoctorCheck, needing: string[]): string {
+  if (check.status !== "fail" || needing.length === 0) return check.detail;
+  return `${check.detail}; these runs start in a container on the coordinator and cannot start: ${needing.join("; ")}`;
+}
+
 /** The container runtime and each configured image; nothing unless a root containerRuntime is configured: the images of runs are prepared by the workers. */
 async function containerChecks(config: ConveyorConfig, timeoutMs: number): Promise<DoctorCheck[]> {
   const runtime = config.settings.containerRuntime;
   const images = configuredImages(config);
-  if (!runtime) return [];
+  const needing = coordinatorRuns(config).map((run) => run.label);
+  if (!runtime) return missingRuntimeChecks(needing);
   const secrets = config.secrets ?? [];
   // Only the dynamic text is redacted: statuses and the fixed check names must stay what the CLI reads.
   const hide = (text: string) => redactSecrets(text, secrets);
   const checks: DoctorCheck[] = [];
   if (runtime) {
     const check = await containerRuntimeCheck(runtime.engine, timeoutMs);
-    checks.push({ ...check, detail: hide(check.detail), ...(check.fix ? { fix: hide(check.fix) } : {}) });
+    checks.push({ ...check, detail: hide(detailNaming(check, needing)), ...(check.fix ? { fix: hide(check.fix) } : {}) });
   }
   const host = hostPlatform();
   for (const [reference, variants] of images) {

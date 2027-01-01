@@ -8,6 +8,7 @@ settings:
   feedbackCycles: 2
   labelPrefix: conveyor
   image: { reference: example.com/work:1 }
+  containerRuntime: { engine: podman }
 
 sources:
   github:

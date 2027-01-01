@@ -18,6 +18,9 @@ import { verifierToolGrant } from "../mcp/tools";
 import type { EgressInput } from "../isolation/run-network";
 import { resolveRunAccess } from "../config/run-access";
 import { agentEgressFor } from "../isolation/agent-egress";
+import { ContainerSetupError } from "../isolation/agent-container";
+import { coordinatorContainer, mcpContextFile } from "../isolation/coordinator-container";
+import { InfrastructureError } from "../tasks/contract";
 import type { CheckRunInput, CheckRunResult, Harness, HarnessMcpConfiguration, HarnessRunInput } from "../harness/types";
 import { runJsonProcess, runProcess } from "../runner/json-process";
 import { EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "../runner/result";
@@ -131,6 +134,18 @@ async function evidenceScript(
   }
 }
 
+/**
+ * A run that could not get its container (no runtime or image, the engine missing or silent, the image not preparable) is
+ * an infrastructure error that names the cause, not a harness that ran and failed: it never falls through to another agent.
+ */
+function asInfrastructure(error: unknown): unknown {
+  for (let link: unknown = error, depth = 0; link instanceof Error && depth < 8; link = link.cause, depth++) {
+    if (link instanceof InfrastructureError) return link;
+    if (link instanceof ContainerSetupError) return new InfrastructureError(link.message, { cause: error });
+  }
+  return error;
+}
+
 export class ConfiguredStageRuntime implements PipelineDependencies {
   readonly #harnesses: Record<string, Harness>;
   readonly #jsonProcess: typeof runJsonProcess;
@@ -174,6 +189,17 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
     const { httpsHosts } = resolveRunAccess(this.config, { repositoryId: this.context.repository.id, stageId, agentId });
     const egress = agentEgressFor(this.config, this.context.repository.id, { ...runner, resolvedHttpsHosts: httpsHosts, sandboxed });
     return egress ? { egress } : {};
+  }
+
+  /**
+   * The container and network route of a legacy agent or verifier run. It starts in a container on the coordinator; without a
+   * runtime and an image the run fails here and starts nothing.
+   */
+  private legacyLaunch(runner: { controlPlaneHosts?: string[] | undefined }, agentId: string, stageId: string, label: string, mcpArgs: readonly string[]) {
+    const container = coordinatorContainer(this.config, { repositoryId: this.context.repository.id, stageId }, {
+      label, signal: this.signal, mcpContext: mcpContextFile(mcpArgs),
+    });
+    return { container, ...this.egressInput(runner, agentId, stageId, true) };
   }
 
   private configuredStatuses(stageId: string): {
@@ -317,7 +343,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
               agent.workspaceAccess === "read-only" ? "read-only" : runner.sandbox ?? "read-only",
             automaticApprovals: runner.automaticApprovals ?? false,
             mcp: lease.configuration,
-            ...this.egressInput(runner, stage.run.agent, stage.id, harness.profile.relayAlways),
+            ...this.legacyLaunch(runner, stage.run.agent, stage.id, `The legacy agent stage ${stage.id}`, lease.configuration.args),
             interruptGraceMs: this.config.settings.interruptGraceMs,
             ...(this.signal ? { signal: this.signal } : {}),
             onEvent: (event) => {
@@ -358,7 +384,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         runId,
         `${displayName(stage.id)} ${stage.run.type === "script" ? "script" : "runner"} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-      throw error;
+      throw asInfrastructure(error);
     }
   }
 
@@ -452,7 +478,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         automaticApprovals: false,
         mcp: lease.configuration,
         ...agentRunVariables(this.config, { runId, repositoryId: this.context.repository.id, itemId: String(issue.id), stageId: context.stageId, agentId: definition.verifier }),
-        ...this.egressInput(runner, definition.verifier, context.stageId, harness.profile.relayAlways),
+        ...this.legacyLaunch(runner, definition.verifier, context.stageId, `The legacy verifier check ${checkId}`, lease.configuration.args),
         interruptGraceMs: this.config.settings.interruptGraceMs,
         ...(this.signal ? { signal: this.signal } : {}),
         onEvent: (event) => {
@@ -494,7 +520,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         runId,
         `${phase === "enter" ? "Entry" : "Exit"} verifier could not complete: ${concise(error instanceof Error ? error.message : String(error), 700)}`,
       );
-      throw error;
+      throw asInfrastructure(error);
     } finally {
       await lease?.close();
     }

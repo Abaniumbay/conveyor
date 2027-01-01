@@ -122,6 +122,40 @@ export class CodexRunnerError extends Error {
   }
 }
 
+/**
+ * What a container changes in a Codex launch. Its network is the run network's holder: without a policy it only has empty
+ * allowlists, and the relay still hosts the login. The container has a private tmp of its own.
+ */
+export function codexContainerLaunch(container: AgentContainer | undefined, sandbox: string, egress: EgressInput | undefined) {
+  return {
+    egress: egress ?? (container ? { httpsHosts: [] } : undefined),
+    privateTmp: !container && sandbox === "danger-full-access",
+    container,
+  };
+}
+
+/**
+ * Supervises a run's process, then closes everything the run held. A container that may still run must not look finished:
+ * its removal failure is the run's failure.
+ */
+export async function superviseCodexRun(
+  supervise: () => Promise<SupervisedExit>,
+  prepared: Pick<PreparedExecution, "close"> | null,
+  cleanup: Parameters<typeof cleanupCodexRun>[0],
+): Promise<{ exit: SupervisedExit; cleanupError: string | undefined }> {
+  let exit: SupervisedExit;
+  let cleanupError: string | undefined;
+  let removal: Error | undefined;
+  try {
+    exit = await supervise();
+  } finally {
+    removal = await removalFailure(prepared);
+    cleanupError = await cleanupCodexRun(cleanup);
+  }
+  if (removal) throw withCleanupError(removal, cleanupError);
+  return { exit, cleanupError };
+}
+
 /** Completes every resource cleanup, retaining failures for the completed run's result or log. */
 export async function cleanupCodexRun(options: {
   artifactsDirectory: string;

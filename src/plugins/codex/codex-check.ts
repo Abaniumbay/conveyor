@@ -7,20 +7,36 @@ import { z } from "zod";
 
 import { resolveFilesystemPath, resolvePathEnvironment } from "../../core/paths";
 import { localBackend } from "../../execution/local";
-import { superviseProcess, type SupervisedExit } from "../../execution/supervise";
+import { superviseProcess } from "../../execution/supervise";
 import type { ExecutionProcess, PreparedExecution } from "../../execution/types";
 import { prepareCodexRun, type CodexRoute } from "./routing";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { codexJob } from "./launch";
+import { assertContainerStarted, type AgentContainer } from "../../isolation/agent-container";
 import {
   CodexRunnerError,
   cleanupCodexRun,
+  codexContainerLaunch,
+  superviseCodexRun,
   withCleanupError,
   type CodexErrorKind,
 } from "./codex";
 import { EMPTY_USAGE } from "../../runner/result";
 import { writeOutputSchema } from "../../runner/output-schemas";
 import type { CheckRunInput, CheckRunResult } from "../../harness/types";
+
+/** The container sees none of the artifacts directory: the result is written to a directory of its own that is mounted. */
+async function resultDirectory(artifactsDirectory: string, container: AgentContainer | undefined): Promise<string> {
+  if (!container) return artifactsDirectory;
+  const directory = path.join(artifactsDirectory, "container-output");
+  await mkdir(directory, { recursive: true });
+  return directory;
+}
+
+/** A container is given the schema it reads and the directory it writes its result to. */
+function containerFiles(container: AgentContainer | undefined, schemaFile: string, outputDirectory: string): { readable?: string[]; resultDirectory?: string } {
+  return container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {};
+}
 
 export type CodexCheckInput = CheckRunInput;
 export type CodexCheckRunResult = CheckRunResult;
@@ -178,8 +194,9 @@ export async function runCodexCheck(
     writableRoots: (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath),
   };
   const scratch = await acquireScratch(input.temporaryDirectory);
+  const outputDirectory = await resultDirectory(artifactsDirectory, input.container);
   const outputFile = path.join(
-    artifactsDirectory,
+    outputDirectory,
     `codex-check-${randomUUID()}.json`,
   );
   const startedAt = performance.now();
@@ -190,7 +207,8 @@ export async function runCodexCheck(
   let promoteAuth = true;
   try {
     schemaFile = await writeOutputSchema(artifactsDirectory, "check");
-    const codex = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress });
+    const launch = codexContainerLaunch(input.container, runInput.sandbox, runInput.egress);
+    const codex = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: launch.egress, containerized: Boolean(input.container) });
     route = codex.route;
     promoteAuth = codex.promoteAuth;
     const environment = codex.environment;
@@ -215,8 +233,7 @@ export async function runCodexCheck(
       artifactsDirectory,
       programVariables: input.programVariables,
       route,
-      egress: runInput.egress,
-      privateTmp: runInput.sandbox === "danger-full-access",
+      ...launch,
       filesystem: {
         command: input.command,
         env: resolvedEnvironment,
@@ -226,6 +243,7 @@ export async function runCodexCheck(
         scratch: scratch.path,
         writableGit: runInput.sandbox !== "read-only",
         writable: runInput.sandbox !== "read-only" ? [workspace, ...runInput.writableRoots] : [],
+        ...containerFiles(input.container, schemaFile, outputDirectory),
         runtime: [input.mcp.command],
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
@@ -258,15 +276,15 @@ export async function runCodexCheck(
   });
   const stderrPromise = new Response(child.stderr).text();
 
-  let exit: SupervisedExit;
-  let cleanupError: string | undefined;
-  try {
-    exit = await superviseProcess(child, input);
-    // Descendants may outlive the child and keep the pipes open; end them once a stop was requested.
-    if (exit.timedOut || exit.interrupted) child.kill();
-  } finally {
-    cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
-  }
+  const { exit, cleanupError } = await superviseCodexRun(
+    async () => {
+      const ended = await superviseProcess(child, input);
+      // Descendants may outlive the child and keep the pipes open; end them once a stop was requested.
+      if (ended.timedOut || ended.interrupted) child.kill();
+      return ended;
+    },
+    prepared, { artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth },
+  );
   const { exitCode, timedOut, interrupted } = exit;
   const [{ raw, invalidLine }, stderr] = await Promise.all([
     stdoutPromise,
@@ -275,6 +293,8 @@ export async function runCodexCheck(
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
 
+  // A container that could not start is an infrastructure error, not a harness that ran and failed.
+  assertContainerStarted(prepared.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => withCleanupError(error, cleanupError));
   if (timedOut) {
     throw withCleanupError(new CodexRunnerError(
       `Codex verifier timed out after ${input.timeoutMs}ms${failureDetail ? `: ${failureDetail}` : ""}`,

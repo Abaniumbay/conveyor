@@ -21,9 +21,7 @@ import { containerGrantMounts } from "../isolation/container-grants";
 import { assertServiceUser } from "../isolation/container-launch";
 import { packageCacheMount } from "../isolation/package-cache";
 import { PROXY_VARIABLES } from "../isolation/sandbox";
-import { scriptFilesystemPlan, type ScriptFilesystemOptions } from "../isolation/script-filesystem";
 import { removeScriptDirectories, startScriptConfinement, type ConfinedScript, type ScriptConfinement, type ScriptDirectories, type RemotePlacement } from "../isolation/script-launch";
-import { findBubblewrap } from "../isolation/script-network";
 import { assertNoHostTmpWritableRoots } from "../isolation/scratch";
 import { overlaps, protectedServiceLocations } from "../isolation/toolchain-paths";
 import { DEFAULT_SCRIPT_INTERPRETER } from "../self";
@@ -97,27 +95,6 @@ function resolveSetup(options: SetupOptions & { env: Record<string, string> }) {
 }
 
 type ResolvedSetup = ReturnType<typeof resolveSetup>;
-
-/** The roles of the step's Bubblewrap filesystem. */
-function sandboxFilesystem(options: SetupOptions, setup: ResolvedSetup, directories: Omit<ScriptDirectories, "network">): ScriptFilesystemOptions {
-  const { folder, script, interpreter, planEnv, access, protectedLocations, ancestors, enclosing, root } = setup;
-  return {
-    // `[]` executes the script itself: the plan wants a command, so it gets the script and the launch drops the duplicate argument.
-    interpreter: interpreter.length === 0 ? [script] : interpreter,
-    script,
-    env: planEnv,
-    ...(options.workspace ? { workspace: options.workspace } : { repository: options.repositoryFolder }),
-    artifacts: directories.directory,
-    home: directories.home,
-    scratch: directories.scratch,
-    // The working folder is writable, as it is for a script on the host; the other roots are the configured ones that exist.
-    writable: [folder, ...access.writableRoots.filter((writable) => existsSync(writable))],
-    readableFiles: (options.readableFiles ?? []).map((declared) => path.resolve(folder, declared)),
-    toolchain: access.toolchainPaths,
-    protectedLocations: protectedLocations.filter((location) => !ancestors.includes(location) && !enclosing.includes(location)),
-    configurationFolders: [root],
-  };
-}
 
 /** The protected files inside the working folder of a container launch. Throws when the folder itself would expose the service's state. */
 function hiddenInWorkingFolder(options: SetupOptions, at: ResolvedSetup, locations: readonly string[]): string[] {
@@ -199,24 +176,18 @@ function remotePlacement(options: SandboxedScriptOptions): RemotePlacement | und
  */
 export async function confinedScriptJob(options: SandboxedScriptOptions): Promise<ScriptConfinement> {
   const { config } = options;
-  // The base tests of a change run here, in a container where the coordinator has an engine and in Bubblewrap where it has none.
-  const image = options.here && !config.settings.containerRuntime ? undefined : resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
+  // The base tests of a change run here too, in a container: without a runtime or an image they do not run at all.
+  const image = resolveStepImage(config, { repositoryId: options.repositoryId, stageId: options.stageId }, { settings: options.step });
   const key = createHash("sha256").update(options.instanceKey).digest("hex").slice(0, 12);
   const directory = path.join(config.settings.artifacts, `script-${key}`);
   const directories: ScriptDirectories = {
     directory, network: path.join(config.settings.artifacts, `script-net-${key}`), home: path.join(directory, "home"), scratch: path.join(directory, "scratch"),
   };
   const remote = remotePlacement(options);
-  if (!image && !options.here) throw new Error(NO_IMAGE);
+  if (options.here && !config.settings.containerRuntime) throw new Error("the base tests start in a container on the coordinator, but settings.containerRuntime is not set: set it (engine docker or podman) in the root settings");
+  if (!image) throw new Error(options.here ? "the base tests start in a container on the coordinator, but no image applies to them: set settings.image at the root or the repository" : NO_IMAGE);
   await removeScriptDirectories(directories);
   await mkdir(config.settings.artifacts, { recursive: true });
-  if (!image) {
-    const setup = resolveSetup(options);
-    return {
-      confinement: "sandbox", folder: setup.folder, directories, egress: setup.egress,
-      filesystem: sandboxFilesystem(options, setup, directories), runsScriptItself: setup.interpreter.length === 0,
-    };
-  }
   // Workers have their own engine.
   const runtime = remote ? { engine: "podman" as const } : config.settings.containerRuntime;
   if (!runtime) throw new Error("settings.image is set but settings.containerRuntime is not: set settings.containerRuntime (engine docker or podman) in the root settings");
@@ -246,7 +217,7 @@ export async function confinedScriptJob(options: SandboxedScriptOptions): Promis
 /**
  * Resolves a confined step and sets up its launch on this host. Throws, before anything runs, when the
  * confinement cannot be built: an unreadable declared file, a grant that exposes the service's own state, a
- * missing interpreter, Bubblewrap missing from the script's PATH.
+ * missing interpreter, a container engine or image that cannot be set up.
  */
 export async function startSandboxedScript(options: SandboxedScriptOptions): Promise<ConfinedScript> {
   return startScriptConfinement(await confinedScriptJob(options));

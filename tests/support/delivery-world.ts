@@ -14,7 +14,8 @@ import { parse, stringify } from "yaml";
 import type { CiChange, CiProvider, CiRun, CiTestReport, CiTestReportLocator } from "../../src/app/ci-provider";
 import { ConveyorService } from "../../src/app/service";
 import { gateRoots } from "../../src/gates/files";
-import { GateRuntime } from "../../src/gates/runtime";
+import { InProcessGates } from "./in-process-gates";
+import { hostContainerBackend } from "./host-container-backend";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { loadConfig } from "../../src/config/load";
@@ -396,6 +397,8 @@ async function writeConfiguration(root: string, directory: string, repository: u
         ...(options.interruptGrace === undefined ? {} : { interruptGrace: options.interruptGrace }),
         // Every agent run goes to a worker and needs an image; the harness here is a fake that never starts one.
         image: { reference: "example.com/app:1" },
+        // The runs that start on the coordinator (the Operator, the gates) need an engine; the gates here are in-process and the harness a fake.
+        containerRuntime: { engine: "podman" },
         ...options.settings,
       },
       ...(options.managedWebhook || options.steering
@@ -870,7 +873,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
     const built = new ConveyorService(config, forStore, observed as never, {
       plugins,
       harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
-      codeHosts: new CodeHostRegistry().register("github", host), gates: new GateRuntime({ roots: gateRoots(root), timeoutMs: 10_000 }),
+      codeHosts: new CodeHostRegistry().register("github", host), gates: new InProcessGates(gateRoots(root)), execution: hostContainerBackend,
       ...(options.waitEvents ? { waitEvents: options.waitEvents } : {}),
     });
     if (!options.publicLifecycle) {
