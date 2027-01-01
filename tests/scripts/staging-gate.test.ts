@@ -27,10 +27,13 @@ describe("staging gate scenarios", () => {
 
   test("a failing CI check passes only with one send-back, its error line and one attempt", () => {
     const check = scenario("ci-fails").check;
-    const good = outcome({ why: "It had been sent back with:\nERROR: staging scenario: x", transitions: [sentBack, stopped] });
+    const recorded = { ...stopped, reason: "The same required CI failure repeated.\nCI (https://ci/x):\nERROR: staging scenario: round 2" };
+    const good = outcome({ why: "The cause is not known.", transitions: [sentBack, recorded] });
     expect(check(good)).toEqual([]);
     expect(check({ ...good, ciAttempts: 2 })).toEqual(["the CI run has 2 attempts, not 1"]);
-    expect(check({ ...good, transitions: [sentBack, sentBack, stopped] })).toEqual(["CI did not send it back exactly once"]);
+    expect(check({ ...good, transitions: [sentBack, sentBack, recorded] })).toEqual(["CI did not send it back exactly once"]);
+    const inWhyOnly = outcome({ why: "It had been sent back with:\nERROR: staging scenario: x", transitions: [sentBack, { ...stopped, reason: "x" }] });
+    expect(check(inWhyOnly)).toEqual([`the recorded stop reason does not show "ERROR: staging scenario"`]);
     expect(check({ ...good, state: "done" })).toContain("the item was merged although its CI check fails");
   });
 });

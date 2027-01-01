@@ -42,6 +42,16 @@ describe("docs/release-testing.md", () => {
     expect(operator).toContain(CLEARS_ERROR_LINE);
   });
 
+  test("AC-3.1: scenario 5 passes on the recorded stop reason's ERROR line", async () => {
+    const row = (await rows()).find((entry) => entry.number === 5)!;
+    const passes = row.passes.replace(/\s+/g, " ");
+    expect(passes).toContain("recorded stop reason");
+    expect(passes).toContain("`ERROR:`");
+    expect(passes).toContain("rewrites the why in its own words");
+    expect(passes).toContain("once");
+    expect(passes).toContain("one attempt");
+  });
+
   test("AC-20.2 each new id is in SCENARIOS once and in the table once", async () => {
     for (const id of NEW_IDS) {
       expect(SCENARIOS.filter((scenario) => scenario.id === id)).toHaveLength(1);

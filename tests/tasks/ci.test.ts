@@ -563,6 +563,21 @@ describe("ci.passed", () => {
       expect(details.requiredFixes).toHaveLength(3);
       expect(details.evidence).toHaveLength(3);
     });
+
+    test("AC-1.1: the stop then shows the current head's error block for every failed check", async () => {
+      const { attempt, runFor } = await sequence();
+      await attempt("first", "head1", [runFor("Tests", "failed", "EARLIER-ONLY context line\n##[error] creates a widget", "head1"), runFor("Lint", "failed", "##[error] renders a card", "head1")]);
+      const stop = await attempt("second", "head2", [runFor("Tests", "failed", "CURRENT-ONLY context line\n##[error] creates a widget", "head2"), runFor("Lint", "failed", "##[error] renders a table", "head2")]);
+      expect(stop.route).toEqual({ stop: "needs-intervention" });
+      const message = stop.message;
+      expect(message.startsWith("The same required CI failure repeated.")).toBe(true);
+      const correction = message.indexOf("An earlier correction at head1");
+      expect(correction).toBeGreaterThan(message.indexOf("- Tests (https://ci/Tests/head2):"));
+      expect(message.slice(correction)).toContain("\nTests (https://ci/Tests/head2):\nCURRENT-ONLY context line\n##[error] creates a widget");
+      expect(message.slice(correction)).toContain("\nLint (https://ci/Lint/head2):\n##[error] renders a table");
+      expect(message).not.toContain("EARLIER-ONLY context line");
+      expect(message).not.toContain("renders a card");
+    });
   });
 
   test("does not stop as a repeat when only the printed error differs behind an identical echoed script", async () => {
@@ -1227,7 +1242,8 @@ describe("a cancelled run through the stage executor", () => {
 
     const outcome = await executor.execute({ issueId: "i1", pipeline, stageId: "implementation", baseContext, deps: w.deps });
     const stopped = outcome as Extract<typeof outcome, { kind: "stopped" }>;
-    expect(stopped.reason.match(/https:\/\/ci\/Tests/g)).toHaveLength(1);
+    // Once in the failed-checks list, once in the check's error block.
+    expect(stopped.reason.match(/https:\/\/ci\/Tests/g)).toHaveLength(2);
     const stopReason = stopped.reason;
     expect(outcome).toMatchObject({
       kind: "stopped", state: "needs-intervention",
