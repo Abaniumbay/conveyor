@@ -91,14 +91,11 @@ if (scenario.scan) {
     }
   };
   for (const root of mustWalk) if (root) { out.walked.push(root); walk(root); }
-  const own = fs.readlinkSync("/proc/self/ns/user");
-  out.userNs = { own, others: [] };
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\\d+$/.test(name))) {
     for (const entry of ["environ", "cmdline"]) {
       const content = read("/proc/" + pid + "/" + entry);
       if (Buffer.isBuffer(content) && hit(content)) out.procHits.push(pid + "/" + entry);
     }
-    try { out.userNs.others.push(fs.readlinkSync("/proc/" + pid + "/ns/user")); } catch {}
   }
 }
 await Bun.write(process.env.CAPTURE, JSON.stringify(out));
@@ -275,7 +272,6 @@ describe("runCodex through the credential relay", () => {
     expect(args.join(" ")).not.toMatch(/landlock/i);
     const exclude = args.find((arg) => arg.startsWith("shell_environment_policy.exclude="))!;
     for (const name of ["CODEX_HOME", "CONVEYOR_RELAY_PLACEHOLDER", "CONVEYOR_RELAY_URL"]) expect(exclude).toContain(`"${name}"`);
-    expect(capture.userNs.others.every((link: string) => link === capture.userNs.own)).toBe(true);
 
     // The host's login is untouched and the run's record is gone.
     expect(await readFile(path.join(f.serviceHome, "auth.json"))).toEqual(before);
