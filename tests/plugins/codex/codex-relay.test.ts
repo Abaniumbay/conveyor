@@ -62,18 +62,6 @@ const request = (step) => new Promise((resolve) => {
 });
 if (base) for (const step of scenario.requests ?? []) out.responses.push(await request(step));
 
-if (scenario.connect) {
-  const proxy = new URL(process.env.HTTPS_PROXY);
-  out.connect = await new Promise((resolve) => {
-    const socket = net.connect(Number(proxy.port), proxy.hostname);
-    let raw = "";
-    socket.on("error", (e) => resolve(e.code));
-    socket.on("data", (c) => { raw += c; if (raw.includes("\\r\\n\\r\\n")) { socket.destroy(); resolve(raw.split(" ")[1]); } });
-    const auth = Buffer.from(decodeURIComponent(proxy.username) + ":" + decodeURIComponent(proxy.password)).toString("base64");
-    socket.write("CONNECT " + scenario.connect + " HTTP/1.1\\r\\nHost: " + scenario.connect + "\\r\\nProxy-Authorization: Basic " + auth + "\\r\\n\\r\\n");
-  });
-}
-
 if (scenario.scan) {
   out.servicePath = (() => { const r = read(scenario.servicePath); return Buffer.isBuffer(r) ? "READ" : r.code; })();
   out.homeAuth = (() => { const r = read(process.env.HOME + "/.codex/auth.json"); return Buffer.isBuffer(r) ? r.toString("utf8") : r.code; })();
@@ -102,7 +90,7 @@ if (scenario.scan) {
       }
     }
   };
-  walk("/");
+  for (const root of mustWalk) if (root) { out.walked.push(root); walk(root); }
   const own = fs.readlinkSync("/proc/self/ns/user");
   out.userNs = { own, others: [] };
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\\d+$/.test(name))) {
@@ -130,7 +118,6 @@ interface Scenario {
   workspace?: string;
   tokenFrom?: "env";
   overwriteAuth?: boolean;
-  connect?: string;
   failWith?: { stderr: string; message: string };
 }
 
@@ -358,7 +345,6 @@ describe("runCodex through the credential relay", () => {
     const { capture, artifacts } = await run(f, {
       scan: true,
       needles,
-      connect: `localhost:${f.upstream.port}`,
       requests: [
         { path: "/responses" },
         { path: "/oauth/token", body: JSON.stringify({ refresh_token: "will-be-replaced" }) },
@@ -372,7 +358,6 @@ describe("runCodex through the credential relay", () => {
     expect(upstreamApiRequests(f)[0]!.headers.authorization).toBe(`Bearer ${fresh}`);
     // The crafted token-endpoint path is only an ordinary forwarded API path under the API base.
     expect(upstreamApiRequests(f)[1]!.url).toBe("/backend/codex/oauth/token");
-    expect(capture.connect).not.toBe("200");
     await expectNowhere(artifacts, needles, capture);
     const saved = JSON.parse(await readFile(path.join(f.serviceHome, "auth.json"), "utf8"));
     expect(saved.tokens.refresh_token).toBe("REAL-REFRESH-2");

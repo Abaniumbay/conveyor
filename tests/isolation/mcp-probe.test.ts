@@ -180,4 +180,15 @@ describe.each(ENGINES)("probeAgentMcpServers in the run's container (%s)", (engi
     expect(failures[0]!.detail).toContain("cannot be made available in the container");
     expect(await fake.runs()).toEqual([]);
   });
+
+  test.each([["fail-run-once", "cannot start"], ["fail-network", "network setup refused"]])("AC-2.2: a container that fails with %s is a failure of its server with the engine's message, and nothing is left", async (flag, message) => {
+    const fake = await engines();
+    await fake.flag(flag);
+    const { workspace } = await world();
+    const failures = await probeAgentMcpServers({ docs: server("good-server") }, { workspace, container: containerFor(engine) });
+    expect(failures).toHaveLength(1);
+    expect(failures[0]!.server).toBe("docs");
+    expect(failures[0]!.detail).toContain(message);
+    expect(fake.containers()).toEqual([]);
+  });
 });

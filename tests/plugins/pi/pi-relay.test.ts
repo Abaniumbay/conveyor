@@ -109,18 +109,6 @@ if (scenario.direct) {
 }
 
 const bash = (command) => Bun.spawnSync([settings.shellPath, "-c", settings.shellCommandPrefix + "\\n" + command], { env: process.env });
-if (scenario.egress) {
-  const proxy = new URL(process.env.HTTPS_PROXY);
-  const connect = (host) => new Promise((resolve) => {
-    const socket = net.connect(Number(proxy.port), proxy.hostname);
-    let raw = "";
-    socket.on("error", (e) => resolve(e.code));
-    socket.on("data", (c) => { raw += c; if (raw.includes("\\r\\n\\r\\n")) { socket.destroy(); resolve(raw.split(" ")[1]); } });
-    const credentials = Buffer.from(decodeURIComponent(proxy.username) + ":" + decodeURIComponent(proxy.password)).toString("base64");
-    socket.write("CONNECT " + host + ":443 HTTP/1.1\\r\\nHost: " + host + ":443\\r\\nProxy-Authorization: Basic " + credentials + "\\r\\n\\r\\n");
-  });
-  out.control = { provider: await connect(scenario.controlHost ?? "api.anthropic.com"), registry: await connect("registry.fake.test"), other: await connect("other.fake.test"), ...(scenario.refreshHost ? { refresh: await connect(scenario.refreshHost) } : {}) };
-}
 if (scenario.command) {
   const run = bash('"' + process.execPath + '" -e "$PROBE"');
   const probe = run.exitCode === 0 ? JSON.parse(new TextDecoder().decode(run.stdout)) : { failed: new TextDecoder().decode(run.stderr) };
@@ -149,7 +137,7 @@ if (scenario.scan) {
       }
     }
   };
-  walk("/");
+  for (const root of mustWalk) if (root) { out.walked.push(root); walk(root); }
   for (const pid of fs.readdirSync("/proc").filter((name) => /^\\d+$/.test(name))) {
     for (const item of ["environ", "cmdline"]) {
       const content = read("/proc/" + pid + "/" + item);

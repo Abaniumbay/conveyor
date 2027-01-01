@@ -8,7 +8,7 @@ import { resolveFilesystemPath } from "../../src/core/paths";
 import { dataProxyEndpoint, PROXY_VARIABLES } from "../../src/isolation/run-ports";
 import { localBackend } from "../../src/execution/local";
 import type { ExecutionBackend } from "../../src/execution/types";
-import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
+import { checkSandboxedScriptSetup, confinedScriptJob } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
 import { InfrastructureError, ScriptFailedError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
@@ -371,6 +371,33 @@ describe("working folder, script and user", () => {
       if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
     }
     expect(await fake.runs()).toEqual([]);
+  });
+
+  test("AC-5.4: a step that runs on this host gets a protected service file of its working folder as an empty read-only file", async () => {
+    const fake = await fakes();
+    const w = await world();
+    const secret = path.join(w.workspace, "conveyor.local.secret");
+    await writeFile(secret, "secret");
+    await writeFile(path.join(w.workspace, "ordinary.txt"), "data");
+    const before = process.env.CODEX_HOME;
+    process.env.CODEX_HOME = secret;
+    try {
+      const job = await confinedScriptJob({
+        config: w.config, repositoryId: "repo", repositoryFolder: w.repository, workspace: w.workspace, stageId: "implementation",
+        instanceKey: "mask", script: w.script, interpreter: undefined, readableFiles: undefined, step: undefined, env: {}, here: true,
+      });
+      const prepared = await localBackend.script(job);
+      const process_ = prepared.start("");
+      await process_.exited;
+      await prepared.close();
+    } finally {
+      if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
+    }
+    const [argv] = await fake.runs();
+    const mounts = mountsOf(argv!);
+    expect(mounts).toContainEqual({ source: "/dev/null", target: "/workspace/conveyor.local.secret", readOnly: true });
+    expect(mounts.filter((mount) => mount.target.startsWith("/workspace/")).map((mount) => mount.target)).toEqual(["/workspace/conveyor.local.secret"]);
+    expect(mounts.filter((mount) => mount.target === "/workspace")).toHaveLength(1);
   });
 
   test("AC-3.2: docker maps the service user with --user; podman keeps the id; nothing asks for root", async () => {
