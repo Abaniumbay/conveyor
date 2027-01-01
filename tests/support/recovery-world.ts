@@ -41,6 +41,14 @@ export class FakeRecoveryCi implements CiProvider {
     if (!found) throw new CiLinkNotFoundError(`${reference} is not a job or run of ${repository}`);
     return found.target;
   }
+  /** Checks started through a trigger, as [name, commit]. */
+  starts: Array<[string, string]> = [];
+  startError: Error | null = null;
+  async startCheck(_change: CiChange, commit: string, name: string) {
+    if (this.startError) throw this.startError;
+    this.starts.push([name, commit]);
+    this.runs.push(ciRun(name, "queued"));
+  }
   async start() { return []; }
   async list(_change: CiChange, commit: string) { if (this.listGate) { this.listArrivals += 1; await this.listGate; } return this.byCommit[commit] ?? this.runs; }
   async rerun(_change: CiChange, runId: string) {
@@ -93,6 +101,8 @@ export interface RecoveryOptions {
   claude?: { command: string; configDir?: string };
   /** The time and delays of stop recovery; the real clock by default. */
   clock?: import("../../src/app/clock").Clock;
+  /** The pipeline's stages, instead of implementation, review and merge. */
+  stages?: unknown[];
   /** Run the Operator on its real harness (`harnesses`) instead of the scripted run body. */
   realOperator?: true;
 }
@@ -127,7 +137,7 @@ function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig 
       operator: { runner: "codex", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
       standby: { runner: "fallback", model: "model", effort: "high", instructions, workspaceAccess: "read-only", tasks: ["operator.getBoard"] },
     },
-    pipelines: { default: { stages: [options.execution ? { id: "implementation", run: { type: "agent", agent: "operator" }, exitGate: [{ task: "workspace.pushed" }] } : { id: "implementation", exitGate: [{ task: "workspace.pushed" }] }, { id: "review" }, { id: "merge" }] } },
+    pipelines: { default: { stages: options.stages ?? [options.execution ? { id: "implementation", run: { type: "agent", agent: "operator" }, exitGate: [{ task: "workspace.pushed" }] } : { id: "implementation", exitGate: [{ task: "workspace.pushed" }] }, { id: "review" }, { id: "merge" }] } },
     repositories: {
       repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: { ignoreChecks: ["lint"] } },
       tracker: { source: "github", address: "owner/tracker", folder: root, baseBranch: "main", pipeline: "default", concurrency: 0, systemLabels: [], ci: {} },
@@ -186,19 +196,42 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
 
   const ci = new FakeRecoveryCi();
   const changes = { head: "head-0001" };
+  /** What the code host reports about deployments and the branch, and what was asked of it. */
+  const hostState = {
+    mergeCommit: null as string | null,
+    /** Deploy runs by `address|workflow|commit`. */
+    runs: {} as Record<string, import("../../src/codehost/deploy").DeployRun[]>,
+    after: [] as string[],
+    /** `commit>candidate` pairs the host says are contained. */
+    contains: {} as Record<string, boolean>,
+    reruns: [] as Array<{ address: string; runId: string }>,
+    behind: false,
+    conflict: false as boolean | null,
+    updates: [] as Array<{ address: string; id: string; expectedHeadSha: string }>,
+    merges: 0,
+  };
   const host = {
     async baseSha() { return null; },
+    async deployRuns(input: { address: string; workflow: string; commit: string }) { return hostState.runs[`${input.address}|${input.workflow}|${input.commit}`] ?? []; },
+    async commitStatus() { return null; },
+    async commitContains(input: { commit: string; candidate: string }) { return hostState.contains[`${input.commit}>${input.candidate}`] ?? false; },
+    async commitsAfter() { return hostState.after; },
+    async rerunFailedJobs(input: { address: string; runId: string }) { hostState.reruns.push(input); },
+    async changeBranchState() { return { headSha: changes.head, behind: hostState.behind, conflict: hostState.conflict }; },
+    async updateChangeBranch(input: { address: string; id: string; expectedHeadSha: string }) { hostState.updates.push(input); changes.head = "head-0002"; return { updated: true as const }; },
+    async mergeChange() { hostState.merges += 1; return { merged: false, refusal: "blocked" as const }; },
     async getChange() { return { id: "pr-5", number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open", headSha: changes.head, draft: false, mergeable: true }; },
     async getChangeDelivery() {
       return {
         change: { id: "pr-5", number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open", headSha: changes.head, draft: false, mergeable: true }, checks: [],
-        pullRequest: { number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open", merged: false, mergedAt: null, mergeCommitSha: null, draft: false, mergeState: null, headBranch: "conveyor/1", headSha: changes.head, baseBranch: "main" },
+        pullRequest: { number: 5, url: "https://example.com/owner/my-app/pull/5", state: "open", merged: false, mergedAt: null, mergeCommitSha: hostState.mergeCommit, draft: false, mergeState: null, headBranch: "conveyor/1", headSha: changes.head, baseBranch: "main" },
       };
     },
   } as unknown as CodeHost;
 
   const runs: Array<{ agent: "primary" | "fallback"; prompt: string; runId: string }> = [];
   let body: RunBody = () => undefined;
+  let explanationBody: RunBody | null = null;
   let release: (() => void) | null = null;
   let store = await ConveyorStore.open(databasePath);
   for (const [id, address] of [["repo", "owner/my-app"], ["tracker", "owner/tracker"]] as const) {
@@ -226,7 +259,10 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
           try { return { ok: true as const, value: await call(tool, toolInput) }; }
           catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
         };
-        if (!input.prompt.includes("autonomous stop recovery")) return SUMMARY;
+        if (!input.prompt.includes("autonomous stop recovery")) {
+          if (explanationBody) await explanationBody({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt });
+          return SUMMARY;
+        }
         // A run still going when it is interrupted (the recovery window ended) ends with a failure, as a harness's does.
         const interrupted = new Promise<never>((_, reject) => input.signal?.addEventListener("abort", () => reject(new Error("the run was interrupted")), { once: true }));
         await Promise.race([body({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt }), interrupted]);
@@ -280,6 +316,9 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     root, config, get store() { return store; }, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
     get service() { return live; },
     setBody(next: RunBody) { body = next; },
+    /** What the stop-explanation run does (it returns at once without it). */
+    setExplanationBody(next: RunBody) { explanationBody = next; },
+    hostState,
     seed, stop, stopQuietly, withChange, settle,
     /** `started` resolves when a run body first waits on `gate`, so a test can wait for the run to be held. */
     holdRuns() {

@@ -99,7 +99,7 @@ const CLOSED_ITEM_RECOVERY_AGE_MS = 60 * 60 * 1000;
 /** Code host methods that change a change or its branch; each drops what was read about the repository's changes. */
 const CODE_HOST_WRITES = new Set([
   "pushBranch", "ensureChange", "mergeChange", "setChangeChecklist", "setChangeDescription",
-  "createFinding", "resolveFindingProjection", "resolveNativeFinding", "deleteBranch",
+  "createFinding", "resolveFindingProjection", "resolveNativeFinding", "deleteBranch", "updateChangeBranch",
 ]);
 
 /** Item source methods that change a source repository; each is refused while the repository is paused. */
@@ -2533,6 +2533,13 @@ export class ConveyorService {
           provider: this.executionCiProvider(issue.repositoryId),
           ignoredChecks: repository.ci?.ignoreChecks ?? [],
         };
+      },
+      codeHost: (issue) => {
+        const repository = config.repositories[issue.repositoryId];
+        const host = this.codeHostFor(issue.repositoryId);
+        const change = store.getCurrentPullRequest(issue.id);
+        const scoped = host ? this.executionCodeHost(issue.id, host) : null;
+        return repository && scoped && change ? { host: scoped, address: repository.address, changeId: change.id } : null;
       },
       scriptLog: (issue, stopId, stepId) => readStoppedScriptLog(store, config.settings.artifacts, issue.id, stopId, stepId),
       stopPending: (issueId) => store.listPendingStageTransitions().some((transition) => transition.issueId === issueId && transition.kind === "stopped"),

@@ -1535,7 +1535,8 @@ describe("what a recovery run may never do", () => {
     expect(result?.ok).toBe(false);
     expect([...tools].sort()).toEqual([
       "operator.answerItemQuestion", "operator.getFailureLog", "operator.getItemHistory", "operator.handOver", "operator.reportStoppedItemOutcome",
-      "operator.requestCiRerun", "operator.retryStoppedItem", "operator.returnToStage", "operator.trackExternalCause",
+      "operator.requestCiRerun", "operator.requestDeployRerun", "operator.requestReview", "operator.retryStoppedItem", "operator.returnToStage",
+      "operator.startCheck", "operator.trackExternalCause", "operator.updateBranch",
     ]);
     expect(w.labelWrites).toEqual([]);
     expect(w.sourceIssues.get(1)!.state).toBe("open");

@@ -10,7 +10,9 @@ import { createHash, randomUUID } from "node:crypto";
 import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
-import { stageIdHasRole } from "../config/stage-roles";
+import { pipelineStages, stageIdHasRole, stageWithRole } from "../config/stage-roles";
+import type { CodeHost } from "../codehost/types";
+import type { DeployReads } from "../codehost/deploy";
 import type { ConversationStore, EvidenceStore, ItemStore, JournalStore, RecoveryStore, RunLogStore, AccountStore } from "../db/ports";
 import type { RecoveryAttempt, StoredIssue } from "../db/store";
 import { withEventContext } from "../events/context";
@@ -20,7 +22,8 @@ import { scheduledQuestionAnswerEvidence } from "../questions";
 import type { ItemReader } from "../source/types";
 import { criteriaOf } from "../tasks/item";
 import type { TaskDeps } from "../tasks/deps";
-import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider, type CiRun } from "./ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, CiStartRefusedError, type CiChange, type CiProvider, type CiRun } from "./ci-provider";
+import { deployGateOf, deployRunFailed, deployRunsOf } from "./recovery-deploy";
 import { failuresFromLog } from "./flaky";
 import { latestStop, latestStopReason } from "./item-history";
 import { isUsageLimitError } from "./retry-policy";
@@ -33,6 +36,7 @@ export const RECOVERY_ACTOR = "recovery-operator";
 /** The tools a recovery run is granted, and nothing else. */
 export const RECOVERY_TOOLS = [
   "operator.getItemHistory", "operator.getFailureLog", "operator.requestCiRerun", "operator.retryStoppedItem",
+  "operator.requestDeployRerun", "operator.startCheck", "operator.updateBranch", "operator.requestReview",
   "operator.returnToStage", "operator.answerItemQuestion", "operator.trackExternalCause",
   "operator.reportStoppedItemOutcome", "operator.handOver",
 ] as const;
@@ -51,6 +55,9 @@ export const FAILED_CHECK_RETURN_LIMIT = 2;
 /** The most failed checks the feedback of a return lists with their links; the note stays within the 4000-character retry note limit. */
 const MAX_LISTED_CHECKS = 8;
 const LIMIT_TEXT = "two";
+/** How often a running deployment rerun is looked at again. */
+const DEPLOY_POLL_MS = 60_000;
+const short = (sha: string): string => sha.slice(0, 12);
 
 /** What the service observes, beyond the store, to verify evidence. */
 export interface RecoveryObservations {
@@ -93,7 +100,7 @@ export interface RecoveryDeps {
     & Pick<RunLogStore, "appendRunEvent" | "listIssueRuns" | "listRunEvents">
     & Pick<ConversationStore, "appendConversationMessage" | "listConversationMessages" | "getQuestion" | "getOpenQuestionForIssue">
     & Pick<AccountStore, "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications">
-    & Pick<EvidenceStore, "flakyTests">
+    & Pick<EvidenceStore, "flakyTests" | "reviewBaselines">
     & RecoveryStore;
   source: Pick<ItemReader, "getIssue">;
   /** Runs the recovery agent to completion; throws when the run failed. */
@@ -108,6 +115,8 @@ export interface RecoveryDeps {
   personIntervening: (issueId: string) => boolean;
   /** The item's change request and the CI provider for it. */
   ci: (issue: StoredIssue) => Promise<{ change: CiChange; headSha: string; provider: CiProvider; ignoredChecks: readonly string[] } | null>;
+  /** The item's code host, the repository's address and the change's id; null without a change request or a code host. */
+  codeHost: (issue: StoredIssue) => { host: CodeHost; address: string; changeId: string } | null;
   /** The complete log of the failed script step of the item's stopped attempt. */
   scriptLog: (issue: StoredIssue, stopId: string, stepId?: string) => Promise<{ content: string } | { unavailable: string } | null>;
   /** Retries the item on the Operator's behalf, optionally into an earlier stage; nothing is written when `expectedStopId` is no longer the item's stop. */
@@ -384,9 +393,10 @@ export class Recovery {
       `Item ${issue.id}, stop ${scope.stopId}. Recorded stop reason: ${reason}`,
       "Read the item's history first. Retry only with verifiable evidence: pass an observation (dependency-merged, usage-limit-cleared, worker-available, base-moved or ci-green with the head) Conveyor can check, or quote source text or a person's message recorded after the stop.",
       "For a failed required check on the current head you may request one rerun; read the complete failure log with operator.getFailureLog first. To return the item to an earlier configured stage, give verified evidence.",
+      "Four more steps are yours, each at most once per stop for the same target, and Conveyor checks each with the code host or CI provider, never with your text: operator.requestDeployRerun reruns the failed jobs of a failed deployment run of the deploy check's workflow on the merge commit (or a later base commit that contains it); operator.startCheck starts a required check that never ran on the current head through a trigger the CI configuration already has; operator.updateBranch updates a branch that is behind its base when it has no conflict, and the item goes back to review; operator.requestReview sends the item back to its review stage when the head moved after the reviewed commit. Without a deploy workflow (a commit status), a conflict or an unchanged head they are refused. A step that failed is not repeated.",
       `A failed required check on the current head is itself evidence for operator.returnToStage to an implementation stage: pass observation ci-failed with the current head and a diagnosis (the cause, whether it is confirmed or a suspicion, and where to look). Conveyor verifies with the CI provider that a required check finished and failed on that head; no person's message is needed. A failure that only known flaky tests explain, a check that never started and a check that is still running are no reason for it and keep their routes (rerun, external cause, hand over). The item gets at most ${LIMIT_TEXT} returns for the same failing test, or the same check when its log names no test; then the stop goes to the owner.`,
       "Answer an open question only when the quoted evidence decides it. File an external cause only with verified evidence.",
-      `Each cause is attempted at most ${RECOVERY_ATTEMPT_LIMIT} times. When only a person can act, call operator.handOver with the reason and the choices the owner has. You can never merge, deploy, change configuration, close, pause, approve a criterion or dismiss a finding.`,
+      `Each cause is attempted at most ${RECOVERY_ATTEMPT_LIMIT} times. When only a person can act, call operator.handOver with the reason and the choices the owner has. You may rerun a failed deployment and nothing more: you can never merge, start a new deployment, change configuration, close, pause, approve a criterion or dismiss a finding.`,
     ].join("\n");
   }
 
@@ -439,6 +449,10 @@ export class Recovery {
    * unseen one hands the stop over). Other checks of the head have no say.
    */
   async #waitingForRerun(issue: StoredIssue, stopId: string): Promise<boolean> {
+    return await this.#waitingForCiRerun(issue, stopId) || await this.#waitingForStart(issue, stopId) || await this.#waitingForDeployRerun(issue, stopId);
+  }
+
+  async #waitingForCiRerun(issue: StoredIssue, stopId: string): Promise<boolean> {
     const { store, config } = this.#deps;
     const requested = store.listRecoveryAttempts(issue.id, stopId).filter((attempt) => attempt.action === "ci-rerun" && attempt.ref !== null).at(-1);
     if (!requested) return false;
@@ -455,6 +469,78 @@ export class Recovery {
       return true;
     }
     this.handOver(issue.id, stopId, `The CI rerun of ${name} was accepted, but its result was not visible within the recovery window.`, null);
+    return true;
+  }
+
+  /**
+   * Whether the stop still waits for the check the Operator started: it is queued or running, another required check still runs after it
+   * passed, or it is not visible yet within the recovery window. A check that finished and failed is not waited for: its route is the
+   * failed-check return. One that never appeared hands the stop over.
+   */
+  async #waitingForStart(issue: StoredIssue, stopId: string): Promise<boolean> {
+    const { store, config } = this.#deps;
+    const requested = store.listRecoveryAttempts(issue.id, stopId).filter((attempt) => attempt.action === "start-check" && attempt.ref !== null).at(-1);
+    if (!requested) return false;
+    const [name = "", head = ""] = requested.ref!.split("\u0000");
+    const ci = await this.#deps.ci(issue).catch(() => null);
+    if (!ci || ci.headSha !== head) return false;
+    const run = (await ci.provider.list(ci.change, ci.headSha).catch(() => null))?.find((candidate) => candidate.name === name);
+    if (run && run.state !== "skipped") {
+      if (run.state === "queued" || run.state === "running") return true;
+      if (run.state !== "passed") return false;
+      const green = await this.#greenHead(issue).catch(() => null);
+      return green !== null && !("headSha" in green) && green.pending === true;
+    }
+    const patience = Date.parse(requested.createdAt) + config.web!.steering!.recovery!.windowMs;
+    const now = this.#deps.clock.now();
+    if (now < patience) {
+      this.#recheck(issue.id, patience - now);
+      return true;
+    }
+    this.handOver(issue.id, stopId, `The check ${name} was started, but no run of it appeared within the recovery window.`, null);
+    return true;
+  }
+
+  /**
+   * Whether the stop still waits for the deployment rerun the Operator requested. The rerun's attempt running, or the old attempt still
+   * shown within the recovery window, is waited for; a successful attempt resumes the item, a failed one hands the stop to the owner.
+   */
+  async #waitingForDeployRerun(issue: StoredIssue, stopId: string): Promise<boolean> {
+    const { store, config } = this.#deps;
+    const requested = store.listRecoveryAttempts(issue.id, stopId).filter((attempt) => attempt.action === "deploy-rerun" && attempt.ref !== null).at(-1);
+    if (!requested) return false;
+    const [runId = "", commit = "", attemptNumber = "0"] = requested.ref!.split("\u0000");
+    const context = await this.#deployContext(issue).catch(() => null);
+    const run = context ? (await context.reads.deployRuns({ address: context.address, workflow: context.workflow, commit }).catch(() => [])).find((candidate) => candidate.id === runId) : undefined;
+    if (run && run.attempt > Number(attemptNumber)) {
+      if (run.state === "queued" || run.state === "in_progress") {
+        this.#recheck(issue.id, DEPLOY_POLL_MS);
+        return true;
+      }
+      if (run.state !== "success") {
+        this.handOver(issue.id, stopId, `The rerun of the failed jobs of run ${runId} failed again (attempt ${run.attempt}, ${run.state}): ${run.url}`, null);
+        return true;
+      }
+      if (this.#deps.personIntervening(issue.id)) return false;
+      const note = `Operator recovery: the rerun of run ${runId} of ${context!.workflow} succeeded at attempt ${run.attempt} on ${short(commit)}; resuming the item.`;
+      try {
+        await withEventContext({ actor: { kind: "agent", id: null } }, () => this.#deps.retry(issue.id, note, undefined, stopId));
+      } catch (error) {
+        log.warn("Recovery could not resume an item after a deployment rerun", {}, error);
+        return false;
+      }
+      const transition = store.listStageTransitions(issue.id).find((candidate) => candidate.id === stopId);
+      store.resolveRecoveryAttempts(issue.id, causeKey(transition?.fromStage ?? issue.projectedStage, transition?.reason ?? null));
+      this.#clear(issue.id, stopId);
+      return true;
+    }
+    const patience = Date.parse(requested.createdAt) + config.web!.steering!.recovery!.windowMs;
+    const now = this.#deps.clock.now();
+    if (now < patience) {
+      this.#recheck(issue.id, Math.min(patience - now, DEPLOY_POLL_MS));
+      return true;
+    }
+    this.handOver(issue.id, stopId, `The deployment rerun of run ${runId} was accepted, but its new attempt was not visible within the recovery window.`, null);
     return true;
   }
 
@@ -709,6 +795,10 @@ export class Recovery {
         return this.#readLog(scope, issue, input);
       },
       requestCiRerun: async (input) => this.#rerun(scope, input),
+      requestDeployRerun: async (input) => this.#deployRerun(scope, input),
+      startCheck: async (input) => this.#startCheck(scope, input),
+      updateBranch: async (input) => this.#updateBranch(scope, input),
+      requestReview: async (input) => this.#requestReview(scope, input),
       returnToStage: async (input) => this.#returnToStage(scope, input),
       trackExternalCause: async (input) => this.#track(scope, input),
       handOver: async (input) => {
@@ -722,11 +812,23 @@ export class Recovery {
   async #readLog(scope: Scope, issue: StoredIssue, input: LogRequest): Promise<LogResult> {
     const unavailable = (reason: string): LogResult => { scope.unavailable.push(reason); return { status: "unavailable", reason }; };
     if (input.job !== undefined) return this.#readLinkedLog(scope, issue, input.job, input, unavailable);
+    if (input.stepId === undefined && input.checkName === undefined && input.checkRunId === undefined) {
+      const deploy = await this.#readDeployLog(scope, issue, input, unavailable);
+      if (deploy) return deploy;
+    }
     if (input.stepId !== undefined || (input.checkName === undefined && input.checkRunId === undefined)) {
       const script = await this.#readScriptLog(scope, issue, input.stepId);
       if (script) return "reason" in script ? unavailable(script.reason) : script;
     }
     return this.#readCiLog(scope, issue, input, unavailable);
+  }
+
+  /** On a stop of a deploy check that names a workflow: the logs of the failed jobs of the failed deployment run; null when there is no such run. */
+  async #readDeployLog(scope: Scope, issue: StoredIssue, input: LogRequest, unavailable: (reason: string) => LogResult): Promise<LogResult | null> {
+    const context = await this.#deployContext(issue).catch(() => null);
+    if (!context) return null;
+    const failed = (await deployRunsOf(context.reads, context)).find((entry) => deployRunFailed(entry.run));
+    return failed ? this.#readLinkedLog(scope, issue, failed.run.url, { find: input.find }, unavailable) : null;
   }
 
   /** A job or run of the item's repository that the request links to, whichever change or head it belongs to. */
@@ -820,6 +922,148 @@ export class Recovery {
     scope.disposition = "acted";
     this.#record(scope, "ci-rerun", { checkName: input.checkName, headSha: ci.headSha }, `${key} failed`, "requested", issue.projectedStage);
     return { status: "requested" };
+  }
+
+  /** The deploy check of the stopped stage that names a workflow, the merge commit and the code host's deploy reads; throws for any stop without them. */
+  async #deployContext(issue: StoredIssue): Promise<{ workflow: string; address: string; mergeCommit: string; branch: string; reads: DeployReads }> {
+    const gate = deployGateOf(pipelineStages(this.#deps.config, issue.repositoryId).find((stage) => stage.id === issue.projectedStage));
+    if (!gate) throw new Error("the stopped stage has no deploy check, so no deployment is rerun");
+    if (gate.workflow === undefined) throw new Error(`the deploy check names the commit status ${gate.status ?? ""}, and a commit status cannot be rerun`);
+    const target = this.#deps.codeHost(issue);
+    const host = target?.host;
+    if (!target || !host?.deployRuns || !host.commitStatus || !host.commitContains || !host.commitsAfter || !host.rerunFailedJobs) throw new Error("the code host cannot read or rerun deployments");
+    const pullRequest = (await host.getChangeDelivery({ address: target.address, id: target.changeId })).pullRequest;
+    if (!pullRequest?.mergeCommitSha) throw new Error("the change has no recorded merge commit, so there is no deployment to rerun");
+    return { workflow: gate.workflow, address: target.address, mergeCommit: pullRequest.mergeCommitSha, branch: pullRequest.baseBranch, reads: host as DeployReads };
+  }
+
+  /** Whether a step was already carried out for this stop against the target (the first part of an attempt's ref). */
+  #tried(scope: Scope, action: string, target: string): boolean {
+    return this.#deps.store.listRecoveryAttempts(scope.itemId, scope.stopId).some((attempt) => attempt.action === action && attempt.ref?.split("\u0000")[0] === target);
+  }
+
+  /** Reruns the failed jobs of one failed deployment run that the code host shows for the deploy check's workflow on the merge commit or a later commit containing it. */
+  async #deployRerun(scope: Scope, input: { itemId: string; deployRunId: string }): Promise<{ status: string; reason?: string }> {
+    const issue = this.#scoped(scope, input.itemId, "act");
+    const context = await this.#deployContext(issue);
+    if (this.#tried(scope, "deploy-rerun", input.deployRunId)) throw new Error(`run ${input.deployRunId} was already rerun for this stop; it is not rerun again`);
+    const hit = (await deployRunsOf(context.reads, context)).find((entry) => entry.run.id === input.deployRunId);
+    if (!hit) throw new Error(`run ${input.deployRunId} is not a run of the workflow ${context.workflow} in ${context.address} on the merge commit ${short(context.mergeCommit)} or a later commit that contains it; the rerun is refused`);
+    if (!deployRunFailed(hit.run)) throw new Error(`run ${input.deployRunId} has not failed (${hit.run.state}); the rerun is refused`);
+    const where = hit.commit === context.mergeCommit ? `the merge commit ${short(hit.commit)}` : `commit ${short(hit.commit)}, a later commit that contains the merge commit ${short(context.mergeCommit)}`;
+    const evidence = `workflow ${context.workflow} run ${input.deployRunId} (attempt ${hit.run.attempt}) ${hit.run.state} on ${where}`;
+    this.#scoped(scope, input.itemId, "act");
+    const attempt = this.#attempt(scope, "deploy-rerun", `${evidence}; rerun of the failed jobs requested`, [input.deployRunId, hit.commit, String(hit.run.attempt)].join("\u0000"));
+    try {
+      await context.reads.rerunFailedJobs({ address: context.address, runId: input.deployRunId });
+    } catch (error) {
+      this.#refund(attempt);
+      if (error instanceof CiRerunDeferredError) return { status: "deferred", reason: `the code host deferred the rerun (${error.message}); try again later` };
+      if (error instanceof CiRerunRejectedError) {
+        scope.rerunRefusal = `The rerun of deployment run ${input.deployRunId} was unavailable: the code host refused it permanently (${error.message}).`;
+        this.#record(scope, "deploy-rerun", { runId: input.deployRunId, workflow: context.workflow }, error.message, "permanently refused", issue.projectedStage);
+        return { status: "refused", reason: `permanently refused: ${error.message}` };
+      }
+      throw error;
+    }
+    scope.disposition = "acted";
+    this.#record(scope, "deploy-rerun", { runId: input.deployRunId, workflow: context.workflow, commit: hit.commit }, evidence, "requested", issue.projectedStage);
+    return { status: "requested" };
+  }
+
+  /** Starts one required check that has no run on the current head, through the CI provider's own trigger for it. */
+  async #startCheck(scope: Scope, input: { itemId: string; checkName: string; headSha: string }): Promise<{ status: string }> {
+    const issue = this.#scoped(scope, input.itemId, "act");
+    const ci = await this.#deps.ci(issue);
+    if (!ci) throw new Error("the item has no change request");
+    if (scope.headSha !== null && ci.headSha !== scope.headSha) throw new Error("the item's change head is not the head of this stop; the start is refused");
+    if (input.headSha !== ci.headSha) throw new Error(`the head ${short(input.headSha)} is not the current head ${short(ci.headSha)}; the start is refused`);
+    if (ci.ignoredChecks.includes(input.checkName)) throw new Error(`${input.checkName} is not a required check`);
+    if (!ci.provider.startCheck) throw new Error("the CI provider cannot start a check");
+    const key = `${input.checkName}\u0000${ci.headSha}`;
+    if (this.#deps.store.listRecoveryAttempts(scope.itemId, scope.stopId).some((attempt) => attempt.action === "start-check" && attempt.ref === key)) {
+      throw new Error(`${input.checkName} was already started on ${short(ci.headSha)} for this stop; it is not started again`);
+    }
+    const existing = (await ci.provider.list(ci.change, ci.headSha)).find((run) => run.name === input.checkName);
+    if (existing && existing.state !== "skipped") throw new Error(`${input.checkName} already ran or is running on the current head (${existing.state}); it is not started`);
+    this.#scoped(scope, input.itemId, "act");
+    const evidence = `${input.checkName} has no run on the current head ${short(ci.headSha)}`;
+    const attempt = this.#attempt(scope, "start-check", `${evidence}; start requested through the configured trigger`, key);
+    try {
+      await ci.provider.startCheck(ci.change, ci.headSha, input.checkName);
+    } catch (error) {
+      this.#refund(attempt);
+      if (error instanceof CiStartRefusedError) throw new Error(`${error.message}; the start is refused`);
+      throw error;
+    }
+    scope.disposition = "acted";
+    this.#record(scope, "start-check", { checkName: input.checkName, headSha: ci.headSha }, evidence, "started", issue.projectedStage);
+    return { status: "started" };
+  }
+
+  /** The item's review stage: the one configured to decide a review, never found by its name. */
+  #reviewStage(issue: StoredIssue): string {
+    const stage = stageWithRole(pipelineStages(this.#deps.config, issue.repositoryId), "review");
+    if (!stage) throw new Error("the item's pipeline has no review stage");
+    return stage.id;
+  }
+
+  /** The item's code host, repository address and change id. */
+  #changeTarget(issue: StoredIssue): { host: CodeHost; address: string; changeId: string } {
+    const target = this.#deps.codeHost(issue);
+    if (!target) throw new Error("the item has no change request");
+    return target;
+  }
+
+  /** Brings a branch that is behind its base up to date through the code host, then sends the item to review on the new head. */
+  async #updateBranch(scope: Scope, input: { itemId: string; headSha: string }): Promise<{ status: string; stageId: string }> {
+    const issue = this.#scoped(scope, input.itemId, "act");
+    const target = this.#changeTarget(issue);
+    if (!target.host.changeBranchState || !target.host.updateChangeBranch) throw new Error("the code host cannot update a branch");
+    const reviewStage = this.#reviewStage(issue);
+    const state = await target.host.changeBranchState({ address: target.address, id: target.changeId });
+    if (input.headSha !== state.headSha) throw new Error(`the head ${short(input.headSha)} is not the current head ${short(state.headSha)}; the update is refused`);
+    if (state.conflict !== false) throw new Error(state.conflict ? "the code host reports a conflict with the base branch; a conflict is not resolved by recovery and the branch is left unchanged" : "the code host has not reported whether the branch conflicts with its base; the branch is left unchanged");
+    if (!state.behind) throw new Error("the branch is not behind its base; there is nothing to update");
+    if (this.#tried(scope, "update-branch", state.headSha)) throw new Error(`the branch at ${short(state.headSha)} was already updated for this stop; it is not updated again`);
+    this.#scoped(scope, input.itemId, "act");
+    const evidence = `the branch is behind its base and free of conflicts at ${short(state.headSha)}`;
+    const attempt = this.#attempt(scope, "update-branch", `${evidence}; update requested`, state.headSha);
+    let result;
+    try {
+      result = await target.host.updateChangeBranch({ address: target.address, id: target.changeId, expectedHeadSha: state.headSha });
+    } catch (error) { this.#refund(attempt); throw error; }
+    if (!result.updated) {
+      this.#refund(attempt);
+      throw new Error(`the code host refused the update: ${result.reason}`);
+    }
+    const after = await target.host.changeBranchState({ address: target.address, id: target.changeId }).then((read) => read.headSha, () => state.headSha);
+    const moved = after === state.headSha ? `updated from ${short(state.headSha)}; the new head is not visible yet` : `updated from ${short(state.headSha)} to ${short(after)}`;
+    const note = `Operator recovery: the branch was behind its base and was ${moved}; review runs on the new head.`;
+    const outcome = await this.#deps.retry(issue.id, note, reviewStage, scope.stopId);
+    scope.disposition = "acted";
+    this.#record(scope, "update-branch", { headSha: state.headSha }, evidence, `${moved}; back to review`, outcome.stageId);
+    return { status: "updated", stageId: outcome.stageId };
+  }
+
+  /** Sends the item back to its review stage when the change's head is not the commit its review passed for. */
+  async #requestReview(scope: Scope, input: { itemId: string; headSha: string }): Promise<{ status: string; stageId: string }> {
+    const issue = this.#scoped(scope, input.itemId, "act");
+    const target = this.#changeTarget(issue);
+    const reviewStage = this.#reviewStage(issue);
+    const current = (await target.host.getChange({ address: target.address, id: target.changeId })).headSha;
+    if (input.headSha !== current) throw new Error(`the head ${short(input.headSha)} is not the current head ${short(current)}; the review is not requested`);
+    const reviewed = this.#deps.store.reviewBaselines().get(issue.id);
+    if (reviewed === null) throw new Error("no review has passed for this item, so there is no reviewed commit to compare the head with");
+    if (reviewed === current) throw new Error(`the head ${short(current)} is the reviewed commit; a new review is not requested`);
+    if (this.#tried(scope, "request-review", `${reviewed}..${current}`)) throw new Error(`a new review for ${short(current)} was already requested for this stop`);
+    this.#scoped(scope, input.itemId, "act");
+    const evidence = `the reviewed commit is ${short(reviewed)} and the change head is ${short(current)}`;
+    const attempt = this.#attempt(scope, "request-review", `${evidence}; new review requested`, `${reviewed}..${current}`);
+    const outcome = await this.#deps.retry(issue.id, `Operator recovery: the head moved after the reviewed commit (${short(reviewed)} -> ${short(current)}); reviewing the current head.`, reviewStage, scope.stopId).catch((error) => { this.#refund(attempt); throw error; });
+    scope.disposition = "acted";
+    this.#record(scope, "request-review", { reviewed, headSha: current }, evidence, outcome.status, outcome.stageId);
+    return { status: outcome.status, stageId: outcome.stageId };
   }
 
   async #returnToStage(scope: Scope, input: { itemId: string; stage: string; evidence: string; note?: string | undefined; observation?: RecoveryObservation | undefined; diagnosis?: ReturnDiagnosis | undefined }): Promise<{ status: "started" | "queued"; stageId: string }> {
