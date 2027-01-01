@@ -443,7 +443,6 @@ function printable(text: string): string {
   return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, (char) => (char === "\n" ? "\\n" : char === "\t" ? "\\t" : `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`));
 }
 
-/** The container runtime and each configured image; nothing unless a root containerRuntime is configured: the images of runs are prepared by the workers. */
 /** Nothing runs without isolation: the runs that start on the coordinator need the engine. */
 function missingRuntimeChecks(needing: string[]): DoctorCheck[] {
   if (needing.length === 0) return [];
@@ -459,6 +458,7 @@ function detailNaming(check: DoctorCheck, needing: string[]): string {
   return `${check.detail}; these runs start in a container on the coordinator and cannot start: ${needing.join("; ")}`;
 }
 
+/** The container runtime and each configured image; nothing unless a root containerRuntime is configured: the images of runs are prepared by the workers. */
 async function containerChecks(config: ConveyorConfig, timeoutMs: number): Promise<DoctorCheck[]> {
   const runtime = config.settings.containerRuntime;
   const images = configuredImages(config);

@@ -122,7 +122,6 @@ export class CodexRunnerError extends Error {
   }
 }
 
-/** Completes every resource cleanup, retaining failures for the completed run's result or log. */
 /**
  * What a container changes in a Codex launch. Its network is the run network's holder: without a policy it only has empty
  * allowlists, and the relay still hosts the login. The container has a private tmp of its own.
@@ -157,6 +156,7 @@ export async function superviseCodexRun(
   return { exit, cleanupError };
 }
 
+/** Completes every resource cleanup, retaining failures for the completed run's result or log. */
 export async function cleanupCodexRun(options: {
   artifactsDirectory: string;
   execution: Pick<PreparedExecution, "close"> | null;
