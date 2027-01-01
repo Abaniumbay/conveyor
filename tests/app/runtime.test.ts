@@ -72,6 +72,8 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
+  containerRuntime: { engine: podman }
+  image: { reference: example.com/app:1 }
   # A check script gets only what the configuration lists; EVIDENCE_CAPTURE is the service's.
   environment: { PATH: , EVIDENCE_CAPTURE: , CANARY_PATH: }
   httpsHosts: [root.example.com]
@@ -374,6 +376,8 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
+  containerRuntime: { engine: podman }
+  image: { reference: example.com/app:1 }
 web: {}
 sources:
   github: { type: github }
