@@ -86,6 +86,8 @@ export interface RetryOptions {
   choice?: string;
   /** The stop the owner saw; nothing is written when it is no longer the item's current stop. */
   expectedStopId?: string;
+  /** With a chosen earlier stage: what that stage's run is told, as a handoff from the stage that stopped (the Operator's diagnosis). */
+  feedback?: string;
 }
 
 export const MOVED_ON = "The item has moved on";
@@ -253,10 +255,10 @@ export class ItemRetries {
     issue: StoredIssue, stageIds: string[], stoppedStage: string, returnStage: string | undefined, options: RetryOptions,
   ): { stageId: string; feedback: Feedback | null } | null {
     if (returnStage === undefined) return options.sameStage ? { stageId: stoppedStage, feedback: null } : this.#route(issue, stageIds);
-    // Returning to an earlier stage is a retry whose destination the owner chose; it carries no CI handoff.
+    // Returning to an earlier stage is a retry whose destination the owner chose; it carries no CI handoff, only the Operator's own feedback.
     const target = stageIds.indexOf(returnStage);
     if (target < 0 || target >= stageIds.indexOf(stoppedStage)) throw new Error(`${returnStage} is not a stage before ${stoppedStage}`);
-    return { stageId: returnStage, feedback: null };
+    return { stageId: returnStage, feedback: options.feedback === undefined ? null : { from: { stage: stoppedStage, taskInstanceId: "operator-recovery" }, message: options.feedback } };
   }
 
   /** The owner's choice, as Conveyor wrote it, as its own message, then the note. */

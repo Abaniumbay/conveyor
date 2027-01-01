@@ -1237,9 +1237,16 @@ task-input operator.retryStoppedItem note
 task-input operator.retryStoppedItem observation
 task-input operator.retryStoppedItem observation.kind
 task-input operator.retryStoppedItem observation.reference
+task-input operator.returnToStage diagnosis
+task-input operator.returnToStage diagnosis.cause
+task-input operator.returnToStage diagnosis.certainty
+task-input operator.returnToStage diagnosis.where
 task-input operator.returnToStage evidence
 task-input operator.returnToStage itemId
 task-input operator.returnToStage note
+task-input operator.returnToStage observation
+task-input operator.returnToStage observation.kind
+task-input operator.returnToStage observation.reference
 task-input operator.returnToStage stage
 task-input operator.trackExternalCause evidence
 task-input operator.trackExternalCause fingerprint

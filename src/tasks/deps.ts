@@ -106,7 +106,7 @@ export interface TaskDeps {
       getFailureLog: (input: { itemId: string; checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined; job?: string | undefined; find?: string | undefined }) => Promise<
         { status: "available"; complete: boolean; content: string; source: string } | { status: "unavailable"; reason: string }>;
       requestCiRerun: (input: { itemId: string; checkName: string; headSha: string }) => Promise<{ status: string; reason?: string }>;
-      returnToStage: (input: { itemId: string; stage: string; evidence: string; note?: string | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
+      returnToStage: (input: { itemId: string; stage: string; evidence: string; note?: string | undefined; observation?: { kind: string; reference?: string | undefined } | undefined; diagnosis?: { cause: string; certainty: "confirmed" | "suspicion"; where: string } | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
       trackExternalCause: (input: { itemId: string; kind: string; fingerprint: string; evidence: string; observation?: { kind: string; reference?: string | undefined } | undefined; title?: string | undefined }) => Promise<{ status: string; issueNumber: number; url: string }>;
       handOver: (input: { itemId: string; reason: string; choices?: string | undefined }) => Promise<{ status: string; stopId: string }>;
     };

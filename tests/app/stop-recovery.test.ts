@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+
 import { WORKER_FACTS } from "../support/worker-world";
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 
@@ -1964,5 +1966,286 @@ describe("review round 3: rerun settlement, stale runs, window, evidence", () =>
       expect(recorded[0]).toMatchObject({ actorType: "conveyor", actorId: "recovery-operator" });
       expect(recorded[0]!.message).toContain(evidence);
     }
+  });
+});
+
+
+describe("returning to implementation on a failed required check", () => {
+  const UNIT_FAIL = "noise\n(fail) parses the string [1.20ms]\nmore";
+  const CONFIG_FAIL = "(fail) reads the config [3.00ms]";
+  const TS_FAIL = "error TS2322: Type string is not assignable";
+  const failedReturn = (head = "head-0001", over: Record<string, unknown> = {}) => ({
+    itemId: "item", stage: "implementation", evidence: `Required checks failed on ${head}`,
+    observation: { kind: "ci-failed", reference: head },
+    diagnosis: { cause: "The parser rejects an empty string", certainty: "confirmed", where: "src/parser.ts, the empty-input branch" },
+    ...over,
+  });
+  /** Item 'item' stopped at `stage` with a change, the given runs and logs, and a body that runs `act`. */
+  async function failedWorld(runs: CiRun[], logs: Record<string, string>, act: Parameters<RecoveryWorld["setBody"]>[0], stage = "review", options: Parameters<typeof recoveryWorld>[0] = {}) {
+    const w = await make(options);
+    w.seed("item", 1, { stage });
+    w.withChange("item");
+    w.ci.runs = runs;
+    Object.assign(w.ci.fullLogs, logs);
+    w.setBody(act);
+    return w;
+  }
+  const known = (w: RecoveryWorld, check: string, name: string) => w.store.flakyTests().detect({
+    repositoryId: "repo", check, test: { suite: null, file: null, name }, commit: "head-0000", at: "2026-01-01T00:00:00Z",
+    evidence: [{ executionKey: "ci:1", role: "failing", commit: "head-0000", runRef: null, error: null }],
+  });
+  /** Puts the item back to a stop at `stage` (as restop, for the review stage). */
+  function restopAt(w: RecoveryWorld, id: string, reason: string, stage = "review") {
+    const labels = ["conveyor", `conveyor:${stage}`, "conveyor:blocked"];
+    w.sourceIssues.get(1)!.labels = labels;
+    w.store.upsertIssue({ id: "item", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "item", body: "", sourceState: "open", labels, sourceUpdatedAt: new Date().toISOString() });
+    w.store.setIssueProjection("item", { stage, state: "active", warning: null });
+    w.store.setIssueProjection("item", { stage, state: "blocked", warning: "stopped" });
+    w.store.setStageState({ issueId: "item", stageId: stage, status: "blocked", feedbackCycle: 0, configHash: w.config.hash });
+    w.stop(id, "item", reason, stage);
+  }
+  const twoFailed = () => [ciRun("unit", "failed"), ciRun("typecheck", "failed"), ciRun("lint", "failed"), ciRun("e2e", "passed")];
+
+  test("AC-1.1/AC-4.1 a failed required check returns the item to implementation with its evidence and feedback", async () => {
+    let result: Attempted | undefined;
+    const w = await failedWorld(twoFailed(), { "id-unit": UNIT_FAIL, "id-typecheck": TS_FAIL }, async ({ attempt }) => {
+      result = await attempt("operator.returnToStage", failedReturn("head-0001", { evidence: "Required checks unit and typecheck failed on head-0001" }));
+    });
+    const owner = subscriber(w.store);
+    w.stop("stop-1", "item", "CI failed: unit", "review");
+    await w.settle();
+    await owner.deliver();
+    await owner.deliver();
+    expect(result).toMatchObject({ ok: true, value: { status: expect.stringMatching(/started|queued/), stageId: "implementation" } });
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.labelWrites[0]!.labels).toContain("conveyor:implementation");
+    expect(w.labelWrites[0]!.labels).not.toContain("conveyor:review");
+    expect(w.store.listStageTransitions("item").at(-1)).toMatchObject({ kind: "resumed" });
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("cleared");
+    expect(owner.sent).toEqual([]);
+    const events = mutationEvents(w).map((event) => event.payload as { action: string; stopId: string; evidence: string });
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ action: "return-to-stage", stopId: "stop-1" });
+    for (const needle of ["unit", "typecheck", "head-0001"]) expect(events[0]!.evidence).toContain(needle);
+    const recorded = w.store.listConversationMessages("item").filter((message) => message.message.startsWith("Recovery action return-to-stage"));
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ actorId: "recovery-operator" });
+    for (const needle of ["unit", "typecheck", "head-0001"]) expect(recorded[0]!.message).toContain(needle);
+    // One attempt per failing key: the named test of unit, and the typecheck check that names none.
+    expect(attemptsOf(w)).toHaveLength(2);
+    // What the implementation run is handed.
+    const feedback = (w.store.getLatestSourceMutationByKeyPrefix("web-retry:item:")!.request as { retryFeedback: { message: string } }).retryFeedback.message;
+    for (const needle of ["unit", "https://ci.example.com/unit", "typecheck", "https://ci.example.com/typecheck", "The parser rejects an empty string", "confirmed", "src/parser.ts, the empty-input branch"]) expect(feedback).toContain(needle);
+    expect(feedback).not.toContain("https://ci.example.com/lint");
+    expect(feedback).not.toContain("e2e");
+    expect(feedback.length).toBeLessThanOrEqual(4_000);
+    expect(w.store.listConversationMessages("item").some((message) => message.stageId === "implementation" && message.message === feedback)).toBe(true);
+  });
+
+  test("AC-2.1 a return on a failed check that is not a finished code failure on the current head is refused", async () => {
+    const scenarios: Array<{ name: string; setup: (w: RecoveryWorld) => void; reference?: string; reason?: RegExp }> = [
+      { name: "not required", setup: (w) => { w.ci.runs = [ciRun("lint", "failed"), ciRun("unit", "passed")]; } },
+      { name: "older head", setup: (w) => { w.ci.byCommit = { "head-0001": [ciRun("unit", "passed")], "head-0000": [ciRun("unit", "failed")] }; } },
+      { name: "older head reference", reference: "head-0000", setup: (w) => { w.ci.byCommit = { "head-0001": [ciRun("unit", "passed")], "head-0000": [ciRun("unit", "failed")] }; } },
+      { name: "passed", setup: (w) => { w.ci.runs = [ciRun("unit", "passed"), ciRun("typecheck", "passed")]; } },
+      { name: "running", reason: /running/, setup: (w) => { w.ci.runs = [ciRun("unit", "failed"), ciRun("typecheck", "running")]; } },
+      { name: "queued", reason: /running|queued/, setup: (w) => { w.ci.runs = [ciRun("unit", "failed"), ciRun("typecheck", "queued")]; } },
+      { name: "never started", reason: /never started/, setup: (w) => { w.ci.runs = [ciRun("unit", "failed", { neverStarted: { annotation: null } })]; } },
+    ];
+    for (const scenario of scenarios) {
+      let result: Attempted | undefined;
+      const w = await failedWorld([], { "id-unit": UNIT_FAIL }, async ({ attempt }) => { result = await attempt("operator.returnToStage", failedReturn(scenario.reference ?? "head-0001")); });
+      scenario.setup(w);
+      // A reason that names no CI or check: a stop whose checks are all green would otherwise be resumed before the Operator runs.
+      w.stop("stop-1", "item", "The build is broken", "review");
+      await w.settle();
+      expect(result?.ok, scenario.name).toBe(false);
+      expect(errorOf(result), scenario.name).not.toBe("");
+      if (scenario.reason) expect(errorOf(result), scenario.name).toMatch(scenario.reason);
+      expect(w.labelWrites, scenario.name).toEqual([]);
+      expect(attemptsOf(w), scenario.name).toEqual([]);
+      expect(w.store.listStageTransitions("item").at(-1)!.kind, scenario.name).toBe("stopped");
+      expect(messages(w).some((message) => message.startsWith("Recovery action")), scenario.name).toBe(false);
+    }
+  });
+
+  test("AC-2.2 a failed-check return to a stage without the implementation role is refused", async () => {
+    const results: Attempted[] = [];
+    const w = await failedWorld([ciRun("unit", "failed")], { "id-unit": "(fail) parses the string [1.20ms]" }, async ({ attempt }) => {
+      for (const stage of ["review", "merge"]) results.push(await attempt("operator.returnToStage", failedReturn("head-0001", { stage })));
+    }, "merge");
+    w.stop("stop-1", "item", "CI failed: unit", "merge");
+    await w.settle();
+    expect(results.map((result) => result.ok)).toEqual([false, false]);
+    expect(errorOf(results[0])).toContain("not an implementation stage");
+    expect(w.labelWrites).toEqual([]);
+    expect(attemptsOf(w)).toEqual([]);
+  });
+
+  test("AC-3.1 a failure that only known flaky tests explain is not a reason for a return", async () => {
+    let result: Attempted | undefined;
+    const w = await failedWorld([ciRun("unit", "failed"), ciRun("integration", "failed")], { "id-unit": "(fail) parses the string [1.20ms]", "id-integration": CONFIG_FAIL }, async ({ attempt }) => {
+      result = await attempt("operator.returnToStage", failedReturn());
+    });
+    known(w, "unit", "parses the string");
+    known(w, "integration", "reads the config");
+    w.stop("stop-1", "item", "CI failed: unit", "review");
+    await w.settle();
+    expect(result?.ok).toBe(false);
+    expect(errorOf(result)).toContain("flaky");
+    expect(w.labelWrites).toEqual([]);
+    expect(attemptsOf(w)).toEqual([]);
+    expect(w.store.listStageTransitions("item").at(-1)!.kind).toBe("stopped");
+  });
+
+  test("AC-3.2 one failing test that is not known flaky makes the return valid", async () => {
+    let result: Attempted | undefined;
+    const w = await failedWorld([ciRun("unit", "failed"), ciRun("integration", "failed")], { "id-unit": "(fail) parses the string [1.20ms]", "id-integration": CONFIG_FAIL }, async ({ attempt }) => {
+      result = await attempt("operator.returnToStage", failedReturn());
+    });
+    known(w, "unit", "parses the string");
+    w.stop("stop-1", "item", "CI failed: unit", "review");
+    await w.settle();
+    expect(result).toMatchObject({ ok: true, value: { stageId: "implementation" } });
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.labelWrites[0]!.labels).toContain("conveyor:implementation");
+    expect(attemptsOf(w)).toHaveLength(1);
+  });
+
+  test("AC-4.2 a failed-check return without a full diagnosis is refused", async () => {
+    const results: Attempted[] = [];
+    const full = failedReturn().diagnosis;
+    const without = (key: string) => Object.fromEntries(Object.entries(full).filter(([name]) => name !== key));
+    const w = await failedWorld(twoFailed(), { "id-unit": UNIT_FAIL, "id-typecheck": TS_FAIL }, async ({ attempt }) => {
+      const incomplete = [undefined, without("cause"), without("certainty"), { ...full, certainty: "maybe" }, without("where")];
+      for (const diagnosis of incomplete) {
+        const input = failedReturn();
+        if (diagnosis === undefined) delete (input as Partial<typeof input>).diagnosis;
+        else input.diagnosis = diagnosis as typeof input.diagnosis;
+        results.push(await attempt("operator.returnToStage", input));
+      }
+      expect(w.labelWrites).toEqual([]);
+      expect(attemptsOf(w)).toEqual([]);
+      results.push(await attempt("operator.returnToStage", failedReturn("head-0001", { diagnosis: { ...full, certainty: "suspicion" } })));
+    });
+    w.stop("stop-1", "item", "CI failed: unit", "review");
+    await w.settle();
+    expect(results.slice(0, 5).map((result) => result.ok)).toEqual([false, false, false, false, false]);
+    expect(results[5]!.ok).toBe(true);
+    const feedback = (w.store.getLatestSourceMutationByKeyPrefix("web-retry:item:")!.request as { retryFeedback: { message: string } }).retryFeedback.message;
+    expect(feedback).toContain("suspicion");
+  });
+
+  /** Runs `stops` in order at the review stage, each with its head, runs and log; returns what each return answered. */
+  async function runStops(w: RecoveryWorld, reason: string, stops: Array<{ run: string; log: string }>, results: Attempted[], current: { n: number }) {
+    for (const [index, stop] of stops.entries()) {
+      const head = `head-000${index + 1}`;
+      current.n = index + 1;
+      w.changes.head = head;
+      w.ci.runs = [ciRun(stop.run, "failed")];
+      w.ci.fullLogs[`id-${stop.run}`] = stop.log;
+      restopAt(w, `stop-${index + 1}`, reason);
+      await w.settle();
+    }
+    expect(results).toHaveLength(stops.length);
+  }
+
+  test("AC-5.1 a third failed-check return for the same test is refused and handed to the owner", async () => {
+    const results: Attempted[] = [];
+    const current = { n: 0 };
+    const w = await failedWorld([], {}, async ({ attempt }) => {
+      results.push(await attempt("operator.returnToStage", failedReturn(`head-000${current.n}`, { diagnosis: { cause: `cause of stop ${current.n}`, certainty: "confirmed", where: "src/parser.ts" } })));
+    });
+    const owner = subscriber(w.store);
+    await runStops(w, "CI failed: unit", [
+      { run: "unit", log: "(fail) parses the string [1.20ms]" }, { run: "unit", log: "(fail) parses the string [1.20ms]" },
+      { run: "unit", log: "(fail) reads the config [3.00ms]" }, { run: "unit", log: "(fail) parses the string [1.20ms]" },
+    ], results, current);
+    await owner.deliver();
+    expect(results.slice(0, 3).map((result) => result.ok)).toEqual([true, true, true]);
+    expect(results[3]!.ok).toBe(false);
+    expect(errorOf(results[3])).toContain("two returns");
+    expect(w.labelWrites).toHaveLength(3);
+    expect(w.store.recoveryStop("stop-4")?.status).toBe("handed-over");
+    const handover = messages(w).filter((message) => message.startsWith("Operator handover"));
+    expect(handover).toHaveLength(1);
+    for (const needle of ["head-0001", "head-0002", "cause of stop 1", "cause of stop 2", "unit"]) expect(handover[0]).toContain(needle);
+    expect(handover[0]).not.toContain("head-0003");
+    expect(owner.sent).toHaveLength(2);
+    expect(attemptsOf(w).filter((attempt) => attempt.action === "return-to-stage")).toHaveLength(3);
+  });
+
+  test("AC-5.2 a third failed-check return for the same check without a named test is refused", async () => {
+    const results: Attempted[] = [];
+    const current = { n: 0 };
+    const w = await failedWorld([], {}, async ({ attempt }) => {
+      results.push(await attempt("operator.returnToStage", failedReturn(`head-000${current.n}`, { diagnosis: { cause: `cause of stop ${current.n}`, certainty: "confirmed", where: "src/types.ts" } })));
+    });
+    await runStops(w, "CI failed: typecheck", [{ run: "typecheck", log: TS_FAIL }, { run: "typecheck", log: TS_FAIL }, { run: "typecheck", log: TS_FAIL }], results, current);
+    expect(results.map((result) => result.ok)).toEqual([true, true, false]);
+    expect(errorOf(results[2])).toContain("two returns");
+    expect(w.store.recoveryStop("stop-3")?.status).toBe("handed-over");
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    for (const needle of ["head-0001", "head-0002", "typecheck"]) expect(handover).toContain(needle);
+    expect(w.labelWrites).toHaveLength(2);
+  });
+
+  test("AC-6.1 a failed-check return is refused and writes nothing when a fence closes while the CI provider is asked", async () => {
+    const conditions: Array<{ name: string; reason: RegExp; apply: (w: RecoveryWorld) => Promise<(() => Promise<void>) | void> }> = [
+      { name: "repository paused", reason: /paused/, apply: async (w) => { w.store.pauseRepository("repo", "maintenance", "operator"); } },
+      { name: "item paused", reason: /paused/, apply: async (w) => {
+        w.store.upsertIssue({ id: "item", repositoryId: "repo", sourceNumber: 1, sourceUrl: "https://example.com/1", title: "item", body: "", sourceState: "open", labels: ["conveyor", "conveyor:review", "conveyor:blocked", "conveyor:paused"], sourceUpdatedAt: "2026-01-02T00:00:00Z" });
+        w.store.setIssueProjection("item", { stage: "review", state: "paused", warning: null });
+      } },
+      { name: "person handling", reason: /person/, apply: async (w) => {
+        const gate = Promise.withResolvers<void>();
+        w.gates.getIssue = gate.promise;
+        const manual = w.service.retryIssue("item", "person retries", "maintainer");
+        await waitUntil(() => w.gates.arrivals > 0);
+        return async () => { gate.resolve(); await manual.catch(() => undefined); };
+      } },
+      { name: "newer stop", reason: /superseded/, apply: async (w) => {
+        w.store.recordJourneyEvent({ issueId: "item", stage: "review", kind: "resumed", reason: "a person retried" });
+        w.stop("stop-2", "item", "CI failed: other", "review");
+      } },
+      { name: "resumed", reason: /resumed|stale|superseded/, apply: async (w) => { await w.service.retryIssue("item", "person resumes", "maintainer"); } },
+    ];
+    for (const condition of conditions) {
+      let result: Attempted | undefined;
+      const later: { run?: (() => Promise<void>) | undefined } = {};
+      const gate = Promise.withResolvers<void>();
+      const w = await failedWorld([ciRun("unit", "failed")], { "id-unit": "(fail) parses the string [1.20ms]" }, async ({ attempt, index }) => {
+        if (index > 0) return;
+        w.ci.listGate = gate.promise;
+        const pending = attempt("operator.returnToStage", failedReturn());
+        await waitUntil(() => w.ci.listArrivals > 0);
+        later.run = await condition.apply(w) ?? undefined;
+        gate.resolve();
+        result = await pending;
+      });
+      w.stop("stop-1", "item", "CI failed: unit", "review");
+      await w.settle();
+      await later.run?.();
+      await w.settle();
+      expect(result?.ok, condition.name).toBe(false);
+      expect(errorOf(result), condition.name).toMatch(condition.reason);
+      expect(messages(w).some((message) => message.startsWith("Recovery action return-to-stage")), condition.name).toBe(false);
+      expect(mutationEvents(w), condition.name).toEqual([]);
+      expect(attemptsOf(w).filter((attempt) => attempt.action === "return-to-stage"), condition.name).toEqual([]);
+      expect(w.labelWrites.every((write) => !write.labels.includes("conveyor:implementation") || condition.name === "resumed" || condition.name === "person handling"), condition.name).toBe(true);
+    }
+  });
+
+  test("AC-7.1 the prompt, the skill, SPEC.md and the Operator documentation state the failed-check return rule", async () => {
+    const w = await make();
+    w.seed("item", 1);
+    w.setBody(() => undefined);
+    w.stop("stop-1", "item");
+    await w.settle();
+    const texts = [w.runs[0]!.prompt, await readFile("skills/conveyor-operator/SKILL.md", "utf8"), await readFile("SPEC.md", "utf8"), await readFile("docs/operator-mcp.md", "utf8")];
+    for (const text of texts) {
+      for (const needle of ["failed required check", "current head", "known flaky", "never started", "still running", "confirmed", "suspicion", "where to look", "two returns"]) expect(text).toContain(needle);
+    }
+    for (const text of texts.slice(2)) expect(text).toContain("operator.returnToStage");
   });
 });

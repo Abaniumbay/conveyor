@@ -2535,7 +2535,7 @@ export class ConveyorService {
       },
       scriptLog: (issue, stopId, stepId) => readStoppedScriptLog(store, config.settings.artifacts, issue.id, stopId, stepId),
       stopPending: (issueId) => store.listPendingStageTransitions().some((transition) => transition.issueId === issueId && transition.kind === "stopped"),
-      retry: (itemId, note, returnStage, expectedStopId) => this.#retries.retry(itemId, note, "Recovery Operator", true, returnStage, expectedStopId === undefined ? {} : { expectedStopId }),
+      retry: (itemId, note, returnStage, expectedStopId, feedback) => this.#retries.retry(itemId, note, "Recovery Operator", true, returnStage, { ...(expectedStopId === undefined ? {} : { expectedStopId }), ...(feedback === undefined ? {} : { feedback }) }),
       verifyHumanEvidence: (issueId, evidence) => this.#retries.verifyEvidence(issueId, evidence),
       answerQuestion: (questionId, answer, source, evidence) => this.answerQuestion(questionId, answer, source, evidence),
       itemHistory: (input) => this.#steering.itemHistory(input),

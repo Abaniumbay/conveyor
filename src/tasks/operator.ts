@@ -46,7 +46,16 @@ const failureLogInput = z.object({
   find: z.string().min(1).optional(),
 }).strict();
 const ciRerunInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
-const returnToStageInput = z.object({ itemId: z.string().min(1), stage: z.string().min(1), evidence: z.string().min(12).max(4_000), note: z.string().max(4_000).optional() }).strict();
+/** What the Operator found when it returns an item on a failed required check: every part is required. */
+const diagnosisInput = z.object({
+  cause: z.string().min(1).max(800),
+  certainty: z.enum(["confirmed", "suspicion"]),
+  where: z.string().min(1).max(500),
+}).strict();
+const returnToStageInput = z.object({
+  itemId: z.string().min(1), stage: z.string().min(1), evidence: z.string().min(12).max(4_000), note: z.string().max(4_000).optional(),
+  observation: observationInput.optional(), diagnosis: diagnosisInput.optional(),
+}).strict();
 const trackCauseInput = z.object({
   itemId: z.string().min(1), kind: z.string().min(1).max(100), fingerprint: z.string().min(1).max(300),
   evidence: z.string().min(12).max(4_000), observation: observationInput.optional(), title: z.string().min(1).max(200).optional(),
@@ -243,7 +252,7 @@ const requestCiRerun: TaskDefinition<unknown, z.infer<typeof ciRerunInput>, Deps
 const returnToStage: TaskDefinition<unknown, z.infer<typeof returnToStageInput>, Deps> = {
   name: "operator.returnToStage",
   kind: "tool",
-  description: "Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there.",
+  description: "Return the stopped item to an earlier configured stage of its pipeline when verified evidence shows the work belongs there. Evidence is source text or a person's message recorded after the stop, or observation ci-failed with the current head and a diagnosis (cause, certainty confirmed or suspicion, where to look): Conveyor then verifies a failed required check on the current head, which must not be a flaky-only failure, a check that never started or a check still running. At most two returns per failing test or check.",
   reads: [], writes: [], invalidates: [], input: returnToStageInput, mutating: true,
   async run({ deps, input }) {
     return pass({ issueId: input!.itemId, action: "return-to-stage", ...await recovery(deps, "operator.returnToStage").returnToStage(input!) });
