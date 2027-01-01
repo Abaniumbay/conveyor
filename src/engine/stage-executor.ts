@@ -26,6 +26,7 @@ import { ENTRY_APPROVAL_TASK_ID, remainingWorkStartsProcess } from "./remaining-
 
 export { ENTRY_APPROVAL_TASK_ID };
 import type { WaitKind } from "../events/topics";
+import type { GateResult } from "../gates/runtime";
 
 export type StageOutcome =
   | StageExecutionResult
@@ -51,7 +52,24 @@ export interface StageExecutorOptions {
    */
   fallbackMs?: (kind: WaitKind) => number | null;
   settings: { maxReturns: number };
+  /**
+   * Evaluates one function gate on the item's current state and records the evaluation. It runs in the
+   * service, never as a job. Absent: a stage with function gates cannot pass them.
+   */
+  gates?: GateEvaluator;
 }
+
+export interface GateCall {
+  issueId: string;
+  stageId: string;
+  list: "enter-gate" | "exit-gate";
+  /** The entry's id, `<file>#<function>` and effective `with`. */
+  id: string;
+  gate: string;
+  with: Record<string, unknown>;
+}
+
+export type GateEvaluator = (call: GateCall) => Promise<GateResult>;
 
 export interface ManualGateState {
   required: boolean;
@@ -117,7 +135,7 @@ function causeOfTask(task: string): StopCause {
 
 /** The gate or step that fails an item: a script step by its own id, any other task by its name. */
 function gateOf(task: CompiledTask): string {
-  return task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
+  return task.gate ?? task.task === "script.run" ? `${task.task}:${task.id}` : task.task;
 }
 
 const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask): string => failure.gate ?? task.task;
@@ -221,6 +239,15 @@ export class StageExecutor {
       enteredAt: resuming && sameRun ? context.run.enteredAt : clock().toISOString(),
     };
 
+    const entered = engineState(context).entered;
+    if (stage.enterGate && !(entered?.stage === stage.id && entered.epoch === epoch)) {
+      const refused = await this.#evaluateGates(run, "enter-gate", stage.enterGate);
+      // An enter gate never retries, so a failure always ends the execution.
+      if (refused !== "passed" && refused !== null) return refused;
+      engineState(context).entered = { stage: stage.id, epoch };
+      this.#persist(run, stage.enterGate[0]!.id);
+    }
+
     for (;;) {
       if (input.gateOnly && remainingWorkStartsProcess(stage, run.cursor)) {
         return { kind: "parked", stageId: stage.id, reason: "pending", wakeAt: null };
@@ -260,7 +287,17 @@ export class StageExecutor {
     // Entering (or re-entering after a park) the gate: nothing it reads is trusted.
     markStale(run.context, tasks.flatMap((task) => snapshotReads(task.reads)));
     this.#persist(run, tasks[0]?.id ?? run.stage.id);
+    let functionsEvaluated = false;
     for (const task of tasks) {
+      if (task.gate !== undefined) {
+        // Every function gate of the list is evaluated on the same state at the first one, so one round reports all failures.
+        if (functionsEvaluated) continue;
+        functionsEvaluated = true;
+        if (run.input.signal?.aborted) return { kind: "parked", stageId: run.stage.id, reason: "aborted", wakeAt: null };
+        const refused = await this.#evaluateGates(run, "exit-gate", tasks);
+        if (refused !== "passed") return refused;
+        continue;
+      }
       const wasWaitingForApproval = run.cursor.list === "exit-gate" && run.cursor.taskInstanceId === task.id
         && run.cursor.state === "pending" && run.cursor.wakeAt === null;
       const step = await this.#runTask(run, task, "exit-gate");
@@ -289,6 +326,7 @@ export class StageExecutor {
     if (board?.required && !board.approved) return this.#waitForApproval(run, "exit-gate", BOARD_APPROVAL_TASK_ID, board.message);
     const at = this.#o.clock().toISOString();
     for (const task of tasks) {
+      if (task.gate !== undefined) continue;
       const definition = this.#o.registry.require(task.task);
       if (definition.checkpoint?.scope === "gate") recordCheckpoint(run.context, definition, task.id, at);
     }
@@ -305,6 +343,32 @@ export class StageExecutor {
       kind: "advance", stageId: run.stage.id, nextStageId: next?.id ?? null, result: run.context.legacy ?? null,
       feedbackCycles: run.cursor.attempt - 1,
     };
+  }
+
+  /**
+   * Evaluates the function gates among `tasks`, all on the same state. Returns "passed" when every one
+   * passed; otherwise what routing the failure gives (an outcome that ends the execution, or null to run the stage again). The failure messages of
+   * all of them go into one report; the first failed entry in list order decides the route, except that
+   * an error always stops the item as blocked.
+   */
+  async #evaluateGates(run: Run, list: "enter-gate" | "exit-gate", tasks: readonly CompiledTask[]): Promise<StageOutcome | "passed" | null> {
+    const gates = tasks.filter((task) => task.gate !== undefined);
+    const results: Array<{ task: CompiledTask; result: GateResult }> = [];
+    for (const task of gates) {
+      const call: GateCall = { issueId: run.input.issueId, stageId: run.stage.id, list, id: task.id, gate: task.gate!, with: task.with };
+      const result: GateResult = this.#o.gates
+        ? await this.#o.gates(call)
+        : { kind: "error", message: "function gates are not available in this service" };
+      results.push({ task, result });
+    }
+    const unmet = results.filter(({ result }) => result.kind !== "passed");
+    if (unmet.length === 0) return "passed";
+    const errored = unmet.some(({ result }) => result.kind === "error");
+    const message = unmet
+      .map(({ task, result }) => `${task.id} (${task.gate}) ${result.kind === "error" ? "errored" : "failed"}: ${result.message}`)
+      .join("\n");
+    const first = unmet[0]!.task;
+    return this.#route(run, first, list, { kind: "fail", message, gate: gateOf(first), ...(errored ? { route: { stop: "blocked" } as Route } : {}) });
   }
 
   async #waitForApproval(run: Run, list: List, taskId: string, message: string): Promise<StageOutcome> {
@@ -433,7 +497,7 @@ export class StageExecutor {
   async #route(
     run: Run,
     task: CompiledTask,
-    list: List,
+    list: List | "enter-gate",
     failure: Extract<Step, { kind: "fail" }>,
   ): Promise<StageOutcome | null> {
     const { journal, settings } = this.#o;

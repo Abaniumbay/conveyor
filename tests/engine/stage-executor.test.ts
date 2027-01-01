@@ -3,11 +3,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { GateResult } from "../../src/gates/runtime";
 import type { RunEnvelope } from "../../src/runner/result";
 import { ConveyorStore } from "../../src/db/store";
 import { WaitDispatcher } from "../../src/app/wait-dispatcher";
 import { ExecutionStore } from "../../src/db/journal";
-import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, StageExecutor, type StageOutcome } from "../../src/engine/stage-executor";
+import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, StageExecutor, type GateCall, type GateEvaluator, type StageOutcome } from "../../src/engine/stage-executor";
 import { applyStageTransition } from "../../src/core/transition";
 import { explainStop } from "../../src/core/stop-explanation";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
@@ -203,7 +204,7 @@ function pipeline(...stages: CompiledStage[]): CompiledPipeline {
   return { id: "p", repositoryId: "repo-1", stages };
 }
 
-async function harness(options: { maxReturns?: number; fallbackMs?: (kind: WaitKind) => number | null } = {}) {
+async function harness(options: { maxReturns?: number; fallbackMs?: (kind: WaitKind) => number | null; gates?: GateEvaluator } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-stage-"));
   directories.push(directory);
   const store = await ConveyorStore.open(path.join(directory, "conveyor.sqlite"));
@@ -241,6 +242,7 @@ async function harness(options: { maxReturns?: number; fallbackMs?: (kind: WaitK
       manualGateWaiting: (input) => { manualGateWaits.push(input); },
       boardApproval: (input) => boardApproval(input),
       ...(options.fallbackMs ? { fallbackMs: options.fallbackMs } : {}),
+      ...(options.gates ? { gates: options.gates } : {}),
       settings: { maxReturns: options.maxReturns ?? 5 },
     });
   const run = (plan: CompiledPipeline, stageId: string, exec = executorFor()): Promise<StageOutcome> =>
@@ -1391,5 +1393,162 @@ describe("return limit accounting", () => {
     await run("ci-gate");
     await run("review");
     expect((await run("review")).kind).toBe("stopped");
+  });
+});
+
+describe("function gates", () => {
+  const fn = (h: Awaited<ReturnType<typeof harness>>, id: string, gate: string, extra: Partial<CompiledTask> = {}): CompiledTask =>
+    ({ ...ct(h.registry, id, "test.check"), task: "gate.function", gate, reads: [], writes: [], invalidates: [], implicitLoads: [], ...extra });
+  const withEnter = (base: CompiledStage, enterGate: CompiledTask[]): CompiledStage => ({ ...base, enterGate });
+
+  /** An evaluator answering by gate id: a list of results, the last one repeating; every call is logged with the acts. */
+  function scripted(answers: Record<string, GateResult[]>) {
+    const calls: GateCall[] = [];
+    const order: string[] = [];
+    const seen: Record<string, number> = {};
+    const gates: GateEvaluator = async (call) => {
+      calls.push(call);
+      order.push(`${call.list === "enter-gate" ? "enter" : "exit"}:${call.id}`);
+      const list = answers[call.id] ?? [{ kind: "passed", message: "" }];
+      const index = Math.min(seen[call.id] ?? 0, list.length - 1);
+      seen[call.id] = (seen[call.id] ?? 0) + 1;
+      return list[index]!;
+    };
+    return { calls, order, gates };
+  }
+  const failed = (message: string): GateResult => ({ kind: "failed", message });
+  const passed: GateResult = { kind: "passed", message: "" };
+
+  test("a failing function exit gate retries the actions with its message as feedback, then passes", async () => {
+    const script = scripted({ todos: [failed("Finish these todos: a"), passed] });
+    const h = await harness({ gates: script.gates });
+    h.activate();
+    const plan = pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate", "test.check"), fn(h, "todos", "todos.js#finished", { with: { maxOpen: 9 } })]));
+    const outcome = await h.run(plan, "implementation");
+    expect(outcome).toMatchObject({ kind: "advance", feedbackCycles: 1 });
+    expect(script.calls[0]).toEqual({ issueId: "issue-1", stageId: "implementation", list: "exit-gate", id: "todos", gate: "todos.js#finished", with: { maxOpen: 9 } });
+    expect(h.world.calls.filter((call) => call === "act")).toHaveLength(2);
+    const retry = h.journal.contextHistory("issue-1").map((row) => row.context.run).find((run) => run.attempt === 2)!;
+    expect(retry.feedback?.from).toEqual({ stage: "implementation", taskInstanceId: "todos" });
+    expect(retry.feedback?.message).toContain("Finish these todos: a");
+
+    const exhausted = await harness({ gates: scripted({ todos: [failed("no")] }).gates });
+    exhausted.activate();
+    const stopped = await exhausted.run(pipeline(stage("implementation", [ct(exhausted.registry, "act", "test.act")], [fn(exhausted, "todos", "todos.js#finished")], 0)), "implementation");
+    expect(stopped).toMatchObject({ kind: "stopped", state: "blocked" });
+  });
+
+  test("a failing enter gate stops the item before any action", async () => {
+    const script = scripted({ planReady: [failed("No plan yet")] });
+    const h = await harness({ gates: script.gates });
+    h.activate();
+    const plan = pipeline(withEnter(stage("implementation", [ct(h.registry, "act", "test.act")], [fn(h, "exit", "x.js#f")]), [fn(h, "planReady", "plan.js#ready")]));
+    const outcome = await h.run(plan, "implementation");
+    expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
+    const reason = (outcome as { reason: string }).reason;
+    expect(reason).toContain("planReady");
+    expect(reason).toContain("No plan yet");
+    expect(h.world.calls).toEqual([]);
+    expect(h.journal.getCursor("issue-1")).toBeNull();
+    expect(script.order).toEqual(["enter:planReady"]);
+  });
+
+  test("a failing enter gate returns to the named stage with its messages as feedback", async () => {
+    const h = await harness({ gates: scripted({ planReady: [failed("Plan has no cases")] }).gates });
+    h.activate();
+    const plan = pipeline(
+      stage("planning", [ct(h.registry, "act0", "test.act")], [ct(h.registry, "gate0", "test.check")]),
+      withEnter(stage("impl", [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate", "test.check")]), [fn(h, "planReady", "plan.js#ready", { onFail: { return: "planning" } })]),
+    );
+    const outcome = await h.run(plan, "impl");
+    expect(outcome).toMatchObject({ kind: "correction", stageId: "impl", targetStageId: "planning" });
+    expect((outcome as { reason: string }).reason).toContain("planReady");
+    expect((outcome as { reason: string }).reason).toContain("Plan has no cases");
+    expect(h.world.calls).toEqual([]);
+    expect(h.journal.getContext("issue-1")!.context.engine?.returns).toBe(1);
+  });
+
+  test("the enter gate runs once per entry and before the first action", async () => {
+    const script = scripted({ gate: [failed("once"), passed] });
+    const h = await harness({ gates: script.gates });
+    h.activate();
+    h.world.onAct = () => script.order.push("act");
+    const plan = pipeline(withEnter(stage("implementation", [ct(h.registry, "act", "test.act")], [fn(h, "gate", "a.js#f")]), [fn(h, "planReady", "plan.js#ready")]));
+    expect(await h.run(plan, "implementation")).toMatchObject({ kind: "advance", feedbackCycles: 1 });
+    expect(script.order).toEqual(["enter:planReady", "act", "exit:gate", "act", "exit:gate"]);
+
+    // A parked stage that resumes after a restart does not enter again.
+    const resumed = scripted({});
+    const r = await harness({ gates: resumed.gates });
+    r.activate();
+    let acts = 0;
+    r.world.actResult = () => (++acts === 1 ? pending("waiting") : pass({ agentId: "a", status: "done", summary: "s", reason: null, sessionId: null, runId: "r" }));
+    const resumePlan = pipeline(withEnter(stage("implementation", [ct(r.registry, "act", "test.act")], [ct(r.registry, "gate", "test.check")]), [fn(r, "planReady", "plan.js#ready")]));
+    expect((await r.run(resumePlan, "implementation")).kind).toBe("parked");
+    r.advance(120_000);
+    expect((await r.run(resumePlan, "implementation", r.executorFor())).kind).toBe("advance");
+    expect(resumed.calls).toHaveLength(1);
+    // A new entry into the stage, a fresh epoch, evaluates it again.
+    r.activate();
+    expect((await r.run(resumePlan, "implementation")).kind).toBe("advance");
+    expect(resumed.calls).toHaveLength(2);
+  });
+
+  test("all failing function gates of a list are reported together and the first one routes", async () => {
+    const script = scripted({ fnA: [failed("A msg"), passed], fnB: [passed], fnC: [failed("C msg"), passed] });
+    const h = await harness({ gates: script.gates });
+    h.activate();
+    const plan = pipeline(stage("implementation", [ct(h.registry, "act", "test.act")], [
+      ct(h.registry, "gate", "test.check"), fn(h, "fnA", "a.js#f"), fn(h, "fnB", "b.js#f"), fn(h, "fnC", "c.js#f", { onFail: { stop: "blocked" } }),
+    ]));
+    const outcome = await h.run(plan, "implementation");
+    expect(outcome).toMatchObject({ kind: "advance" });
+    const retry = h.journal.contextHistory("issue-1").map((row) => row.context.run).find((run) => run.attempt === 2)!;
+    expect(retry.feedback?.from.taskInstanceId).toBe("fnA");
+    expect(retry.feedback?.message).toContain("fnA (a.js#f) failed: A msg");
+    expect(retry.feedback?.message).toContain("fnC (c.js#f) failed: C msg");
+    expect(retry.feedback?.message).not.toContain("fnB");
+    expect(script.order.slice(0, 3)).toEqual(["exit:fnA", "exit:fnB", "exit:fnC"]);
+
+    const enter = scripted({ fnX: [failed("X msg")], fnY: [failed("Y msg")] });
+    const e = await harness({ gates: enter.gates });
+    e.activate();
+    const entering = pipeline(
+      stage("planning", [], [ct(e.registry, "g", "test.check")]),
+      withEnter(stage("impl", [ct(e.registry, "act", "test.act")], [ct(e.registry, "g2", "test.check")]), [
+        fn(e, "fnX", "x.js#f", { onFail: { return: "planning" } }), fn(e, "fnY", "y.js#f", { onFail: { stop: "blocked" } }),
+      ]),
+    );
+    const correction = await e.run(entering, "impl");
+    expect(correction).toMatchObject({ kind: "correction", targetStageId: "planning" });
+    expect((correction as { reason: string }).reason).toContain("fnX (x.js#f) failed: X msg");
+    expect((correction as { reason: string }).reason).toContain("fnY (y.js#f) failed: Y msg");
+    expect(enter.order).toEqual(["enter:fnX", "enter:fnY"]);
+  });
+
+  test("a function gate error stops the item whatever onFail says", async () => {
+    const routes: Array<Partial<CompiledTask>> = [{}, { onFail: { return: "planning" } }, { onFail: { stop: "needs-input" } }];
+    for (const route of routes) {
+      const h = await harness({ gates: scripted({ todos: [{ kind: "error", message: "boom" }], soft: [failed("soft")] }).gates });
+      h.activate();
+      const plan = pipeline(
+        stage("planning", [], [ct(h.registry, "g", "test.check")]),
+        stage("implementation", [ct(h.registry, "act", "test.act")], [fn(h, "soft", "s.js#f"), fn(h, "todos", "todos.js#finished", route)]),
+      );
+      const outcome = await h.run(plan, "implementation");
+      expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
+      const reason = (outcome as { reason: string }).reason;
+      for (const text of ["todos", "todos.js#finished", "boom"]) expect(reason).toContain(text);
+      expect(h.world.calls.filter((call) => call === "act")).toHaveLength(1);
+    }
+    const entering = await harness({ gates: scripted({ planReady: [{ kind: "error", message: "boom" }] }).gates });
+    entering.activate();
+    const outcome = await entering.run(pipeline(
+      stage("planning", [], [ct(entering.registry, "g", "test.check")]),
+      withEnter(stage("implementation", [ct(entering.registry, "act", "test.act")], [ct(entering.registry, "g2", "test.check")]), [fn(entering, "planReady", "plan.js#ready", { onFail: { return: "planning" } })]),
+    ), "implementation");
+    expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
+    expect((outcome as { reason: string }).reason).toContain("plan.js#ready");
+    expect(entering.world.calls).toEqual([]);
   });
 });

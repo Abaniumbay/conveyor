@@ -134,6 +134,8 @@ export interface EngineState {
   returns: number;
   returnsByStage?: Record<string, number>;
   plan?: string;
+  /** The stage and epoch whose enter gates have passed: they run once each time the item enters a stage. */
+  entered?: { stage: string; epoch: number };
 }
 
 export interface RunContext {
