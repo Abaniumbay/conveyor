@@ -2387,7 +2387,7 @@ describe("conveyor gate try", () => {
     // The runner in the container answers for the function the payload names.
     const answer = (value: unknown) => `printf '%s' '${JSON.stringify({ ok: true, returned: { value } })}'`;
     await engines.behave([
-      "input=$(cat)",
+      `input=$(cat "${engines.dir}/stdin-$count")`,
       "case \"$input\" in",
       `  *'"fn":"boom"'*) printf '%s' '${JSON.stringify({ ok: false, error: "gate exploded" })}' ;;`,
       `  *) ${answer({ pass: false, message: "Finish these todos (limit 7): write tests, push" })} ;;`,

@@ -77,8 +77,8 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output
 
 /**
  * A container engine stand-in (`docker`): answers what the launch asks before a run, and starts a run's command on the host
- * with the mounts mapped back to their host paths, the way the container would see them. The run network holder runs the
- * packaged `__bridge`, which forwards the loopback ports to the run's sockets. It proves the packaged executable and its MCP server, not an engine.
+ * with the mounts mapped back to their host paths, the way the container would see them. The run network holder only
+ * reports ready and waits. It proves the packaged executable and its MCP server, not an engine.
  */
 const FAKE_ENGINE = `#!/usr/bin/env python3
 import os, platform, sys
@@ -117,6 +117,12 @@ def mapped(text):
     for target, source in mounts:
         text = text.replace(target, source)
     return text
+# The run's network holder: here the run shares the host's network, where the service already listens on the port the
+# holder would forward, so the stand-in only says it is ready and stays until its input closes.
+if "--name" in args and args[args.index("--name") + 1].startswith("conveyor-net-"):
+    print("conveyor-bridge-ready", flush=True)
+    sys.stdin.read()
+    sys.exit(0)
 image = "smoke.example/image:1"
 command = [mapped(value) for value in args[args.index(image) + 1:]]
 env = dict(os.environ)
