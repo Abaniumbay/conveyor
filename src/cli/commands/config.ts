@@ -316,7 +316,7 @@ export const configShow: Command = {
   summary: "print the effective configuration, with !secret values redacted",
   async run(context) {
     const config = await loadCommandConfig(context, null);
-    const { plans: _plans, secrets = [], warnings: _warnings, ...effective } = config;
+    const { plans: _plans, secrets = [], warnings: _warnings, origins: _origins, ...effective } = config;
     if (effective.stages) {
       // The stages list is carried internally as the pipeline named "stages"; show it only once.
       effective.pipelines = Object.fromEntries(Object.entries(effective.pipelines).filter(([name]) => name !== STAGES_PIPELINE));
