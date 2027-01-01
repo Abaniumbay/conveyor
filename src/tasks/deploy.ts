@@ -130,6 +130,28 @@ function failureText(failed: Seen, target: string): string {
   return `The workflow ${target} did not succeed at ${short(failed.commit)} (${failed.run.state})${where}${jobs}.`;
 }
 
+/** The results that count: the merge commit's own, and the newest-first results on later commits that the host says contain it (only if the merge commit's is not a success). */
+async function countedResults(reads: DeployReads, deps: DeployTaskDeps, config: DeployedConfig, branch: string, merge: string): Promise<Seen[]> {
+  const address = deps.repository.address;
+  const onMerge = await seenOn(reads, deps, config, merge);
+  const counted: Seen[] = onMerge ? [onMerge] : [];
+  if (onMerge?.state === "success") return counted;
+  // A later deploy counts only on a commit the host says contains the merge commit; the newest comes first.
+  const later = (await reads.commitsAfter({ address, branch, commit: merge })).slice(0, LATER_COMMITS);
+  const found: Seen[] = [];
+  for (const commit of later) {
+    const seen = await seenOn(reads, deps, config, commit);
+    if (seen && await reads.commitContains({ address, commit: merge, candidate: commit })) found.push(seen);
+  }
+  return [...found, ...counted];
+}
+
+function passed(good: Seen, config: DeployedConfig, target: string): TaskResult {
+  const what = config.workflow !== undefined ? `workflow ${target}` : `status ${target}`;
+  const link = good.url === null ? "" : ` (${good.url})`;
+  return pass({ commit: good.commit, url: good.url, note: `Deployed at ${short(good.commit)}: ${what} succeeded${link}.` });
+}
+
 async function evaluate(args: Args): Promise<TaskResult> {
   const { config, deps, context } = args;
   const change: ChangeContext | null | undefined = context.change;
@@ -137,25 +159,9 @@ async function evaluate(args: Args): Promise<TaskResult> {
   const merge = change?.mergeCommitSha;
   if (!change || !merge) return stop("The change has no recorded merge commit, so there is nothing to look for a deploy of.");
   const reads = readerOf(deps);
-  const address = deps.repository.address;
-  const onMerge = await seenOn(reads, deps, config, merge);
-  const counted: Seen[] = onMerge ? [onMerge] : [];
-  if (onMerge?.state !== "success") {
-    // A later deploy counts only on a commit the host says contains the merge commit; the newest comes first.
-    const later = (await reads.commitsAfter({ address, branch: change.baseBranch, commit: merge })).slice(0, LATER_COMMITS);
-    const found: Seen[] = [];
-    for (const commit of later) {
-      const seen = await seenOn(reads, deps, config, commit);
-      if (seen && await reads.commitContains({ address, commit: merge, candidate: commit })) found.push(seen);
-    }
-    counted.unshift(...found);
-  }
+  const counted = await countedResults(reads, deps, config, change.baseBranch, merge);
   const { good, missed } = goodLater(counted, config.workflow !== undefined);
-  if (good) {
-    const what = config.workflow !== undefined ? `workflow ${target}` : `status ${target}`;
-    const link = good.url === null ? "" : ` (${good.url})`;
-    return pass({ commit: good.commit, url: good.url, note: `Deployed at ${short(good.commit)}: ${what} succeeded${link}.` });
-  }
+  if (good) return passed(good, config, target);
   // Every wait names the merge commit too: the timeout stop quotes the last one.
   const forMerge = ` The merge commit is ${short(merge)}.`;
   const active = counted.find((seen) => seen.state === "active");

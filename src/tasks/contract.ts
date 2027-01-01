@@ -184,6 +184,7 @@ const CHECK_ONLY_FLAGS = [
   ["stageEntryGuard", "guard a stage's entry"],
   ["observesExternal", "observe external state"],
   ["requestsRerun", "request a rerun"],
+  ["defaultOnFail", "have a default route for its failure"],
 ] as const satisfies readonly (readonly [keyof TaskDefinition, string])[];
 
 export function defineGroup<D>(group: string, definitions: TaskDefinition<any, any, D>[]): TaskGroup<D> {
@@ -207,7 +208,6 @@ export function defineGroup<D>(group: string, definitions: TaskDefinition<any, a
     }
     const misused = CHECK_ONLY_FLAGS.find(([flag]) => def[flag] && def.kind !== "check");
     if (misused) throw new Error(`${where}: only a check may ${misused[1]}`);
-    if (def.defaultOnFail && def.kind !== "check") throw new Error(`${where}: only a check may have a default route for its failure`);
     if (def.kind === "act") {
       const bad = def.writes.filter((key) => !isCapturedKey(key));
       if (bad.length > 0) {

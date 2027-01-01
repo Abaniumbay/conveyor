@@ -143,6 +143,12 @@ const returnGate = (failure: { gate?: string | undefined }, task: CompiledTask):
 const stopCause = (named: StopCause | undefined, failure: { cause?: StopCause | undefined }, task: CompiledTask): StopCause =>
   named ?? failure.cause ?? causeOfTask(task.task);
 
+/** A passing step; an exit-gate check's own note, when it gives one, goes to the stage's history line. */
+function passStep(list: List, output: unknown): Step {
+  const note = list === "exit-gate" ? (output as { note?: unknown } | null | undefined)?.note : undefined;
+  return typeof note === "string" && note !== "" ? { kind: "pass", note } : { kind: "pass" };
+}
+
 type List = "actions" | "exit-gate";
 type Step =
   | { kind: "pass"; /** What a passing exit-gate check says about itself, for the stage's history line. */ note?: string }
@@ -485,8 +491,7 @@ export class StageExecutor {
         const next = tasks[tasks.findIndex((t) => t.id === task.id) + 1];
         await this.#moveTo(run, { list: next ? "actions" : "exit-gate", taskInstanceId: next?.id ?? null });
       }
-      const note = list === "exit-gate" ? (result.output as { note?: unknown } | null | undefined)?.note : undefined;
-      return typeof note === "string" && note !== "" ? { kind: "pass", note } : { kind: "pass" };
+      return passStep(list, result.output);
     }
     if (result.status === "fail") {
       // A failing act may still have produced the envelope its outcome reports.

@@ -153,6 +153,11 @@ function stopWithConfiguredState(input: ApplyStageTransitionInput): ApplyStageTr
   };
 }
 
+/** The history line of an advance: the stage's own summary, else what the passing checks said, else a plain one. */
+function advanceReason(result: { stageId: string; note?: string }, summary: string | undefined): string {
+  return summary ?? result.note ?? `Completed ${result.stageId}`;
+}
+
 /** Apply the externally visible checkpoint once, then wait for reconciliation. */
 export async function applyStageTransition(
   input: ApplyStageTransitionInput,
@@ -162,7 +167,7 @@ export async function applyStageTransition(
   const stageResult = input.result.result?.stageResult;
   const detail = input.result.kind === "advance"
     ? {
-        reason: stageResult?.summary ?? input.result.note ?? `Completed ${input.result.stageId}`,
+        reason: advanceReason(input.result, stageResult?.summary),
         requiredFixes: [],
         resultStatus: stageResult?.status ?? null,
         actor: input.actor ?? null,
