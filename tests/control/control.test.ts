@@ -54,8 +54,7 @@ async function running(options: {
   childCreationStage?: "implementation" | "refinement" | "work-breakdown";
   childCreationTask?: "item.createChild" | "breakdown.createChildren";
   includeChildImplementationStage?: boolean;
-  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot; nativeStages?: readonly string[]; approvalAliases?: Record<string, string>;
-  gates?: GateRuntime; plans?: unknown[];
+  ciRetryRoute?: boolean; diskSnapshot?: DiskSnapshot; nativeStages?: readonly string[]; approvalAliases?: Record<string, string>; gates?: GateRuntime;
 } = {}) {
   const { rollup = false, childCreationStage = "implementation", childCreationTask, includeChildImplementationStage = false, ciRetryRoute = false } = options;
   const stoppedStage = ciRetryRoute ? "ci-gate" : childCreationStage;
@@ -80,7 +79,7 @@ async function running(options: {
       metadata: { closable: "conveyor:closable", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" }, ...approvalAliasLabels(options.approvalAliases),
     },
     runners: {},
-    plans: options.plans ?? [],
+    plans: [],
     pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [
       ...(ciRetryRoute ? [
         { id: "implementation", run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] },
@@ -152,7 +151,7 @@ async function running(options: {
     store.activateEnrollment("issue-1");
   }
   const calls = new CallMeter();
-  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, diskSnapshot: options.diskSnapshot, ...(options.gates ? { gates: options.gates } : {}) });
+  const service = new ConveyorService(config, store, github as never, { githubCalls: calls, diskSnapshot: options.diskSnapshot, gates: options.gates });
   // Most control tests keep admission drained; child-creation retries exercise the scheduler.
   if (!childCreationTask) service.drain("tests");
   const socket = path.join(home, "run/control.sock");
@@ -2384,7 +2383,8 @@ describe.skipIf(bwrapUnavailableReason() !== null)("conveyor gate try", () => {
     ].join("\n"));
     const entry = (id: string, gate: string, withValue: object) => ({ id, task: "gate.function", gate, kind: "check", with: withValue, onFail: null });
     const plans = [{ repositoryId: "app", stages: [{ id: "implementation", skipped: false, actions: [], exitGate: [entry("todos", "todos.js#finished", { maxOpen: 7 }), entry("boom", "todos.js#boom", {})] }] }];
-    const { store, cli, issues } = await running({ gates: new GateRuntime({ roots: [path.join(home, "scripts")], timeoutMs: 5_000 }), plans });
+    const { store, cli, issues, config } = await running({ gates: new GateRuntime({ roots: [path.join(home, "scripts")], timeoutMs: 5_000 }) });
+    (config.plans as unknown[]).push(...plans);
     store.todos().set("issue-1", [{ id: "a", text: "write tests", status: "pending" }, { id: "b", text: "push", status: "pending" }], null, "2026-10-01T00:00:00Z");
     const snapshot = () => JSON.stringify([store.getIssue("issue-1"), store.executions().getCursor("issue-1"), store.listStageTransitions("issue-1"), store.gateEvaluations().list("issue-1"), issues[0]!.labels, store.todos().get("issue-1")]);
     const before = snapshot();

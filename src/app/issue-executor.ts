@@ -81,6 +81,17 @@ export class IssueExecutor {
       ?? compilePipeline({ config, repositoryId, registry: createTaskRegistry() });
   }
 
+  /** The gate resolvers and the gate evaluator the service provided, left out when it gave none. */
+  #optionalServices(): Pick<IssueExecutorDependencies, "manualGate" | "manualGateWaiting" | "boardApproval" | "gates"> {
+    const { manualGate, manualGateWaiting, boardApproval, gates } = this.dependencies;
+    return {
+      ...(manualGate ? { manualGate } : {}),
+      ...(manualGateWaiting ? { manualGateWaiting } : {}),
+      ...(boardApproval ? { boardApproval } : {}),
+      ...(gates ? { gates } : {}),
+    };
+  }
+
   async execute(issue: StoredIssue): Promise<StageOutcome> {
     const { config, store, signal } = this.dependencies;
     const repositoryEntry = Object.entries(config.repositories)
@@ -197,10 +208,7 @@ export class IssueExecutor {
             warning: message,
           });
         },
-        ...(this.dependencies.manualGate ? { manualGate: this.dependencies.manualGate } : {}),
-        ...(this.dependencies.manualGateWaiting ? { manualGateWaiting: this.dependencies.manualGateWaiting } : {}),
-        ...(this.dependencies.boardApproval ? { boardApproval: this.dependencies.boardApproval } : {}),
-        ...(this.dependencies.gates ? { gates: this.dependencies.gates } : {}),
+        ...this.#optionalServices(),
         ...(this.dependencies.waitFallback ? { fallbackMs: (kind: WaitKind) => this.dependencies.waitFallback!(issue.repositoryId, kind) } : {}),
         settings: { maxReturns: config.settings.maxReturns },
       });

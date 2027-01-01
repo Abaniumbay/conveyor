@@ -149,7 +149,7 @@ interface ServiceImplementations {
   /** Measures the state directories in the background for `status`; none without one. */
   diskSnapshot?: DiskSnapshot | undefined;
   /** Runs the function gates of stages; without one a stage with a function gate stops at it. */
-  gates?: Pick<GateRuntime, "evaluate">;
+  gates?: Pick<GateRuntime, "evaluate"> | undefined;
 }
 
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;

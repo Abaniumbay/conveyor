@@ -88,6 +88,15 @@ function defaultSources(): SurfaceSources {
   };
 }
 
+/** The keys of a gate list's entries. They are normalised by a transform, so they are read from the two entry shapes. */
+function addGateListKeys(lines: Set<string>): void {
+  // An enter-gate names only functions; an exit-gate names a task or a function.
+  const enterKeys = inputKeys(functionGateEntrySchema);
+  const exitKeys = [...inputKeys(taskEntrySchema), ...enterKeys];
+  for (const key of enterKeys) lines.add(`config stages[].enter-gate[].${key}`);
+  for (const key of exitKeys) lines.add(`config stages[].exit-gate[].${key}`);
+}
+
 /** The sorted, unique lines of docs/public-surface.txt, without its header. */
 export function publicSurface(sources: SurfaceSources = defaultSources()): string[] {
   const lines = new Set<string>();
@@ -112,12 +121,7 @@ export function publicSurface(sources: SurfaceSources = defaultSources()): strin
     for (const key of inputKeys(plugin.configSchema)) lines.add(`config ${section[plugin.role]}.<name>.${key}`);
   }
   for (const key of inputKeys(sources.stage)) lines.add(`config stages[].${key}`);
-  // The entries of a gate list are normalised by a transform, so their keys are read from the two entry shapes.
-  for (const list of ["enter-gate", "exit-gate"]) {
-    // An enter-gate names only functions; an exit-gate names a task or a function.
-    const keys = list === "enter-gate" ? inputKeys(functionGateEntrySchema) : [...inputKeys(taskEntrySchema), ...inputKeys(functionGateEntrySchema)];
-    for (const key of keys) lines.add(`config stages[].${list}[].${key}`);
-  }
+  addGateListKeys(lines);
   for (const file of sources.builtinFiles) lines.add(`builtin ${file}`);
   for (const label of sources.labels) lines.add(`label ${label}`);
   return [...lines].sort();

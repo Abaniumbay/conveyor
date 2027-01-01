@@ -2768,10 +2768,6 @@ describe("ConveyorService dashboard", () => {
     expect(dashboardViews(service).issueJourney("github:owner/repo#31")?.findings).toEqual([
       { id: finding.id, type: "general", state: "open", author: "owner", location: "a.ts:4", url: "https://example.com/reviews/2", summary: "Rename this" },
     ]);
-    store.gateEvaluations().record("github:owner/repo#31", { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "failed", message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" });
-    expect(dashboardViews(service).issueJourney("github:owner/repo#31")?.gateEvaluations).toEqual([
-      { stage: "implementation", list: "exit-gate", gateId: "todos", gate: "todos.js#finished", result: "failed", message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" },
-    ]);
     const reclassifications = () => store.events().read({ type: "finding.changed" }).filter((event) => (event.payload as { change: string }).change === "reclassified");
     const superuser = { kind: "user" as const, id: "operator", name: "operator", role: "superuser" as const };
     await service.commands.dispatch("finding.reclassify", { issueId: "github:owner/repo#31", findingId: finding.id, type: "security" }, superuser);
@@ -3932,6 +3928,14 @@ describe("finding priorities on the Journey", () => {
   }
   const create = (store: ConveyorStore, body: string, type: "bug" | "style", priority?: "P1" | "P2" | "P3") =>
     store.findings().create({ issueId: "item", runId: null, author: "reviewer", headSha: "head", body, type, ...(priority ? { priority } : {}) });
+
+  test("the journey carries the function gate evaluations of the item", async () => {
+    const { store, journey } = await journeyWorld();
+    const entry = { stage: "review", list: "exit-gate" as const, gateId: "todos", gate: "todos.js#finished", result: "failed" as const, message: "Finish these todos: a", evaluatedAt: "2026-09-29T03:05:00Z" };
+    store.gateEvaluations().record("item", entry);
+    expect(journey().gateEvaluations).toEqual([entry]);
+    store.close();
+  });
 
   test("AC-41.1: each finding carries its priority, and one without a priority carries none", async () => {
     const { store, journey } = await journeyWorld();

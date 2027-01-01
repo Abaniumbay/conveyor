@@ -93,6 +93,12 @@ export async function stopAgentTransportsAfterService(
   await mcpSocket?.stop();
 }
 
+/** The runtime that evaluates function gates from the home's scripts folder, after the context declaration is written there. */
+async function gateRuntime(home: string): Promise<GateRuntime> {
+  await installGateDeclaration(path.join(home, "scripts")).catch((error: unknown) => log.warn("Could not write the gate context declaration", { home }, error));
+  return new GateRuntime({ roots: gateRoots(home), timeoutMs: GATE_TIME_LIMIT_MS });
+}
+
 export const serve: Command = {
   name: "serve",
   summary: "run Conveyor in the foreground (the service unit runs this)",
@@ -115,10 +121,10 @@ export const serve: Command = {
     });
     for (const warning of config.warnings ?? []) log.warn(warning);
     const plugins = new PluginRegistry(PLUGINS, pluginContext(config));
-    await installGateDeclaration(path.join(context.paths.home, "scripts")).catch((error: unknown) => log.warn("Could not write the gate context declaration", { home: context.paths.home }, error));
+    const gates = await gateRuntime(context.paths.home);
     const { client: itemSource, calls: githubCalls, waitEvents } = githubItems(plugins.context);
     let workers: WorkerCoordinator | undefined;
-    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: new GateRuntime({ roots: gateRoots(context.paths.home), timeoutMs: GATE_TIME_LIMIT_MS }), ...(waitEvents ? { waitEvents } : {}) });
+    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates, ...(waitEvents ? { waitEvents } : {}) });
     // The presentations (web routes, control socket, operator MCP) take narrow sources, never the service.
     const web = service.webSources();
     const control = service.controlSources();

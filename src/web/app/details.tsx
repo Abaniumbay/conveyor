@@ -351,15 +351,15 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
         );
       })}
     </ol>
-    <GateEvaluations entries={data.gateEvaluations ?? []} />
+    <GateEvaluations entries={data.gateEvaluations} />
   </>;
 }
 
 const GATE_MARKS: Record<string, string> = { passed: "✓", failed: "✗", error: "!" };
 
 /** The function gates' answers during the item's stages: stage, gate, result and the gate's message as text. */
-export function GateEvaluations({ entries }: { entries: readonly IssueGateEvaluationViewModel[] }) {
-  if (entries.length === 0) return null;
+export function GateEvaluations({ entries }: { entries?: readonly IssueGateEvaluationViewModel[] | undefined }) {
+  if (!entries?.length) return null;
   return <>
     <h3 class="journey-history-title">Gates</h3>
     <ol class="journey-list" data-gate-list>

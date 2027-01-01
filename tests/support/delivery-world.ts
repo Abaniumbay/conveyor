@@ -371,7 +371,7 @@ async function writeConfiguration(root: string, directory: string, repository: u
   interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
   renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage;
 }): Promise<string> {
-  const ownStages = options.ciGateStage || options.checkOnlyStageBefore || options.codeGuard || options.codeGuardStages || options.renameStages || options.preflightBeforeDeploy || options.functionGates ? await stagesWith(options) : null;
+  const ownStages = [options.ciGateStage, options.checkOnlyStageBefore, options.codeGuard, options.codeGuardStages, options.renameStages, options.preflightBeforeDeploy, options.functionGates].some(Boolean) ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeAliasedProviders(directory, options.approvalAliases);
   await writeFile(entrypoint, [
@@ -539,6 +539,14 @@ async function writeOperatorScripts(root: string, scriptLog: string, options: De
   const script = (name: string) => `import { appendFileSync } from "node:fs";\nawait Bun.stdin.text();\nappendFileSync(${JSON.stringify(scriptLog)}, "${name}\\n");\nconsole.log(JSON.stringify({ outcome: "success", summary: "${name} done" }));\n`;
   await writeFile(path.join(root, "deploy.ts"), options.deployScript ?? script("deploy"));
   await writeFile(path.join(root, "verify.ts"), options.verifyScript ?? script("verify"));
+  await mkdir(path.join(root, "scripts"), { recursive: true });
+  for (const [name, source] of Object.entries(options.functionGates?.scripts ?? {})) await writeFile(path.join(root, "scripts", name), source);
+}
+
+/** Sets the implementation agent's todo list on its `count`th run: the test's own, or one finished todo on the first run. */
+async function setImplementationTodos(options: DeliveryWorldOptions, count: number, set: (items: unknown[]) => Promise<unknown>): Promise<void> {
+  const todos = options.implementationTodos ? options.implementationTodos({ count }) : count === 1 ? [{ id: "t1", text: "Implement the feature", status: "done" as const }] : undefined;
+  if (todos) await set([...todos]);
 }
 
 /** The id a packaged stage has in this world, and the packaged stage an id belongs to (the stage's role in the logic below). */
@@ -585,10 +593,6 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
 
   const scriptLog = path.join(root, "scripts.log");
   await writeOperatorScripts(root, scriptLog, options);
-  if (options.functionGates) {
-    await mkdir(path.join(root, "scripts"), { recursive: true });
-    for (const [name, source] of Object.entries(options.functionGates.scripts)) await writeFile(path.join(root, "scripts", name), source);
-  }
   const { named, packagedOf } = stageNames(options);
 
   const example = parse(await readFile(path.join(EXAMPLES, "local/repositories.example.yaml"), "utf8")) as { repositories: Record<string, any> };
@@ -756,9 +760,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
         store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
       } else if (packagedOf(stage) === "implementation") {
         implementationRuns += 1;
-        await closeFindings();
-        const todos = options.implementationTodos ? options.implementationTodos({ count: implementationRuns }) : implementationRuns === 1 ? [{ id: "t1", text: "Implement the feature", status: "done" as const }] : undefined;
-        if (todos) await tool("todo.set", { items: todos }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" });
+        await closeFindings(); await setImplementationTodos(options, implementationRuns, (items) => tool("todo.set", { items }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" }));
         if (implementationRuns === 1) {
           // kaveh: writes a failing-test claim before Conveyor creates the change.
           await writeFile(path.join(input.workspace, "feature.txt"), "feature\n");
@@ -852,8 +854,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
     const built = new ConveyorService(config, forStore, observed as never, {
       plugins,
       harnesses: { codex: harness, "claude-code": { ...harness, profile: claudeCodeProfile } },
-      codeHosts: new CodeHostRegistry().register("github", host),
-      gates: new GateRuntime({ roots: gateRoots(root), timeoutMs: 10_000 }),
+      codeHosts: new CodeHostRegistry().register("github", host), gates: new GateRuntime({ roots: gateRoots(root), timeoutMs: 10_000 }),
       ...(options.waitEvents ? { waitEvents: options.waitEvents } : {}),
     });
     if (!options.publicLifecycle) {

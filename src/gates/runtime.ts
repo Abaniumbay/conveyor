@@ -73,6 +73,42 @@ function interpret(returned: unknown): GateResult {
   return { kind: answer.pass ? "passed" : "failed", message: answer.message ?? "" };
 }
 
+/** The bubblewrap command that runs the gate runner with the scripts folder read-only and no network, environment or other files. */
+function sandboxCommand(root: string): string[] {
+  const executable = resolveFilesystemPath(process.execPath);
+  const mounts = ["--ro-bind", root, root];
+  if (!executable.startsWith("/usr/") && existsSync(executable)) mounts.push("--ro-bind", executable, executable);
+  return [
+    hostBubblewrap(), "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--clearenv",
+    "--tmpfs", "/", "--dir", "/usr", "--ro-bind", "/usr", "/usr",
+    "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+    "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+    ...mounts, "--remount-ro", "/", "--chdir", root, "--setenv", "HOME", "/tmp",
+    "--", ...runnerCommand(),
+  ];
+}
+
+/** The runner's input as JSON; throws when the context or `with` cannot be serialised. */
+function payloadOf(input: unknown): string {
+  try {
+    return JSON.stringify(input);
+  } catch (error) {
+    throw new Error(`the gate input cannot be serialised: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+/** The result of the runner's printed answer; a missing or unreadable answer is an error. */
+function readAnswer(stdout: string, stderr: string, exitCode: number | null): GateResult {
+  let answer: { ok: boolean; error?: string; returned?: { none?: true; value?: unknown } };
+  try {
+    answer = JSON.parse(stdout) as typeof answer;
+  } catch {
+    return { kind: "error", message: `stopped without an answer (exit ${exitCode}): ${stderr.trim().slice(0, 500) || "no output"}` };
+  }
+  if (!answer.ok) return { kind: "error", message: answer.error ?? "failed" };
+  return interpret(answer.returned?.none ? undefined : answer.returned?.value);
+}
+
 export class GateRuntime {
   readonly #o: GateRuntimeOptions;
 
@@ -86,29 +122,17 @@ export class GateRuntime {
     if (!parsed) return { kind: "error", message: `${reference} is not <file>#<function>` };
     const located = resolveGateFile(this.#o.roots, parsed.file);
     if (!located.ok) return { kind: "error", message: located.error };
-    const executable = resolveFilesystemPath(process.execPath);
-    const mounts = ["--ro-bind", located.root, located.root];
-    if (!executable.startsWith("/usr/") && existsSync(executable)) mounts.push("--ro-bind", executable, executable);
-    let bubblewrap: string;
     try {
-      bubblewrap = hostBubblewrap();
+      const command = sandboxCommand(located.root);
+      const payload = payloadOf({ file: located.file, name: parsed.file, fn: parsed.fn, context, with: withValue });
+      return await this.#spawn(command, payload);
     } catch (error) {
       return { kind: "error", message: error instanceof Error ? error.message : String(error) };
     }
-    const command = [
-      bubblewrap, "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--clearenv",
-      "--tmpfs", "/", "--dir", "/usr", "--ro-bind", "/usr", "/usr",
-      "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-      "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-      ...mounts, "--remount-ro", "/", "--chdir", located.root, "--setenv", "HOME", "/tmp",
-      "--", ...runnerCommand(),
-    ];
-    let payload: string;
-    try {
-      payload = JSON.stringify({ file: located.file, name: parsed.file, fn: parsed.fn, context, with: withValue });
-    } catch (error) {
-      return { kind: "error", message: `the gate input cannot be serialised: ${error instanceof Error ? error.message : String(error)}` };
-    }
+  }
+
+  /** Runs the sandboxed runner on the payload within the time limit and reads its answer. */
+  async #spawn(command: string[], payload: string): Promise<GateResult> {
     const child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {} });
     let timedOut = false;
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, this.#o.timeoutMs);
@@ -118,14 +142,7 @@ export class GateRuntime {
       const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       if (timedOut) return { kind: "error", message: `timed out after ${this.#o.timeoutMs} ms` };
       if (stdout.length > MAX_OUTPUT) return { kind: "error", message: `printed more than ${MAX_OUTPUT} characters` };
-      let answer: { ok: boolean; error?: string; returned?: { none?: true; value?: unknown } };
-      try {
-        answer = JSON.parse(stdout) as typeof answer;
-      } catch {
-        return { kind: "error", message: `stopped without an answer (exit ${child.exitCode}): ${stderr.trim().slice(0, 500) || "no output"}` };
-      }
-      if (!answer.ok) return { kind: "error", message: answer.error ?? "failed" };
-      return interpret(answer.returned?.none ? undefined : answer.returned?.value);
+      return readAnswer(stdout, stderr, child.exitCode);
     } catch (error) {
       return { kind: "error", message: error instanceof Error ? error.message : String(error) };
     } finally {

@@ -248,6 +248,11 @@ interface Transition { fromStage: string | null; toStage: string | null; kind: s
 interface GateEntry { stage: string; list: string; gateId: string; gate: string; result: string; message: string; evaluatedAt: string }
 interface ApprovalChange { stage: string; required: boolean; createdAt: string }
 
+/** The history lines of an item's function gate evaluations. */
+function gateLines(gates: GateEntry[] = []): string[] {
+  return gates.map((gate) => `${gate.evaluatedAt}  gate       ${gate.stage} ${gate.list} ${gate.gateId} (${gate.gate})  ${gate.result}${gate.message ? `\n    ${gate.message}` : ""}`);
+}
+
 export const itemHistory: Command = {
   name: "item history",
   usage: "<item>",
@@ -260,7 +265,7 @@ export const itemHistory: Command = {
       `${entry.createdAt}  ${entry.kind.padEnd(10)} ${entry.fromStage ?? "-"} -> ${entry.toStage ?? "-"}  ${entry.resultStatus ?? entry.status}  ${entry.actor}${entry.reason ? `\n    ${entry.reason}` : ""}`,
     );
     for (const change of history.approvals) lines.push(`${change.createdAt}  approval   ${change.stage}  approval requirement turned ${change.required ? "on" : "off"}`);
-    for (const gate of history.gates ?? []) lines.push(`${gate.evaluatedAt}  gate       ${gate.stage} ${gate.list} ${gate.gateId} (${gate.gate})  ${gate.result}${gate.message ? `\n    ${gate.message}` : ""}`);
+    lines.push(...gateLines(history.gates));
     if (history.runs.length > 0) {
       lines.push("Runs and steps:");
       for (const run of history.runs) {

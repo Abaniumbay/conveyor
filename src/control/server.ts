@@ -216,6 +216,14 @@ async function requireApproval(sources: ControlSources, issueId: string, fields:
   return { result: { stage, required, changed: result.changed } };
 }
 
+/** Runs one configured function gate on the item's current state; nothing is recorded or moved. */
+async function tryGate(sources: ControlSources, issueId: string, fields: Record<string, unknown>) {
+  if (typeof fields.stage !== "string" || typeof fields.gate !== "string") throw new ControlError("stage and gate are required", 400);
+  const result = await sources.tryGate({ issueId, stage: fields.stage, gate: fields.gate });
+  if ("refused" in result) throw new ControlError(result.refused, 400);
+  return { result };
+}
+
 const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, fields: Record<string, unknown>, actor: CommandActor) => Promise<{ result: object }>) | undefined> = {
   retry: (sources, issueId, fields, actor) => sources.commands.dispatch("item.retry", { issueId, note: text(fields.note) }, actor),
   choose: (sources, issueId, fields, actor) => {
@@ -224,6 +232,7 @@ const BODY_COMMANDS: Record<string, ((sources: ControlSources, issueId: string, 
   },
   answer: (sources, issueId, fields, actor) => sources.commands.dispatch("item.answer", { issueId, text: text(fields.text) }, actor),
   "require-approval": requireApproval,
+  gate: (sources, issueId, fields) => tryGate(sources, issueId, fields),
 };
 
 const ITEM_COMMANDS: Record<string, "item.pause" | "item.promote" | "item.unpromote" | undefined> = {
@@ -427,13 +436,6 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           };
           const events = sources.store.listIssueRunEventsAfter(issueId, after, 500).map((event) => ({ ...event, machine: machineOfRun(event.runId) }));
           return json({ item: itemReference(sources, issueId), events });
-        }
-        if (method === "POST" && action === "gate") {
-          const input = await body(request);
-          if (typeof input.stage !== "string" || typeof input.gate !== "string") throw new ControlError("stage and gate are required", 400);
-          const result = await sources.tryGate({ issueId, stage: input.stage, gate: input.gate });
-          if ("refused" in result) throw new ControlError(result.refused, 400);
-          return json({ item: itemReference(sources, issueId), ...result });
         }
         const withBody = method === "POST" ? BODY_COMMANDS[action as string] : undefined;
         if (withBody) {

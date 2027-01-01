@@ -275,6 +275,22 @@ function returnRouteError(target: string, stageId: string, stageIds: readonly st
   return null;
 }
 
+/** Records why an entry's `onFail` cannot be followed: a return to an impossible stage, or a stop that is not a configured state. */
+function checkOnFail(
+  input: StageInput & { list: ListName; entry: Entry; override: TaskOverrideConfig | undefined },
+  onFail: CompiledTask["onFail"],
+  definition: Pick<TaskDefinition<any, any, any>, "name" | "stageEntryGuard">,
+): void {
+  const { config, stageIds, stage, errors, list, entry, override } = input;
+  if (onFail && "return" in onFail) {
+    const refused = returnRouteError(onFail.return, stage.id, stageIds, definition, override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`);
+    if (refused) errors.push(`${entry.path}: ${refused}`);
+  }
+  if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
+    errors.push(`${entry.path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);
+  }
+}
+
 function compileTask(
   input: StageInput & { list: ListName; entry: Entry; override: TaskOverrideConfig | undefined },
 ): CompiledTask | undefined {
@@ -320,13 +336,7 @@ function compileTask(
   };
 
   const onFail = override?.onFail ?? entry.config.onFail ?? null;
-  if (onFail && "return" in onFail) {
-    const refused = returnRouteError(onFail.return, stage.id, stageIds, definition, override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`);
-    if (refused) errors.push(`${path}: ${refused}`);
-  }
-  if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
-    errors.push(`${path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);
-  }
+  checkOnFail(input, onFail, definition);
 
   return {
     id: entry.id,
@@ -348,16 +358,9 @@ function compileTask(
 function compileFunctionGate(
   input: StageInput & { list: ListName; entry: Entry; override: TaskOverrideConfig | undefined; gate: string },
 ): CompiledTask {
-  const { config, stageIds, stage, errors, list, entry, override, gate } = input;
+  const { config, entry, override, gate } = input;
   const onFail = override?.onFail ?? entry.config.onFail ?? null;
-  if (onFail && "return" in onFail) {
-    const origin = override?.onFail === undefined ? "" : ` (repositories.${input.repositoryId}.overrides.stages.${stage.id}.${list}.${entry.id}.onFail)`;
-    const refused = returnRouteError(onFail.return, stage.id, stageIds, { name: gate }, origin);
-    if (refused) errors.push(`${entry.path}: ${refused}`);
-  }
-  if (onFail && "stop" in onFail && !(onFail.stop in config.labels.states)) {
-    errors.push(`${entry.path}: onFail.stop names "${onFail.stop}", which is not a configured labels.states key`);
-  }
+  checkOnFail(input, onFail, { name: gate });
   const defaults = config.settings.taskDefaults.wait;
   return {
     id: entry.id,
