@@ -22,6 +22,8 @@ export type WebStore = Pick<ItemStore, "getIssue" | "getIssueByNumber" | "listDe
 /** Everything the web routes take from the service besides the dashboard's reads: changes go through `commands`. */
 export interface WebSources {
   readonly config: ConveyorConfig;
+  /** The Conveyor home, where gate files are read from. */
+  readonly home: string;
   readonly store: WebStore;
   readonly commands: Pick<CommandBus, "dispatch">;
   /** Reconciled at least once, not stopping, and every repository onboarded and reconciling. */
@@ -53,7 +55,7 @@ export function webDependencies(
   username: string,
   push: PushConfiguration | null = null,
 ): Omit<WebHandlerDependencies, keyof DashboardReads> {
-  const { config, store } = sources;
+  const { config, home, store } = sources;
   return {
     auth,
     username,
@@ -78,7 +80,7 @@ export function webDependencies(
       return { id: issue.id, repository: issue.repositoryId, number: issue.sourceNumber };
     },
     getAgentProfiles: () => buildAgentProfiles(config),
-    getSetup: () => buildSetup(config),
+    getSetup: () => buildSetup(config, home),
     getReport: ({ period, repository, repositories, range }) => (!repositories.every((id) => Object.hasOwn(config.repositories, id))
       ? null
       : buildReport({ store, config, period, repository, repositories, range })),

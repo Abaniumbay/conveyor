@@ -799,6 +799,47 @@ export interface SetupStepViewModel {
   onFail: string | null;
 }
 
+/** A repository's effective values for a gate entry it overrides. */
+export interface SetupGateRepositoryViewModel {
+  repository: string;
+  /** The settings the repository runs the entry with; null when it has none. */
+  with: Record<string, unknown> | null;
+  onFail: string;
+  /** The configuration file (relative to the Conveyor home) that sets the override, when known. */
+  file: string | null;
+}
+
+/** One entry of a stage's enter or exit gates: a function or a built-in check. */
+export interface SetupGateViewModel {
+  id: string;
+  kind: "function" | "check";
+  /** `<file>#<function>` as configured, or the built-in task's name. */
+  name: string;
+  /** The task catalogue's description of a built-in check. */
+  description: string | null;
+  /** The entry's settings; null when it has none. */
+  with: Record<string, unknown> | null;
+  /** What a failure does, in words; the list's default when `onFail` is omitted. */
+  onFail: string;
+  /** The code of the gate file the next evaluation loads; null when it cannot be shown. */
+  code: string | null;
+  /** Why there is no code. */
+  codeProblem: string | null;
+  /** The configuration file (relative to the Conveyor home) that defines the entry, when known. */
+  file: string | null;
+  /** What to edit to change the gate file, relative to the Conveyor home. */
+  gateFile: string | null;
+  /** Says which file the code comes from when it is the packaged one. */
+  gateFileNote: string | null;
+  repositories: readonly SetupGateRepositoryViewModel[];
+  /** The agents an `agent.run` check uses, in order of preference. */
+  agents: readonly string[];
+  /** A gate a person approves after its automatic check passes. */
+  manual: boolean;
+  /** When the entry runs only for some CI modes (`ci.required`, …). */
+  when: string | null;
+}
+
 /** A configured stage, in pipeline order. */
 export interface SetupStageViewModel {
   id: string;
@@ -810,6 +851,10 @@ export interface SetupStageViewModel {
   manualApproval: boolean;
   actions: readonly SetupStepViewModel[];
   gate: readonly SetupStepViewModel[];
+  /** The function gates and built-in checks run when an item enters the stage, in order; empty for a legacy stage. */
+  enterGates: readonly SetupGateViewModel[];
+  /** The function gates and built-in checks run before an item leaves the stage, in order; empty for a legacy stage. */
+  exitGates: readonly SetupGateViewModel[];
   /** The repositories that pass this stage through without running it. */
   skippedBy: readonly string[];
 }

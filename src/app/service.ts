@@ -150,6 +150,13 @@ interface ServiceImplementations {
   diskSnapshot?: DiskSnapshot | undefined;
   /** Runs the function gates of stages; without one a stage with a function gate stops at it. */
   gates?: Pick<GateRuntime, "evaluate"> | undefined;
+  /** The Conveyor home, where the Setup page reads the gate files from; the configuration's folder without one. */
+  home?: string | undefined;
+}
+
+/** The Conveyor home the Setup page reads gate files from: the configured one, else the configuration's folder. */
+function homeOf(implementations: ServiceImplementations, config: ConveyorConfig): string {
+  return implementations.home ?? config.root;
 }
 
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;
@@ -281,6 +288,7 @@ export class ConveyorService {
   readonly #steering: Steering;
   readonly #diskSnapshot: DiskSnapshot | null;
   readonly #gates: Pick<GateRuntime, "evaluate"> | null;
+  readonly #home: string;
 
   constructor(
     readonly config: ConveyorConfig,
@@ -288,7 +296,7 @@ export class ConveyorService {
     itemSource: ItemSourceClient,
     implementations: ServiceImplementations = {},
   ) {
-    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null; this.#gates = implementations.gates ?? null;
+    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null; this.#gates = implementations.gates ?? null; this.#home = homeOf(implementations, config);
     this.#plugins = implementations.plugins ?? new PluginRegistry([], pluginContext(config));
     this.#webhooks = new WebhookSupervisor({
       config,
@@ -510,7 +518,7 @@ export class ConveyorService {
   static async create(
     config: ConveyorConfig,
     itemSource: ItemSourceClient,
-    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution" | "diskSnapshot" | "gates"> = {},
+    implementations: Pick<ServiceImplementations, "plugins" | "codeHosts" | "githubCalls" | "waitEvents" | "execution" | "diskSnapshot" | "gates" | "home"> = {},
   ): Promise<ConveyorService> {
     await ensureRuntimeDirectories(config);
     const store = await ConveyorStore.open(config.settings.database, {
@@ -3001,6 +3009,7 @@ export class ConveyorService {
   webSources(): WebSources {
     return {
       config: this.config,
+      home: this.#home,
       store: this.store,
       commands: this.commands,
       isReady: () => this.isReady(),

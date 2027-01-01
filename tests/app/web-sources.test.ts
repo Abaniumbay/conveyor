@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { ConveyorService } from "../../src/app/service";
@@ -27,5 +28,36 @@ describe("the web dependencies' reports", () => {
     expect((await web.getReport!({ ...scope, repositories: [first!] }))?.selected).toEqual([first!]);
     expect(await web.getReport!({ ...scope, repositories: [first!, "not-configured"] })).toBeNull();
     expect(await web.getReportDrilldown!({ ...scope, repositories: ["not-configured"], figure: "cohort", value: null })).toBeNull();
+  });
+});
+
+describe("the web dependencies' setup", () => {
+  test("reads the gate files of the service's Conveyor home", async () => {
+    const base = await mkdtemp(path.join(tmpdir(), "conveyor-setup-wiring-"));
+    bases.push(base);
+    await mkdir(path.join(base, "scripts"), { recursive: true });
+    await mkdir(path.join(base, "config"), { recursive: true });
+    await writeFile(path.join(base, "scripts/wired.js"), "// WIRED_GATE_CODE");
+    await writeFile(path.join(base, "config/conveyor.yaml"), `
+settings: { database: ${base}/db.sqlite, logs: ${base}/logs, workspaces: ${base}/ws, artifacts: ${base}/art }
+labels:
+  stageTemplate: "conveyor:{stage}"
+  states: { done: conveyor:done }
+  metadata: { closable: conveyor:closable, orderTemplate: "conveyor:order:{number}" }
+sources:
+  github: { type: github }
+stages:
+  - id: build
+    concurrency: 1
+    actions: [{ task: workspace.ensure }]
+    exit-gate: [{ id: wired, gate: "wired.js#check" }]
+repositories:
+  sample: { source: github, address: owner/sample, folder: /tmp/sample }
+`);
+    const config = await loadConfig(path.join(base, "config/conveyor.yaml"), undefined, { home: base });
+    const store = await ConveyorStore.open(path.join(base, "conveyor.sqlite"));
+    const web = webDependenciesOf(new ConveyorService(config, store, {} as never, { home: base }), {} as never, "operator");
+    const gate = web.getSetup!().pipelines[0]!.stages[0]!.exitGates[0]!;
+    expect(gate.code).toBe("// WIRED_GATE_CODE");
   });
 });

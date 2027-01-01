@@ -1,14 +1,24 @@
 // The Setup page's view model: the whole configuration, read-only. It shows what each part does and
 // who does it, never a secret, an environment value or a path on the machine.
 
+import { readFileSync } from "node:fs";
+import path from "node:path";
+
+import { originOf } from "../config/compose";
 import type { ConveyorConfig } from "../config/load";
-import { isNativeStage } from "../config/schema";
-import type { SetupFactViewModel, SetupPipelineViewModel, SetupStageViewModel, SetupStepViewModel, SetupViewModel } from "../web/types";
+import { isNativeStage, STAGES_PIPELINE } from "../config/schema";
+import { gateRoots, parseGateReference, resolveGateFile } from "../gates/files";
+import { createTaskRegistry } from "../tasks/catalogue";
+import type { SetupFactViewModel, SetupGateRepositoryViewModel, SetupGateViewModel, SetupPipelineViewModel, SetupStageViewModel, SetupStepViewModel, SetupViewModel } from "../web/types";
 
 type Pipeline = ConveyorConfig["pipelines"][string];
 type Stage = Pipeline["stages"][number];
 type TaskEntry = Extract<Stage, { actions: unknown }>["actions"][number];
 type Route = TaskEntry["onFail"];
+type NativeStage = Extract<Stage, { actions: unknown }>;
+type GateList = "enter-gate" | "exit-gate";
+
+const catalogue = createTaskRegistry();
 
 function displayName(id: string): string {
   return id.split(/[-_]/).filter(Boolean).map((part) => `${part[0]?.toUpperCase() ?? ""}${part.slice(1)}`).join(" ");
@@ -40,6 +50,71 @@ function onFail(pipeline: Pipeline, route: Route): string | null {
   return "stops";
 }
 
+/** What a failure does: the route's words, or the list's default (an exit gate retries, an enter gate stops). */
+function failure(pipeline: Pipeline, route: Route, list: GateList): string {
+  return onFail(pipeline, route) ?? (list === "exit-gate" ? "retries" : "stops");
+}
+
+const withOf = (value: unknown): Record<string, unknown> | null =>
+  typeof value === "object" && value !== null && Object.keys(value).length > 0 ? value as Record<string, unknown> : null;
+
+interface GateContext {
+  config: ConveyorConfig;
+  home: string;
+  pipelineId: string;
+  pipeline: Pipeline;
+  stage: NativeStage;
+}
+
+/** A file of the configuration as the operator edits it: relative to the home, the packaged defaults as `builtin:<file>`, never an absolute path. */
+function shownFile(home: string, file: string | undefined): string | null {
+  if (!file) return null;
+  const relative = path.relative(home, file);
+  if (relative.startsWith("state/builtin/")) return `builtin:${relative.split(path.sep).slice(3).join("/")}`;
+  return relative === "" || relative.startsWith("..") || path.isAbsolute(relative) ? path.basename(file) : relative.split(path.sep).join("/");
+}
+
+/** The gate file the runtime would load for `file`, read now: its code, or the reason there is none, and what to edit. */
+function gateCode(home: string, file: string): Pick<SetupGateViewModel, "code" | "codeProblem" | "gateFile" | "gateFileNote"> {
+  const roots = gateRoots(home);
+  const resolved = resolveGateFile(roots, file);
+  const gateFile = `scripts/${file}`;
+  if (!resolved.ok) {
+    // The lookup's message lists the folders on the machine; the page names only the scripts folder.
+    return { code: null, codeProblem: resolved.error.replace(/ \(looked in .*\)$/, " in scripts/ or the packaged gates"), gateFile, gateFileNote: null };
+  }
+  const packaged = !resolveGateFile([roots[0]!], file).ok;
+  const note = packaged ? `Packaged gate: a file ${gateFile} replaces it; until then the packaged file is used.` : null;
+  try {
+    return { code: readFileSync(resolved.file, "utf8"), codeProblem: null, gateFile, gateFileNote: note };
+  } catch (error) {
+    return { code: null, codeProblem: `gate file ${file} cannot be read (${(error as NodeJS.ErrnoException).code ?? "read failed"})`, gateFile, gateFileNote: note };
+  }
+}
+
+function gateEntry(context: GateContext, list: GateList, entry: TaskEntry & { gate?: string }, index: number): SetupGateViewModel {
+  const { config, home, pipelineId, pipeline, stage } = context;
+  const id = entry.id ?? entry.task;
+  const key = list === "enter-gate" ? "enterGate" : "exitGate";
+  const stagePath = pipelineId === STAGES_PIPELINE ? ["stages"] : ["pipelines", pipelineId, "stages"];
+  const position = pipeline.stages.findIndex((candidate) => candidate.id === stage.id);
+  const definedIn = shownFile(home, originOf(config.origins ?? [], [...stagePath, String(position), list, String(index)])?.file);
+  const repositories: SetupGateRepositoryViewModel[] = Object.entries(config.repositories)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([repository, configured]): SetupGateRepositoryViewModel[] => {
+      const override = configured.overrides?.stages[stage.id]?.[key]?.[id];
+      if (configured.pipeline !== pipelineId || !override) return [];
+      const file = shownFile(home, originOf(config.origins ?? [], ["repositories", repository, "overrides", "stages", stage.id, list, id])?.file);
+      return [{ repository, with: withOf(override.with ?? entry.with), onFail: failure(pipeline, override.onFail ?? entry.onFail, list), file }];
+    });
+  const base = { id, with: withOf(entry.with), onFail: failure(pipeline, entry.onFail, list), file: definedIn, repositories, agents: agentsOf(entry), manual: entry.manual === true, when: entry.when ?? null };
+  const reference = entry.gate === undefined ? null : parseGateReference(entry.gate);
+  if (entry.gate === undefined || !reference) {
+    return { ...base, kind: "check", name: entry.task, description: catalogue.get(entry.task)?.description ?? null, code: null, codeProblem: null, gateFile: null, gateFileNote: null };
+  }
+  return { ...base, kind: "function", name: entry.gate, description: null, ...gateCode(home, reference.file) };
+}
+
 function agentsOf(entry: TaskEntry): string[] {
   if (entry.task !== "agent.run") return [];
   const configured = entry.with as { agent?: unknown; agents?: unknown } | undefined;
@@ -51,7 +126,7 @@ function step(pipeline: Pipeline, entry: TaskEntry): SetupStepViewModel {
   return { task: entry.task, agents: agentsOf(entry), manual: entry.manual === true, when: entry.when ?? null, onFail: onFail(pipeline, entry.onFail) };
 }
 
-function stage(config: ConveyorConfig, pipelineId: string, pipeline: Pipeline, configured: Stage): SetupStageViewModel {
+function stage(config: ConveyorConfig, home: string, pipelineId: string, pipeline: Pipeline, configured: Stage): SetupStageViewModel {
   const skippedBy = Object.entries(config.repositories)
     .filter(([, repository]) => repository.pipeline === pipelineId && repository.overrides?.stages[configured.id]?.skip === true)
     .map(([id]) => id)
@@ -65,12 +140,15 @@ function stage(config: ConveyorConfig, pipelineId: string, pipeline: Pipeline, c
     skippedBy,
   };
   if (isNativeStage(configured)) {
+    const context = { config, home, pipelineId, pipeline, stage: configured };
     return {
       ...base,
       retries: configured.retries,
       manualApproval: configured.approval === "manual",
       actions: configured.actions.map((entry) => step(pipeline, entry)),
       gate: configured.exitGate.map((entry) => step(pipeline, entry)),
+      enterGates: (configured.enterGate ?? []).map((entry, index) => gateEntry(context, "enter-gate", entry, index)),
+      exitGates: configured.exitGate.map((entry, index) => gateEntry(context, "exit-gate", entry, index)),
     };
   }
   // A legacy stage runs one thing and may name its checks.
@@ -84,6 +162,8 @@ function stage(config: ConveyorConfig, pipelineId: string, pipeline: Pipeline, c
     retries: null,
     manualApproval: false,
     actions: [action],
+    enterGates: [],
+    exitGates: [],
     gate: checks.map((check) => ({ task: check, agents: config.checks[check] ? [config.checks[check].verifier] : [], manual: false, when: null, onFail: null })),
   };
 }
@@ -132,12 +212,12 @@ function rules(config: ConveyorConfig): SetupViewModel["rules"] {
   ];
 }
 
-/** The Setup page's view model, built from the configuration alone. */
-export function buildSetup(config: ConveyorConfig): SetupViewModel {
+/** The Setup page's view model: the configuration, and the gate files read from the Conveyor `home` now. */
+export function buildSetup(config: ConveyorConfig, home: string): SetupViewModel {
   const repositories = Object.entries(config.repositories).sort(([a], [b]) => a.localeCompare(b));
   const pipelines: SetupPipelineViewModel[] = Object.entries(config.pipelines).map(([id, pipeline]) => ({
     id,
-    stages: pipeline.stages.map((configured) => stage(config, id, pipeline, configured)),
+    stages: pipeline.stages.map((configured) => stage(config, home, id, pipeline, configured)),
     repositories: repositories.filter(([, repository]) => repository.pipeline === id).map(([repositoryId]) => repositoryId),
   }));
   const agentsByRunner = new Map<string, string[]>();

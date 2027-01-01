@@ -50,6 +50,8 @@ export interface ConveyorConfig extends ConveyorConfigData {
   packagedScriptSteps?: string[];
   /** The script steps (`stepKey([repository, stage id, step id])`) a repository override sets `with` for: the operator configured them explicitly. */
   overriddenScriptSteps?: string[];
+  /** Which file defined each part of an entrypoint's configuration (for the Setup page); absent for a directory. */
+  origins?: ConfigOrigin[];
   /** The pinned reference-configuration import, when the local files declare one. */
   import?: Pick<ResolvedImport, "repository" | "ref" | "path" | "sha">;
   mode?: ConfigMode;
@@ -942,6 +944,8 @@ export interface ConfigurationSource {
   /** The script steps (`<stage id>/<step id>`) the packaged defaults declare. */
   packagedScriptSteps: string[];
   resolvedImport?: ResolvedImport;
+  /** The files an entrypoint composed, each with the part of the document it defined; null for a directory. */
+  origins: ConfigOrigin[] | null;
 }
 
 /** Reads and merges the configuration at `target` without validating it. */
@@ -1114,12 +1118,17 @@ export async function readConfiguration(target: string, options: LoadConfigOptio
           artifacts: path.join(root, "data/artifacts"),
         },
   );
-  return { merged, mode, root, warnings, secrets, secretKeys, locate, packagedScriptSteps, ...(resolvedImport ? { resolvedImport } : {}) };
+  return { merged, mode, root, warnings, secrets, secretKeys, locate, packagedScriptSteps, origins: composedOrigins, ...(resolvedImport ? { resolvedImport } : {}) };
 }
 
 function rejectRemovedKeys(merged: unknown, locate: Locate | null): void {
   const removed = removedKeyIssues(merged);
   if (removed.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", removed, locate));
+}
+
+/** The loaded configuration's `origins` property, present only for an entrypoint. */
+function originsOf(origins: ConfigOrigin[] | null): { origins?: ConfigOrigin[] } {
+  return origins ? { origins } : {};
 }
 
 export async function loadConfig(
@@ -1128,7 +1137,7 @@ export async function loadConfig(
   registry: TaskRegistry | null = createTaskRegistry(),
   options: LoadConfigOptions = {},
 ): Promise<ConveyorConfig> {
-  const { merged, mode, root, warnings, secrets, locate, packagedScriptSteps, resolvedImport } = await readConfiguration(target, options);
+  const { merged, mode, root, warnings, secrets, locate, packagedScriptSteps, resolvedImport, origins } = await readConfiguration(target, options);
   dropWhenMigrating(merged, options);
   rejectRemovedKeys(merged, locate);
   const parsed = configSchema.safeParse(merged);
@@ -1183,6 +1192,7 @@ export async function loadConfig(
     mode,
     secrets,
     warnings,
+    ...originsOf(origins),
     ...(resolvedImport
       ? { import: { repository: resolvedImport.repository, ref: resolvedImport.ref, path: resolvedImport.path, sha: resolvedImport.sha } }
       : {}),
