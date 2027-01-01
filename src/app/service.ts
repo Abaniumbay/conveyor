@@ -88,7 +88,7 @@ import { CALL_SOURCES, CallMeter, withCallSource, type CallSource, type Provider
 import type { FindingType } from "../db/review-findings";
 import { setLongTimeout, type LongTimeout } from "./long-timeout";
 import { BOARD_APPROVAL_TASK_ID, ENTRY_APPROVAL_TASK_ID, type BoardApprovalResolver, type ManualGateResolver, type ManualGateWaitingNotifier } from "../engine/stage-executor";
-import { gateEvaluator } from "../gates/evaluator";
+import { gateEvaluator, tryGate } from "../gates/evaluator";
 import type { GateRuntime } from "../gates/runtime";
 import { systemClock, type Clock } from "./clock";
 
@@ -3011,6 +3011,18 @@ export class ConveyorService {
   }
 
   /** What the control socket, the release coordinator and the operator MCP read, and the commands they send. */
+  /** Runs one function gate of a stage on an item's current state without recording or moving anything. */
+  private async tryGate(input: { issueId: string; stage: string; gate: string }): Promise<{ refused: string } | { kind: "passed" | "failed" | "error"; message: string }> {
+    const issue = this.store.getIssue(input.issueId);
+    if (!issue) return { refused: `unknown item ${input.issueId}` };
+    const stage = this.config.plans.find((plan) => plan.repositoryId === issue.repositoryId)?.stages.find((candidate) => candidate.id === input.stage);
+    if (!stage) return { refused: `repository ${issue.repositoryId} has no stage "${input.stage}"` };
+    const entry = [...(stage.enterGate ?? []), ...stage.exitGate].find((task) => task.id === input.gate && task.gate !== undefined);
+    if (!entry?.gate) return { refused: `stage "${input.stage}" has no function gate "${input.gate}"` };
+    if (!this.#gates) return { refused: "function gates are not available in this service" };
+    return tryGate({ runtime: this.#gates, store: this.store, config: this.config }, { issueId: input.issueId, stageId: input.stage, gate: entry.gate, with: entry.with });
+  }
+
   controlSources(): ControlSources {
     return {
       config: this.config,
@@ -3029,6 +3041,7 @@ export class ConveyorService {
       canResumeRollupParent: (issueId) => this.canResumeRollupParent(issueId),
       canRetryIssue: (issueId) => this.canRetryIssue(issueId),
       retryTargetStage: (issueId) => this.retryTargetStage(issueId),
+      tryGate: (input) => this.tryGate(input),
       createIssue: (input) => this.createIssue(input),
       drain: (reason, upgrade) => this.drain(reason, upgrade),
       resumeAdmission: () => this.resumeAdmission(),

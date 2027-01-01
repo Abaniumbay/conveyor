@@ -272,6 +272,22 @@ export const itemHistory: Command = {
   },
 };
 
+export const gateTry: Command = {
+  name: "gate try",
+  usage: "<item> <stage> <gate>",
+  summary: "run one configured function gate on an item's current state and print the result; nothing is recorded or moved",
+  async run(context) {
+    const item = positional(context, 0, "item (for example conveyor:90)");
+    const stage = positional(context, 1, "stage id");
+    const gate = positional(context, 2, "gate id");
+    const result = await control<{ item: string; kind: "passed" | "failed" | "error"; message: string }>(context, "POST", `/v1/items/${encodeURIComponent(item)}/gate`, { stage, gate });
+    if (context.json) printJson(context, result);
+    else context.out(`${result.item} ${stage} ${gate}: ${result.kind}${result.message ? `\n${result.message}` : ""}`);
+    // passed 0, failed 1, error 3: a script can tell a gate that says no from a gate that could not run.
+    return result.kind === "passed" ? EXIT.ok : result.kind === "failed" ? EXIT.failure : EXIT.config;
+  },
+};
+
 interface RunEvent { id: number; runId: string; stageId: string; kind: string; type: string; payload: unknown; createdAt: string; machine?: Machine | null }
 
 /** A one-line summary of a run event's payload. */

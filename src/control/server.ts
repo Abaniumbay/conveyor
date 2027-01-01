@@ -411,7 +411,7 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
         log.info("Question answered", { item: itemReference(sources, question.issueId), question: question.id, actor: answeringActor.name });
         return json({ answered: question.id, item: itemReference(sources, question.issueId) });
       }
-      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|choose|answer|resume-waiting|pause|resume|promote|unpromote|require-approval))?$/.exec(route);
+      const itemRoute = /^(GET|POST) \/v1\/items\/([^/]+)(?:\/(history|logs|retry|choose|answer|resume-waiting|pause|resume|promote|unpromote|require-approval|gate))?$/.exec(route);
       if (itemRoute) {
         const [, method, reference, action] = itemRoute;
         const issueId = resolveItem(sources, decodeURIComponent(reference!));
@@ -427,6 +427,13 @@ export function createControlHandler(sources: ControlSources, info: ControlInfo,
           };
           const events = sources.store.listIssueRunEventsAfter(issueId, after, 500).map((event) => ({ ...event, machine: machineOfRun(event.runId) }));
           return json({ item: itemReference(sources, issueId), events });
+        }
+        if (method === "POST" && action === "gate") {
+          const input = await body(request);
+          if (typeof input.stage !== "string" || typeof input.gate !== "string") throw new ControlError("stage and gate are required", 400);
+          const result = await sources.tryGate({ issueId, stage: input.stage, gate: input.gate });
+          if ("refused" in result) throw new ControlError(result.refused, 400);
+          return json({ item: itemReference(sources, issueId), ...result });
         }
         const withBody = method === "POST" ? BODY_COMMANDS[action as string] : undefined;
         if (withBody) {
