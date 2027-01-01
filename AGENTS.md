@@ -33,7 +33,7 @@ Run these from the repository root.
 | Install dependencies | `bun install --frozen-lockfile` |
 | The tests your change affects | `bun run test:affected` |
 | Everything CI runs (do not run it yourself) | `bun run check` |
-| Quality report (complexity, changed-line coverage, architecture, suppressions) | CI runs the shared `Abaniumbay/quality-gate` action; limits and rules are in `quality/config.toml` |
+| Quality report (complexity, changed-line coverage, architecture, suppressions) | CI runs the shared `Abaniumbay/quality-gate` action; complexity is only reported, the other three block; limits and rules are in `quality/config.toml` |
 | Tests only | `bun run test` (a 60-second limit per test; plain `bun test` gives it to the first file only) |
 | One test file | `bun test tests/app/retention.test.ts` |
 | Tests whose name matches | `bun test -t "returns to implementation"` |
