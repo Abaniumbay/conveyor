@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { renderSafeMarkdown } from "../markdown";
 import { FINDING_TYPES } from "../../engine/finding-types";
 import type { FindingViewModel, IssueActivityViewModel, IssueGateEvaluationViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueJourneyTransitionViewModel, IssueJourneyViewModel, IssueRunEventViewModel, IssueRunViewModel } from "../types";
+import { stageTimes } from "../stage-time";
 import { formatClock, formatDateTime, formatElapsed } from "./format";
 
 type Load<T> = { status: "idle" | "loading" | "ready" | "failed"; data: T | null };
@@ -232,18 +233,12 @@ type StepStatus = "passed" | "current" | "ahead";
 function journeySteps(stages: readonly JourneyStage[], data: IssueJourneyViewModel, nowMs: number) {
   const finished = data.now.state === "done" || data.now.state === "completed";
   const current = finished ? stages.length : stages.findIndex((stage) => stage.id === data.now.stage);
-  const entries = [...data.transitions].filter((transition) => transition.toStage).sort((left, right) => left.createdAt.localeCompare(right.createdAt));
-  const spent = new Map<string, number>();
-  entries.forEach((entry, index) => {
-    const start = Date.parse(entry.createdAt);
-    const next = entries[index + 1];
-    const end = next ? Date.parse(next.createdAt) : finished ? start : nowMs;
-    if (Number.isFinite(start) && Number.isFinite(end) && end > start) spent.set(entry.toStage!, (spent.get(entry.toStage!) ?? 0) + (end - start) / 1000);
-  });
+  const { seconds: spent, waited } = stageTimes(data.transitions, data.now, nowMs);
   return stages.map((stage, index) => ({
     ...stage,
     status: (index < current ? "passed" : index === current ? "current" : "ahead") as StepStatus,
     seconds: spent.get(stage.id) ?? null,
+    waited: waited?.stage === stage.id ? waited.seconds : null,
     returns: data.transitions.filter((transition) => transition.kind === "correction" && transition.fromStage === stage.id).length,
   }));
 }
@@ -269,7 +264,8 @@ export function StageUsagePanel({ issueId, active, revision, stages = [] }: { is
             <span class="stage-usage-name"><span aria-hidden="true">{row.icon ?? "•"}</span> {row.name}</span>
             <span class="stage-usage-time">
               <span class="stage-usage-bar" aria-hidden="true"><span /></span>
-              <span>{row.seconds === null ? "—" : formatElapsed(Math.round(row.seconds))}{row.status === "current" && row.seconds !== null ? " so far" : ""}</span>
+              <span>{row.seconds === null ? "—" : formatElapsed(Math.round(row.seconds))}{row.status === "current" && row.seconds !== null && row.waited === null ? " so far" : ""}</span>
+              {row.waited !== null && <span class="stage-usage-wait">Waiting for you {formatElapsed(Math.round(row.waited))}</span>}
             </span>
             {used
               ? <span class="stage-usage-tokens">
@@ -318,7 +314,8 @@ export function JourneyPanel({ issueId, active, revision, csrfToken, canReclassi
         <li key={step.id} class={`journey-step journey-step--${step.status}${step.status === "current" ? ` journey-step--${tone}` : ""}`} style={{ "--i": index }} aria-current={step.status === "current" ? "step" : undefined}>
           <span class="journey-step-icon" aria-hidden="true">{step.status === "passed" ? "✓" : step.icon ?? "•"}</span>
           <span class="journey-step-name">{step.name}</span>
-          <span class="journey-step-time">{step.status === "current" ? humanize(now.state || "active") : step.seconds !== null ? formatElapsed(Math.round(step.seconds)) : step.status === "ahead" ? "" : "—"}</span>
+          <span class="journey-step-time">{step.waited !== null && step.seconds !== null ? formatElapsed(Math.round(step.seconds)) : step.status === "current" ? humanize(now.state || "active") : step.seconds !== null ? formatElapsed(Math.round(step.seconds)) : step.status === "ahead" ? "" : "—"}</span>
+          {step.waited !== null && <span class="journey-step-wait">Waiting for you {formatElapsed(Math.round(step.waited))}</span>}
           {step.returns > 0 && <span class="journey-step-returns" title={`Sent the item back ${step.returns} time${step.returns === 1 ? "" : "s"}`}>↺ {step.returns}</span>}
         </li>
       ))}
