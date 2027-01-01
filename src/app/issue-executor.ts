@@ -69,6 +69,11 @@ export interface IssueExecutorDependencies {
 export const SKIPPED_REASON = "skipped for this repository";
 
 /** The identity of the issue's recorded test plan, read from the stored body when there is one. */
+/** The pipeline's stage ids, and those of its implementation stages (found by role). */
+function stageIds(stages: readonly Parameters<typeof hasRole>[0][]): { stages: string[]; implementationStages: string[] } {
+  return { stages: stages.map((stage) => stage.id), implementationStages: stages.filter((stage) => hasRole(stage, "implementation")).map((stage) => stage.id) };
+}
+
 function planIdentity(store: Pick<ItemStore, "getIssue">, issue: { id: string; body: string }): string {
   return testPlanIdentity(store.getIssue(issue.id)?.body ?? issue.body);
 }
@@ -247,8 +252,7 @@ export class IssueExecutor {
         transitionId,
         entryHeads: await this.#enteredHeads(issue, runtimeRepository, plan, result),
         issue,
-        stages: pipeline.stages.map((candidate) => candidate.id),
-        implementationStages: pipeline.stages.filter((candidate) => hasRole(candidate, "implementation")).map((candidate) => candidate.id),
+        ...stageIds(pipeline.stages),
         labels: config.labels,
         result,
         actor: (() => {

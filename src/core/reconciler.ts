@@ -317,6 +317,22 @@ function recordClearance(
 }
 
 /**
+ * A process can stop after the source labels advance but before its local transition commits, so reconciliation
+ * completes the idempotent todo closeout. A person's return (or any label move) into the implementation stage starts a
+ * new todo round; the stage the item already was in never does, so a restart or a repeated webhook keeps the round.
+ */
+function closeOrStartTodoRound(
+  input: ReconcileRepositoryInput, issueId: string, current: { projectedStage: string | null } | null | undefined,
+  projected: { mode: string; stage: string | null; state: string | null }, eligible: boolean,
+): void {
+  if (!eligible) return;
+  if (movedForward(input.stages, current?.projectedStage ?? null, projected.stage, projected.state)) input.store.todos().closeOut(issueId);
+  if (projected.mode === "active" && projected.stage !== null && current?.projectedStage && current.projectedStage !== projected.stage && input.implementationStages?.includes(projected.stage)) {
+    input.store.todos().startRound(issueId);
+  }
+}
+
+/**
  * Refresh the local read model from one complete source snapshot, or from the issues changed
  * `since` a time (which cannot tell a deleted issue from an unchanged one).
  *
@@ -477,20 +493,7 @@ export async function reconcileRepository(
 
     if (visible) recordApprovalLabelChanges(input, issueId, current, sourceIssue.labels, projected.mode === "active" ? projected.stage : null);
 
-    // A process can stop after the source labels advance but before its local transition commits.
-    // Reconciliation observes that durable source checkpoint and completes the idempotent closeout.
-    if (eligible && movedForward(input.stages, current?.projectedStage ?? null, projected.stage, projected.state)) {
-      input.store.todos().closeOut(issueId);
-    }
-
-    // A person's return (or any label move) into the implementation stage starts a new todo round. The stage the
-    // item already was in never does, so a restart or a repeated webhook keeps the round.
-    if (
-      eligible && projected.mode === "active" && projected.stage !== null && current?.projectedStage &&
-      current.projectedStage !== projected.stage && input.implementationStages?.includes(projected.stage)
-    ) {
-      input.store.todos().startRound(issueId);
-    }
+    closeOrStartTodoRound(input, issueId, current, projected, eligible);
 
     if (!visible) {
       // A dependency stub: never enrolled, nothing to end.

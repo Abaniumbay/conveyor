@@ -563,8 +563,8 @@ async function writeOperatorScripts(root: string, scriptLog: string, options: De
 }
 
 /** Sets the implementation agent's todo list on its `count`th run: the test's own, or one finished todo whenever the round's list is empty (the first run, and after each return). */
-async function setImplementationTodos(options: DeliveryWorldOptions, count: number, roundIsEmpty: boolean, set: (items: unknown[]) => Promise<unknown>): Promise<void> {
-  const todos = options.implementationTodos ? options.implementationTodos({ count }) : roundIsEmpty ? [{ id: "t1", text: "Implement the feature", status: "done" as const }] : undefined;
+async function setImplementationTodos(options: DeliveryWorldOptions, count: number, store: ConveyorStore, set: (items: unknown[]) => Promise<unknown>): Promise<void> {
+  const todos = options.implementationTodos ? options.implementationTodos({ count }) : (store.todos().get("issue")?.items.length ?? 0) === 0 ? [{ id: "t1", text: "Implement the feature", status: "done" as const }] : undefined;
   if (todos) await set([...todos]);
 }
 
@@ -779,7 +779,7 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
         store.upsertIssue({ ...issue, body, sourceUpdatedAt: new Date().toISOString() });
       } else if (packagedOf(stage) === "implementation") {
         implementationRuns += 1;
-        await closeFindings(); await setImplementationTodos(options, implementationRuns, (store.todos().get("issue")?.items.length ?? 0) === 0, (items) => tool("todo.set", { items }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" }));
+        await closeFindings(); await setImplementationTodos(options, implementationRuns, store, (items) => tool("todo.set", { items }, named("implementation"), { id: "kaveh", name: "Kaveh", title: "Senior Developer" }));
         if (implementationRuns === 1) {
           // kaveh: writes a failing-test claim before Conveyor creates the change.
           await writeFile(path.join(input.workspace, "feature.txt"), "feature\n");
