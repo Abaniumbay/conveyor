@@ -59,3 +59,25 @@ describe("todo closeout", () => {
     expect(new ItemTodos(db).get("i")!.items).toEqual([{ id: "a", text: "A", status: "pending" }]);
   });
 });
+
+describe("todo rounds", () => {
+  test("a list stored before the rounds table becomes the current round; starting a round archives in order and never stores an empty list", () => {
+    const db = new Database(":memory:");
+    for (const migration of migrations.filter((m) => m.version <= 82)) db.exec(migration.sql);
+    db.exec("INSERT INTO item_todos(issue_id, items_json, run_id, updated_at) VALUES ('i', '[{\"id\":\"a\",\"text\":\"A\",\"status\":\"done\"}]', 'run', 'x')");
+    db.exec(migrations.find((m) => m.version === 83)!.sql);
+    const todos = new ItemTodos(db);
+    expect(todos.get("i")).toEqual({ items: [{ id: "a", text: "A", status: "done" }], runId: "run", updatedAt: "x" });
+    expect(todos.rounds("i")).toEqual([]);
+    todos.startRound("j");
+    expect(todos.rounds("j")).toEqual([]);
+    for (const id of ["b", "c"]) {
+      todos.startRound("i");
+      todos.startRound("i");
+      todos.set("i", [{ id, text: id.toUpperCase(), status: "pending" }], "r2", "y");
+    }
+    todos.startRound("i");
+    expect(todos.get("i")).toBeNull();
+    expect(todos.rounds("i").map((round) => round.items.map((item) => item.id))).toEqual([["a"], ["b"], ["c"]]);
+  });
+});

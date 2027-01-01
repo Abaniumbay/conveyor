@@ -121,6 +121,19 @@ describe("workspace.push todo reminder", () => {
     expect((await w.push({})).todoReminder).toBe(first);
   });
 
+  test("the reminder counts the current todo round only", async () => {
+    const w = await world();
+    set(w, [{ id: "old", text: "Old open work", status: "in_progress" }]);
+    w.todos.startRound("i1");
+    const empty = (await w.push({})).todoReminder as string;
+    expect(empty).toContain("no todo list");
+    expect(empty).not.toContain("Old open work");
+    set(w, [{ id: "n1", text: "New work", status: "in_progress" }, { id: "n2", text: "More", status: "pending" }]);
+    const reminder = (await w.push({})).todoReminder as string;
+    expect(reminder).toContain('Todos: current "New work"; 2 still open.');
+    expect(reminder).not.toContain("Old open work");
+  });
+
   test("AC-39.1: without a todo list the reply asks for one", async () => {
     const w = await world();
     for (const prepare of [() => {}, () => set(w, [])]) {

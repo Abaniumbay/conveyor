@@ -239,8 +239,8 @@ Gate open: advance. Gate `fail`: run the stage's actions again with `run.feedbac
 
 | Task | Kind | Reads | Writes / invalidates | Description |
 | --- | --- | --- | --- | --- |
-| `todo.get` | tool | - | - | Read the current item's todo list (kept across runs and returns), with finished/total progress and skipped history. |
-| `todo.set` | tool | - | - | Replace the current item's whole todo list: ordered items with a stable id, a short text, a status (pending, in_progress, done) and an optional weight (a positive whole number for its share of the work, default 1; the owner reads progress as a percentage from the weights). Retain existing completed and Conveyor-skipped history with their ids unchanged; after feedback add new ids for each required fix, failing CI check, or open finding. At most 40 pending or in_progress items and one in_progress. |
+| `todo.get` | tool | - | - | Read the current round's todo list with finished/total progress and skipped history. Each return to implementation starts a new todo round with an empty list; an interruption or retry continues the current one. |
+| `todo.set` | tool | - | - | Replace the current item's whole todo list: ordered items with a stable id, a short text, a status (pending, in_progress, done) and an optional weight (a positive whole number for its share of the work, default 1; the owner reads progress as a percentage from the weights). After a return to implementation (from CI or review) the list starts empty: write this round's work only. After an interruption or retry continue the current list, retaining its completed and Conveyor-skipped todos with their ids unchanged and adding new ids for new work. A list longer than the limit of the implementation stage's todos gate (finished and skipped todos count) is refused: merge open todos. At most 40 pending or in_progress items and one in_progress. |
 | `todo.update` | tool | - | - | Change one todo's status (pending, in_progress, done) and/or note by id. Conveyor-skipped entries are immutable history. Starting one item moves no other: finish or pause the current one first. |
 
 ### workspace

@@ -1165,7 +1165,6 @@ export class DashboardViews {
       return [...new Map(actors.map((actor) => [`${actor.type}:${actor.name}:${actor.title ?? ""}`, actor])).values()];
     };
     const cursor = this.#store.executions().getCursor(issue.id);
-    const todos = this.#store.todos();
     const tone = (itemState: string): IssueTone => {
       if (itemState === "done" || itemState === "completed") return "success";
       if (["blocked", "error", "rejected", "needs-intervention", "inconsistent"].includes(itemState)) return "danger";
@@ -1188,7 +1187,7 @@ export class DashboardViews {
       testPlan: testPlanView(issue.body),
       manualGates, approval: this.#approvalOf(issue.id, manualWaiting, stopped, stageNamesById),
       csrfToken, notes: this.#store.notes().list(issue.id),
-      ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []),
+      ...this.#todoDetails(issue),
       stage: issue.projectedStage,
       stageBadge,
       searchActors: issue.projectedStage ? actorsForStage(issue.projectedStage) : [],
@@ -1430,6 +1429,12 @@ export class DashboardViews {
   }
 
   /** The todo progress, or the criteria-with-tests progress an implementation item shows while it has no todo list. */
+  #todoDetails(issue: StoredIssue) {
+    const todos = this.#store.todos();
+    const todoRounds = todos.rounds(issue.id).map((round) => ({ items: round.items }));
+    return { ...this.#progressOf(issue, todos.get(issue.id)?.items ?? []), ...(todoRounds.length > 0 ? { todoRounds } : {}) };
+  }
+
   #progressOf(issue: StoredIssue, items: readonly TodoItem[]): { todos: IssueTodosViewModel | null; evidence: IssueEvidenceViewModel | null } {
     const implementing = items.length === 0 && stageIdHasRole(this.#config, issue.repositoryId, issue.projectedStage ?? undefined, "implementation");
     return { todos: todosView(items), evidence: implementing ? evidenceView(this.#sources.criterionApprovalStates(issue)) : null };

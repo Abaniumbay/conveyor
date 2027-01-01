@@ -2962,3 +2962,26 @@ test("the item page lists function gate evaluations", () => {
   expect(html).not.toContain("<b>these</b>");
   expect(renderToString(h(GateEvaluations, { entries: [] }))).toBe("");
 });
+
+describe("renderDashboard todo rounds", () => {
+  test("shows the earlier todo rounds below the current list, read-only and closed, escaped", () => {
+    const item = (id: string, text: string) => ({ id, text, status: "done" as const });
+    const current = { finished: 1, percent: 100, skipped: 0, total: 1, current: null, items: [item("n1", "Current work")] };
+    const issue = { ...backlogIssue, id: "w", number: 78, working: true, stage: "implementation", todos: current, todoRounds: [{ items: [item("a", "First <b>round</b>")] }, { items: [item("b", "Second round")] }] };
+    const render = (over: object) => renderDashboard({ ...dashboard, selectedIssue: { ...issue, ...over }, stages: [{ ...dashboard.stages[0]!, issues: [issue] }], backlog: [backlogIssue] });
+    const html = render({});
+    const section = html.slice(html.indexOf('data-summary-section="todos"'));
+    expect(section.indexOf("Current work")).toBeLessThan(section.indexOf("First &lt;b>round&lt;/b>"));
+    expect(section.indexOf("First")).toBeLessThan(section.indexOf("Second round"));
+    const rounds = section.match(/<details class="todo-round"[^>]*>[\s\S]*?<\/details>/g)!;
+    expect(rounds).toHaveLength(2);
+    for (const round of rounds) {
+      expect(round.startsWith("<details class=\"todo-round\">")).toBe(true);
+      expect(round).not.toContain(" open");
+      expect(round).not.toMatch(/<button|<input|<form/);
+    }
+    expect(html).not.toContain("<b>round</b>");
+    expect(render({ todoRounds: undefined })).not.toContain("todo-round");
+    expect(render({ todos: null })).toContain("no todos in this round");
+  });
+});

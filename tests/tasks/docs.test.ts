@@ -29,6 +29,38 @@ describe("docs/tasks.md", () => {
     expect(section).toContain("A todo without a weight counts as 1");
   });
 
+  test("the todo tools, the implementer instructions and the handover give the same round rule", async () => {
+    const read = async (file: string) => (await readFile(path.join(import.meta.dir, "../..", file), "utf8")).replaceAll(/\s+/g, " ");
+    const instructions = await read("examples/config/instructions/kaveh.md");
+    const section = instructions.slice(instructions.indexOf("## Todo list"), instructions.indexOf("## Navigating the code"));
+    expect(section).toContain("When you return from CI or review, write a new list for this round's work only");
+    expect(section).toContain("After an interruption or retry the list exists: continue the existing list");
+    expect(section).not.toContain("keep the existing items");
+    const descriptions = createTaskRegistry();
+    const get = descriptions.require("todo.get").description;
+    const set = descriptions.require("todo.set").description;
+    for (const text of [get, set]) {
+      expect(text).toContain("return to implementation");
+      expect(text).toContain("interruption or retry");
+    }
+    expect(set).toContain("merge open todos");
+  });
+
+  test("the documents explain todo rounds, the earlier rounds on the Delivery tab and the limit of the gate", async () => {
+    const read = async (file: string) => (await readFile(path.join(import.meta.dir, "../..", file), "utf8")).replaceAll(/\s+/g, " ");
+    const [specification, dashboard, configuration, tasks, stages] = await Promise.all(["SPEC.md", "docs/dashboard.md", "docs/configuration.md", "docs/tasks.md", "examples/config/stages.yaml"].map(read));
+    for (const text of [specification, dashboard, configuration, tasks]) expect(text!.toLowerCase()).toContain("todo round");
+    expect(specification).toContain("each return to the implementation stage starts a new todo round");
+    expect(dashboard).toContain("each closed by default");
+    expect(dashboard).toContain("a new todo round starts");
+    expect(configuration).toContain("with: { max: 9 }");
+    expect(configuration).toContain("it counts all of them, finished and skipped ones included");
+    expect(configuration).toContain("`maxOpen`, the limit's earlier name, still works");
+    expect(tasks).toContain("is refused: merge open todos");
+    expect(stages).toContain('gate: "todos.js#finished", with: { max: 9 }');
+    expect(stages).not.toContain("maxOpen: 9");
+  });
+
   test("the instructions tell agents to read a linked CI log before deciding a cause, and the docs describe the inputs", async () => {
     const read = async (file: string) => (await readFile(path.join(import.meta.dir, "../..", file), "utf8")).replaceAll(/\s+/g, " ");
     for (const agent of ["kaveh", "reviewer", "darya", "test-planner"]) {

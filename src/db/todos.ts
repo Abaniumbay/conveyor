@@ -64,6 +64,28 @@ export class ItemTodos {
   }
 
   /**
+   * Starts a new round: the current list, when it has todos, becomes the newest earlier round and the
+   * current list is empty. With no todos it changes nothing, so applying it twice archives once.
+   */
+  startRound(issueId: string): void {
+    const list = this.get(issueId);
+    if (!list || list.items.length === 0) return;
+    this.#db.transaction(() => {
+      this.#db
+        .query("INSERT INTO item_todo_rounds(issue_id, items_json, run_id, updated_at) VALUES (?, ?, ?, ?)")
+        .run(issueId, JSON.stringify(list.items), list.runId, list.updatedAt);
+      this.#db.query("DELETE FROM item_todos WHERE issue_id = ?").run(issueId);
+      eventLog(this.#db).append("todo.changed", {}, { issueId });
+    })();
+  }
+
+  /** The lists of the earlier rounds, oldest first. */
+  rounds(issueId: string): TodoList[] {
+    const rows = this.#db.query("SELECT items_json, run_id, updated_at FROM item_todo_rounds WHERE issue_id = ? ORDER BY seq").all(issueId) as Row[];
+    return rows.map((row) => ({ items: JSON.parse(row.items_json) as TodoItem[], runId: row.run_id, updatedAt: row.updated_at }));
+  }
+
+  /**
    * Marks every pending or in_progress entry skipped with the closeout note. Done and already skipped
    * entries are untouched, so applying it twice changes nothing.
    */

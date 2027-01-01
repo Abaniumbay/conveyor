@@ -1853,4 +1853,18 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS gate_evaluations_issue ON gate_evaluations(issue_id, seq);
     `,
   },
+  {
+    version: 83,
+    sql: `
+      -- The todo lists of an item's earlier rounds, oldest first; item_todos holds the current round.
+      CREATE TABLE IF NOT EXISTS item_todo_rounds (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        items_json TEXT NOT NULL,
+        run_id TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS item_todo_rounds_issue ON item_todo_rounds(issue_id, seq);
+    `,
+  },
 ];
