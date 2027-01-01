@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { stringify } from "yaml";
 
 import { BUILTIN_FILES, builtinDigest } from "../../config/builtin";
+import { coordinatorContainerErrors } from "../../config/coordinator-runs";
 import { redactSecrets } from "../../config/compose";
 import { isNativeStage, STAGES_PIPELINE } from "../../config/schema";
 import { ConfigError, loadConfig, stepKey, type ConveyorConfig } from "../../config/load";
@@ -288,6 +289,8 @@ export const configCheck: Command = {
   async run(context) {
     const config = await loadCommandConfig(context);
     const errors = sandboxSetupErrors(config, context.paths.home);
+    // The runs that start in a container on the coordinator need the engine and an image.
+    const containerErrors = coordinatorContainerErrors(config);
     const gateErrors = await gateFileErrors(config, context.paths.home);
     if (gateErrors.length > 0) {
       context.err(gateErrors.map((error) => `Error: ${error}`).join("\n"));
@@ -295,10 +298,11 @@ export const configCheck: Command = {
     }
     if (context.json) {
       const images = stepImages(config);
-      printJson(context, { valid: errors.length === 0, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors, images, imageWarnings: imageWarnings(images) });
-      return errors.length === 0 ? EXIT.ok : EXIT.config;
+      const valid = errors.length === 0 && containerErrors.length === 0;
+      printJson(context, { valid, hash: config.hash, mode: config.mode, warnings: config.warnings ?? [], plans: config.plans, scriptSteps: scriptSteps(config), sandboxSetupErrors: errors, coordinatorContainerErrors: containerErrors, images, imageWarnings: imageWarnings(images) });
+      return valid ? EXIT.ok : EXIT.config;
     }
-    if (errors.length === 0) {
+    if (errors.length === 0 && containerErrors.length === 0) {
       context.out(checkReport(config));
       return EXIT.ok;
     }
@@ -306,7 +310,10 @@ export const configCheck: Command = {
     const hostSteps = scriptSteps(config);
     const hostLines = [...new Set(hostSteps.map((step) => step.repository))].map((id) => [`Repository ${id}`, ...scriptStepLines(hostSteps, id)].join("\n"));
     if (hostLines.length > 0) context.out(hostLines.join("\n\n"));
-    context.err(errors.map((error) => line(`Error: repository ${error.repository}, stage ${error.stage}, step ${error.step}: ${error.reason}`)).join("\n"));
+    context.err([
+      ...errors.map((error) => line(`Error: repository ${error.repository}, stage ${error.stage}, step ${error.step}: ${error.reason}`)),
+      ...containerErrors.map((error) => line(`Error: ${error}`)),
+    ].join("\n"));
     return EXIT.config;
   },
 };

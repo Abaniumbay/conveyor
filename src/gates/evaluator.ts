@@ -2,6 +2,7 @@
 // function in the gate runtime and, for a stage's own evaluations, record the answer in the item's history.
 
 import type { ConveyorConfig } from "../config/load";
+import { resolveStepImage } from "../config/run-access";
 import type { GateEvaluator } from "../engine/stage-executor";
 import type { TaskStore } from "../tasks/deps";
 import { buildGateContext, type GateContextStore } from "./context";
@@ -21,7 +22,9 @@ export async function tryGate(
 ): Promise<GateResult> {
   const context = buildGateContext(deps, input.issueId, input.stageId);
   if (!context) return { kind: "error", message: `unknown item ${input.issueId}` };
-  return deps.runtime.evaluate(input.gate, context, input.with);
+  // The gate starts in a container of the image its repository and stage give it.
+  const repositoryId = deps.store.getIssue(input.issueId)?.repositoryId;
+  return deps.runtime.evaluate(input.gate, context, input.with, resolveStepImage(deps.config, { ...(repositoryId === undefined ? {} : { repositoryId }), stageId: input.stageId }, undefined));
 }
 
 /** The evaluator a stage executor takes: each answer is also recorded in the item's history. */

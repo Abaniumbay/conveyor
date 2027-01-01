@@ -12,6 +12,7 @@ import { ConveyorStore } from "../../src/db/store";
 import type { CheckRunResult, Harness } from "../../src/harness/types";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { PLUGINS } from "../../src/plugins";
+import { InfrastructureError } from "../../src/tasks/contract";
 import type { RunEnvelope } from "../../src/runner/result";
 
 const directories: string[] = [];
@@ -31,6 +32,9 @@ const probe = () => ({
 });
 `;
 const serviceProbe = (canary: string) => ({ nspid: [expect.stringMatching(/^\d+$/)], home: process.env.HOME, netns: readlinkSync("/proc/self/ns/net"), canary });
+
+/** The root settings that give the coordinator a container engine and an image for the runs that start there. */
+const CONTAINER_SETTINGS = "\n  containerRuntime: { engine: podman }\n  image: { reference: example.com/app:1 }";
 
 describe("ConfiguredStageRuntime", () => {
   test("runs configured producer and independent verifier with scoped MCP and journals usage", async () => {
@@ -71,7 +75,7 @@ settings:
   database: ${root}/db.sqlite
   logs: ${root}/logs
   workspaces: ${root}/workspaces
-  artifacts: ${root}/artifacts
+  artifacts: ${root}/artifacts${CONTAINER_SETTINGS}
   # A check script gets only what the configuration lists; EVIDENCE_CAPTURE is the service's.
   environment: { PATH: , EVIDENCE_CAPTURE: , CANARY_PATH: }
   httpsHosts: [root.example.com]
@@ -362,7 +366,8 @@ repositories:
     store.close();
   });
 
-  test("runs legacy producers and checks on the runner's harness, and says so when it has none", async () => {
+  /** A legacy agent stage and verifier check of one repository; `container` is the settings lines that give the coordinator its container. */
+  async function legacyWorld(container: string) {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-runtime-harness-"));
     directories.push(root);
     const repository = path.join(root, "repository");
@@ -374,6 +379,7 @@ settings:
   logs: ${root}/logs
   workspaces: ${root}/workspaces
   artifacts: ${root}/artifacts
+${container}
 web: {}
 sources:
   github: { type: github }
@@ -428,18 +434,49 @@ repositories:
     const stage = config.pipelines.default!.stages[0]! as StageConfig;
     const context = { issue: issue as unknown as Record<string, unknown>, workspace: repository, stageId: stage.id, attempt: 1, feedback: null };
 
+    return { runtimeWith, stage, context, envelope, checked, store, calls, base };
+  }
+
+  test("AC-3.1: a legacy producer turn and a legacy verifier check start in a container", async () => {
+    const { runtimeWith, stage, context, envelope, checked, store, calls, base } = await legacyWorld("  containerRuntime: { engine: podman }\n  image: { reference: example.com/app:1 }");
+    const containers: unknown[] = [];
     const capable = runtimeWith({
       ...base,
-      runEphemeral: async (input) => { calls.push(`produce ${input.sandbox}`); return envelope; },
-      check: async (input) => { calls.push(`check ${input.sandbox}`); return checked; },
+      runEphemeral: async (input) => { calls.push(`produce ${input.sandbox}`); containers.push(input.container); return envelope; },
+      check: async (input) => { calls.push(`check ${input.sandbox}`); containers.push(input.container); return checked; },
     });
     expect(await capable.runProducer(stage, context)).toEqual(envelope);
     expect(await capable.runCheck("verify", "exit", { ...context, producerResult: envelope })).toMatchObject({ decision: "pass" });
     expect(calls).toEqual(["produce workspace-write", "check read-only"]);
+    expect(containers).toEqual([
+      expect.objectContaining({ engine: "podman", image: expect.objectContaining({ reference: "example.com/app:1" }) }),
+      expect.objectContaining({ engine: "podman", image: expect.objectContaining({ reference: "example.com/app:1" }) }),
+    ]);
 
     const incapable = runtimeWith(base);
     await expect(incapable.runProducer(stage, context)).rejects.toThrow("agent worker runs on Codex, which cannot run legacy stages");
     await expect(incapable.runCheck("verify", "exit", { ...context, producerResult: envelope })).rejects.toThrow("verifier checker runs on Codex, which cannot run legacy checks");
     store.close();
+  });
+
+  test("AC-5.2: a legacy run without a usable container is an infrastructure error and the harness never starts", async () => {
+    for (const [container, named] of [["  image: { reference: example.com/app:1 }", "settings.containerRuntime"], ["  containerRuntime: { engine: podman }", "settings.image"]] as const) {
+      const { runtimeWith, stage, context, envelope, checked, store, calls, base } = await legacyWorld(container);
+      const runtime = runtimeWith({
+        ...base,
+        runEphemeral: async () => { calls.push("produce"); return envelope; },
+        check: async () => { calls.push("check"); return checked; },
+      });
+      const errors = [
+        await runtime.runProducer(stage, context).then(() => null, (error: unknown) => error),
+        await runtime.runCheck("verify", "exit", { ...context, producerResult: envelope }).then(() => null, (error: unknown) => error),
+      ];
+      for (const error of errors) {
+        expect(error).toBeInstanceOf(InfrastructureError);
+        expect((error as Error).message).toContain(named);
+      }
+      expect(calls).toEqual([]);
+      store.close();
+    }
   });
 });

@@ -27,6 +27,9 @@ export function itemConfig(root: string, extra: Record<string, unknown> = {}): C
       artifacts: path.join(root, "artifacts"),
       workspaces: path.join(root, "workspaces"),
       runners: 1,
+      // The Operator and the stop explanations start in a container on the coordinator: the engine and an image.
+      containerRuntime: { engine: "podman" },
+      image: { reference: "example.com/app:1" },
     },
     labels: {
       enrollment: "conveyor",

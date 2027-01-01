@@ -39,7 +39,7 @@ async function fixture(options: { runner?: "codex" | "claude-code"; steering?: b
   const runnerType = options.runner ?? "codex";
   const config = {
     hash: "config-hash", root,
-    settings: { workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+    settings: { containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" }, database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
     web: { listen: "127.0.0.1:4300", ...(options.steering === false ? {} : { steering: { agent: "operator", workspace: root } }) },
     runners: { [runnerType]: runnerType === "codex"
       ? { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true }

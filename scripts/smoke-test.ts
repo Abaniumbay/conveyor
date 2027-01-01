@@ -75,6 +75,68 @@ print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "t
 print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
 `;
 
+/**
+ * A container engine stand-in (`docker`): answers what the launch asks before a run, and starts a run's command on the host
+ * with the mounts mapped back to their host paths, the way the container would see them. The run network holder only
+ * reports ready and waits. It proves the packaged executable and its MCP server, not an engine.
+ */
+const FAKE_ENGINE = `#!/usr/bin/env python3
+import os, platform, sys
+args = sys.argv[1:]
+if args[:1] == ["--runtime"]:
+    args = args[2:]
+verb = args[0] if args else ""
+if verb == "info":
+    print('["name=seccomp,profile=builtin"]')
+    sys.exit(0)
+if verb == "image":
+    print("linux/" + ("arm64" if platform.machine() in ("aarch64", "arm64") else "amd64"))
+    sys.exit(0)
+if verb == "pull":
+    sys.exit(0)
+if verb in ("rm", "inspect"):
+    sys.stderr.write("Error: No such container\\n")
+    sys.exit(1)
+if verb != "run":
+    sys.exit(2)
+mounts = []
+environment_file = None
+for index, value in enumerate(args):
+    if value == "--volume":
+        parts = args[index + 1].split(":")
+        mounts.append((parts[1], parts[0]))
+    if value == "--env-file":
+        environment_file = args[index + 1]
+mounts.sort(key=lambda pair: -len(pair[0]))
+def host(text):
+    for target, source in mounts:
+        if text == target or text.startswith(target + "/"):
+            return source + text[len(target):]
+    return text
+def mapped(text):
+    for target, source in mounts:
+        text = text.replace(target, source)
+    return text
+# The run's network holder: here the run shares the host's network, where the service already listens on the port the
+# holder would forward, so the stand-in only says it is ready and stays until its input closes.
+if "--name" in args and args[args.index("--name") + 1].startswith("conveyor-net-"):
+    print("conveyor-bridge-ready", flush=True)
+    sys.stdin.read()
+    sys.exit(0)
+image = "smoke.example/image:1"
+command = [mapped(value) for value in args[args.index(image) + 1:]]
+env = dict(os.environ)
+if environment_file:
+    for line in open(environment_file).read().split("\\n"):
+        if "=" in line:
+            key, _, raw = line.partition("=")
+            env[key] = mapped(raw)
+workdir = args[args.index("--workdir") + 1] if "--workdir" in args else "/"
+if os.path.isdir(host(workdir)):
+    os.chdir(host(workdir))
+os.execvpe(command[0], command, env)
+`;
+
 /** A GitHub stand-in (`gh api ...`) serving one enrolled issue in smoke/app; every write is accepted and ignored. */
 const FAKE_GH = `#!/usr/bin/env python3
 import json, sys
@@ -136,6 +198,18 @@ class Supervisor {
   }
 }
 
+/** An executable stand-in for a program, in the folder the service's PATH names. */
+async function installTool(tools: string, name: string, script: string): Promise<void> {
+  await writeFile(path.join(tools, name), script);
+  await chmod(path.join(tools, name), 0o755);
+}
+
+/** The packaged gates start in a container on the coordinator: the operator names the engine. */
+async function enableContainerRuntime(home: string): Promise<void> {
+  const entry = path.join(home, "config/conveyor.yaml");
+  await writeFile(entry, (await Bun.file(entry).text()).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
+}
+
 async function main(): Promise<void> {
   const dist = path.resolve(argument("dist"));
   const target = argument("target", "linux-x64");
@@ -184,6 +258,8 @@ async function main(): Promise<void> {
     await writeFile(path.join(home, "config/repositories/app.yaml"), [
       "items: github", "code: github", "ci: { mode: disabled }", "address: owner/app", `folder: ${repository}`,
     ].join("\n"));
+    // The packaged gates start in a container on the coordinator: the operator names the engine.
+    await enableContainerRuntime(home);
     const checked = await run("config", "check", "--home", home);
     check(checked.code === 0 && checked.stdout.includes("Repository app"), `config check compiles the packaged stages: ${checked.stderr.trim()}`);
     const doctor = await run("doctor", "--home", home, "--json");
@@ -201,17 +277,17 @@ async function main(): Promise<void> {
     }
 
     // A steering agent: its harness is a stand-in for Codex that drives the packaged MCP server.
-    await writeFile(path.join(tools, "codex"), FAKE_CODEX);
-    await chmod(path.join(tools, "codex"), 0o755);
-    await writeFile(path.join(tools, "gh"), FAKE_GH);
-    await chmod(path.join(tools, "gh"), 0o755);
+    await installTool(tools, "codex", FAKE_CODEX);
+    await installTool(tools, "docker", FAKE_ENGINE);
+    await installTool(tools, "gh", FAKE_GH);
     const port = await freePort();
     await mkdir(path.join(work, "workspace"), { recursive: true });
     await writeFile(path.join(home, "config/smoke.md"), "You are a smoke test.\n");
     const entrypoint = path.join(home, "config/conveyor.yaml");
     await writeFile(entrypoint, [
       // Run sockets live under the artifacts directory, and a Unix socket path is limited to 100 bytes.
-      `settings: { artifacts: ${shortArtifacts} }`,
+      // The steering run starts in a container on the coordinator: the engine is the stand-in in tools.
+      `settings: { artifacts: ${shortArtifacts}, containerRuntime: { engine: docker }, image: { reference: smoke.example/image:1 } }`,
       "web:",
       `  listen: 127.0.0.1:${port}`,
       `  steering: { agent: smoke, workspace: ${path.join(work, "workspace")} }`,
