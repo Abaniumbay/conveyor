@@ -98,7 +98,7 @@ describe.skipIf(bwrapUnavailableReason() !== null)("packaged gates", () => {
     expect((await legacy(many(4, "done"), { maxOpen: 3 })).message).toContain("the limit is 3");
     expect((await legacy(many(3, "done"), { maxOpen: 3 })).kind).toBe("passed");
     expect((await legacy(many(4, "done"), { max: 9, maxOpen: 3 })).kind).toBe("passed");
-    await expect(legacy(many(1, "done"), { max: -1 })).rejects.toThrow("whole number");
-    await expect(legacy(many(1, "done"), { max: 1.5 })).rejects.toThrow("whole number");
+    expect(await legacy(many(1, "done"), { max: -1 })).toEqual({ kind: "error", message: expect.stringContaining("whole number") });
+    expect(await legacy(many(1, "done"), { max: 1.5 })).toEqual({ kind: "error", message: expect.stringContaining("whole number") });
   });
 });
