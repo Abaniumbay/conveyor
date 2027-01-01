@@ -14,7 +14,8 @@ import { boundLog, boundSnapshotLogs, ciFailureFingerprint, classifyRuns, ciAnno
 import { compareExecutions, errorSignature, nameFailedRuns, passedInReports, REPORT_READ, testKeyOf } from "../app/flaky";
 import { ciFlakyPolicy } from "../config/schema";
 import { displayFlakyTest, flakyTestKey, type FailedTest, type FlakyTest } from "../db/flaky";
-import { log } from "../log/logger";
+import { log, Redactor } from "../log/logger";
+import { LinkedLogError, readLinkedLogs } from "../app/ci-linked-log";
 import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiProvider, type CiTestReport } from "../app/ci-provider";
 import type { CodeHost } from "../codehost/types";
 import { changeTopic, ciTopic } from "../events/topics";
@@ -50,7 +51,14 @@ const passedConfig = z.object({
   settleSeconds: z.number().positive().default(SETTLE_SECONDS),
   logLines: z.number().int().positive().max(LOAD_LOG_LINES).default(LOG_LINES),
 });
-const logsInput = z.object({ checkName: z.string().optional(), lines: z.number().optional() });
+const logsInput = z.object({
+  checkName: z.string().optional(),
+  lines: z.number().optional(),
+  /** A CI job or run of the item's repository, by URL or id, whichever change it belongs to. */
+  job: z.string().min(1).optional(),
+  /** Return the part of the log around this text instead of the last lines. */
+  find: z.string().min(1).optional(),
+});
 
 function providerOf(deps: Deps): CiProvider {
   if (!deps.ci) throw new Error(`no CI provider configured for ${deps.issueId}`);
@@ -1166,6 +1174,17 @@ const settled: TaskDefinition<z.output<typeof passedConfig>, unknown, Deps> = {
 async function logs(
   { deps, input }: Args<unknown, z.output<typeof logsInput>>,
 ) {
+  const redactor = new Redactor(deps.config.secrets ?? []);
+  if (input?.job !== undefined) {
+    const lines = Math.min(Math.max(typeof input.lines === "number" ? Math.floor(input.lines) : 200, 20), 1_000);
+    try {
+      const checks = await readLinkedLogs(providerOf(deps), deps.repository.address, { job: input.job, checkName: input.checkName, lines, find: input.find }, (text) => redactor.text(text));
+      return pass({ change: null, pullRequest: null, checks });
+    } catch (error) {
+      if (error instanceof LinkedLogError) return fail(error.message);
+      throw error;
+    }
+  }
   const stored = deps.store.getCurrentPullRequest(deps.issueId);
   if (!stored) {
     return pass({ change: null, pullRequest: null, checks: [], note: "No pull request exists yet; CI runs after implementation opens it." });
@@ -1181,7 +1200,10 @@ async function logs(
   const runs = await provider.list(target, delivery.change.headSha);
   const selected = runs.filter((run) => requested ? run.name === requested : run.state === "failed" || run.state === "cancelled");
   const checks = [];
-  for (const run of selected.slice(0, 5)) checks.push({ ...run, log: await readRunLog(provider, target, run, lines) });
+  for (const run of selected.slice(0, 5)) {
+    const text = await readRunLog(provider, target, run, lines);
+    checks.push({ ...run, log: text === null ? null : redactor.text(text) });
+  }
   return pass({
     change: delivery.change,
     pullRequest: delivery.pullRequest
@@ -1194,7 +1216,7 @@ async function logs(
 const getLogs: TaskDefinition<unknown, z.output<typeof logsInput>, Deps> = {
   name: "ci.getLogs",
   kind: "tool",
-  description: "Read the failing (or named) CI job logs for the change head, bounded to 20-1000 lines (default 200).",
+  description: "Read the failing (or named) CI job logs for the change head, bounded to 20-1000 lines (default 200). With `job` (a URL or id of a CI job or run of the item's repository, whichever pull request, branch or commit it belongs to) it reads that job, or a run's failed jobs (or the job named by `checkName`), at the attempt the link names; a job of another repository is refused. With `find` it returns the lines around that text instead of the last lines. Secrets are masked.",
   reads: [], writes: [], invalidates: [],
   input: logsInput,
   run: logs,

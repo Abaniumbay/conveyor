@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiDefinition, type CiProvider, type CiRun } from "../../src/app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, type CiChange, type CiLinkedTarget, CiLinkNotFoundError, type CiDefinition, type CiProvider, type CiRun } from "../../src/app/ci-provider";
 import type { ChangeDelivery, ChangeRequest, CodeHost } from "../../src/codehost/types";
 import { configSchema } from "../../src/config/schema";
 import { RepositoryPausedError } from "../../src/core/repository-pause";
@@ -72,7 +72,23 @@ class FakeCi implements CiProvider {
     if (lost) throw lost;
   }
   async definitions(_change: CiChange, commit: string) { this.calls.push(`definitions@${commit}`); return this.definition; }
-  async log(_change: CiChange, runId: string, lines?: number) { this.calls.push(`log ${runId} ${lines}`); return this.logs[runId] ?? ""; }
+  async log(_change: CiChange, runId: string, lines?: number) {
+    this.calls.push(`log ${runId} ${lines}`);
+    const failure = this.logErrors[runId];
+    if (failure) throw failure;
+    return this.logs[runId] ?? "";
+  }
+  /** Jobs and runs a link or an id can name, by the text that names them, and the repository they belong to. */
+  targets: Array<{ repository: string; references: string[]; target: CiLinkedTarget }> = [];
+  fullLogs: Record<string, string> = {};
+  logErrors: Record<string, Error> = {};
+  async fullLog(_change: CiChange, runId: string) { this.calls.push(`full ${runId}`); return this.fullLogs[runId] ?? this.logs[runId] ?? ""; }
+  async linked(repository: string, reference: string): Promise<CiLinkedTarget> {
+    this.calls.push(`linked ${repository} ${reference}`);
+    const found = this.targets.find((entry) => entry.repository === repository && entry.references.includes(reference));
+    if (!found) throw new CiLinkNotFoundError(`${reference} is not a job or run of ${repository}`);
+    return found.target;
+  }
 }
 
 const ciRun = (name: string, state: CiRun["state"], over: Partial<CiRun> = {}): CiRun => ({
@@ -706,6 +722,154 @@ describe("ci.getLogs", () => {
     await logsTool(w, { checkName: "Lint", lines: 3 });
     expect(w.provider.calls).toContain("log id-Lint 20");
     expect(failing.change).toMatchObject({ headSha: "head1" });
+  });
+});
+
+describe("ci.getLogs of a linked job or run", () => {
+  type W = Awaited<ReturnType<typeof world>>;
+  const job = (id: string, name: string, state: CiRun["state"], over: Partial<CiLinkedTarget["jobs"][number]> = {}): CiLinkedTarget["jobs"][number] => ({
+    id, name, state, url: `https://github.com/o/r/actions/runs/9/job/${id}`, canRerun: false, hasLog: true, attempt: "1", commit: "head-other", ...over,
+  });
+  const link = (w: W, references: string[], target: CiLinkedTarget, repository = "o/r") => { w.provider.targets.push({ repository, references, target }); };
+  const call = (w: W, input: Record<string, unknown>) => run("ci.getLogs", { context: {}, deps: w.deps, input });
+  const checksOf = async (w: W, input: Record<string, unknown>) => ((await call(w, input)) as Pass).output as { checks: Array<Record<string, unknown>> };
+
+  async function foreign(options: { withChange?: boolean } = {}) {
+    const w = await world(options);
+    w.provider.runs = [ciRun("Tests", "failed")];
+    w.provider.logs["id-Tests"] = "own failure";
+    const unit = job("21", "Unit", "failed");
+    const lint = job("22", "Lint", "failed");
+    w.provider.logs["21"] = "unit boom";
+    w.provider.logs["22"] = "lint boom";
+    w.provider.logs["23"] = "build fine";
+    link(w, ["21", "https://github.com/o/r/actions/runs/9/job/21"], { kind: "job", jobs: [unit] });
+    link(w, ["https://github.com/o/r/actions/runs/9"], { kind: "run", jobs: [unit, lint, job("23", "Build", "passed")] });
+    return w;
+  }
+
+  test("reads a job or run of another pull request by URL or id, with or without a pull request of its own, and is unchanged without a link", async () => {
+    for (const withChange of [true, false]) {
+      const w = await foreign({ withChange });
+      for (const reference of ["https://github.com/o/r/actions/runs/9/job/21", "21"]) {
+        const { checks } = await checksOf(w, { job: reference });
+        expect(checks).toEqual([{ id: "21", name: "Unit", url: "https://github.com/o/r/actions/runs/9/job/21", attempt: "1", commit: "head-other", result: "failed", log: "unit boom", complete: false }]);
+      }
+      const run = await checksOf(w, { job: "https://github.com/o/r/actions/runs/9" });
+      expect(run.checks.map((check) => [check.name, check.log])).toEqual([["Unit", "unit boom"], ["Lint", "lint boom"]]);
+      const named = await checksOf(w, { job: "https://github.com/o/r/actions/runs/9", checkName: "Lint" });
+      expect(named.checks.map((check) => check.name)).toEqual(["Lint"]);
+    }
+    const w = await foreign();
+    const own = (await call(w, {})) as Pass;
+    expect((own.output as { checks: Array<Record<string, unknown>> }).checks.map((check) => [check.name, check.log])).toEqual([["Tests", "own failure"]]);
+  });
+
+  test("returns the attempt that was asked for, never the later one of the same job", async () => {
+    const w = await world();
+    const first = job("job-1", "Tests", "failed", { attempt: "1", commit: "c1" });
+    const second = job("job-2", "Tests", "passed", { attempt: "2", commit: "c1" });
+    w.provider.logs["job-1"] = "FAIL expected 3 received 4";
+    w.provider.logs["job-2"] = "all green";
+    link(w, ["job-1", "https://github.com/o/r/actions/runs/77/job/1"], { kind: "job", jobs: [first] });
+    link(w, ["job-2"], { kind: "job", jobs: [second] });
+    link(w, ["https://github.com/o/r/actions/runs/77/attempts/1"], { kind: "run", jobs: [first] });
+    for (const reference of ["job-1", "https://github.com/o/r/actions/runs/77/job/1", "https://github.com/o/r/actions/runs/77/attempts/1"]) {
+      const { checks } = await checksOf(w, { job: reference });
+      expect(checks).toHaveLength(1);
+      expect(checks[0]).toMatchObject({ id: "job-1", name: "Tests", attempt: "1", commit: "c1", result: "failed", log: "FAIL expected 3 received 4" });
+    }
+    expect((await checksOf(w, { job: "job-2" })).checks[0]).toMatchObject({ attempt: "2", result: "passed", log: "all green" });
+  });
+
+  test("returns the part around a text, or says it was not found and returns the last lines, within the limits", async () => {
+    const w = await world();
+    const text = Array.from({ length: 3000 }, (_, index) => index === 399 ? "line 400 Cart > totals" : index === 1999 ? `line 2000 ${"x".repeat(20_000)}` : `line ${index + 1}`).join("\n");
+    w.provider.logs["31"] = text;
+    w.provider.fullLogs["31"] = text;
+    link(w, ["31"], { kind: "job", jobs: [job("31", "Unit", "failed")] });
+    const small = (await checksOf(w, { job: "31", find: "Cart > totals", lines: 40 })).checks[0]!;
+    const shown = (small.log as string).split("\n");
+    expect(shown.length).toBeLessThanOrEqual(40);
+    expect(shown).toContain("line 390");
+    expect(shown).toContain("line 410");
+    expect(small.log).not.toContain("line 3000");
+    const big = (await checksOf(w, { job: "31", find: "line 2000", lines: 5000 })).checks[0]!;
+    const bigLines = (big.log as string).split("\n");
+    expect(bigLines.length).toBeLessThanOrEqual(1000);
+    expect(Math.max(...bigLines.map((line) => line.length))).toBeLessThanOrEqual(401);
+    const missing = (await checksOf(w, { job: "31", find: "no such test", lines: 40 })).checks[0]!;
+    expect(missing.note).toContain("does not occur");
+    expect(missing.log).toContain("line 3000");
+    expect((missing.log as string).split("\n").length).toBeLessThanOrEqual(40);
+    expect((await checksOf(w, { job: "31" })).checks[0]!.log).toContain("line 3000");
+  });
+
+  test("refuses a job or run of another repository, or an unknown id, naming the repository, and reads nothing of it", async () => {
+    const w = await foreign();
+    link(w, ["foreign-1"], { kind: "job", jobs: [job("foreign-1", "Secret", "failed")] }, "x/y");
+    w.provider.logs["foreign-1"] = "secret of x/y";
+    for (const reference of ["https://github.com/x/y/actions/runs/5/job/99", "https://github.com/x/y/actions/runs/5", "foreign-1", "999999"]) {
+      const result = await call(w, { job: reference });
+      expect(result.status).toBe("fail");
+      expect(JSON.stringify(result)).toContain("o/r");
+      expect(JSON.stringify(result)).not.toContain("secret of x/y");
+    }
+    expect(w.provider.calls.filter((entry) => /foreign-1|x\/y|full|log /.test(entry) && !entry.startsWith("linked o/r"))).toEqual([]);
+    expect((await checksOf(w, { job: "21" })).checks[0]!.log).toBe("unit boom");
+  });
+
+  test("masks token-shaped secrets and the credential in the log, the window and the failure message", async () => {
+    const credential = "credential-value-0123456789";
+    const token = `ghp_${"a".repeat(36)}`;
+    const previous = process.env.GITHUB_TOKEN;
+    process.env.GITHUB_TOKEN = credential;
+    try {
+      const w = await world();
+      const text = `start\nAuthorization: Bearer abcdefghijklmnop12345\nFAIL Cart\ntoken ${token} and ${credential}\nend`;
+      w.provider.logs["41"] = text;
+      w.provider.fullLogs["41"] = text;
+      w.provider.logErrors["42"] = new Error(`GET failed with ${token} and ${credential}`);
+      link(w, ["41"], { kind: "job", jobs: [job("41", "A", "failed")] });
+      link(w, ["42"], { kind: "job", jobs: [job("42", "B", "failed")] });
+      const answers = [await call(w, { job: "41" }), await call(w, { job: "42" }), await call(w, { job: "41", find: "FAIL Cart" })];
+      for (const answer of answers) for (const secret of [credential, token, "abcdefghijklmnop12345"]) expect(JSON.stringify(answer)).not.toContain(secret);
+      expect(answers[1]!.status).toBe("fail");
+      expect(JSON.stringify(answers[0])).toContain("FAIL Cart");
+    } finally {
+      if (previous === undefined) delete process.env.GITHUB_TOKEN; else process.env.GITHUB_TOKEN = previous;
+    }
+  });
+
+  test("through the real GitHub provider, reads the exact attempt from its own endpoints and refuses another repository or an unknown id", async () => {
+    class Jobs implements GitHubTransport {
+      paths: string[] = [];
+      async request<T>(request: GitHubTransportRequest): Promise<T> {
+        this.paths.push(request.path);
+        const job = (id: number, attempt: number, conclusion: string) => ({ id, name: "Tests", run_id: 77, run_attempt: attempt, head_sha: "c1", status: "completed", conclusion, html_url: `https://github.com/o/r/actions/runs/77/job/${id}` });
+        if (request.path === "repos/o/r/actions/jobs/11") return job(11, 1, "failure") as T;
+        if (request.path === "repos/o/r/actions/jobs/12") return job(12, 2, "success") as T;
+        if (request.path.startsWith("repos/o/r/actions/runs/77/attempts/1/jobs")) return { jobs: [job(11, 1, "failure"), { ...job(13, 1, "success"), name: "Lint" }] } as T;
+        if (request.path === "repos/o/r/actions/jobs/11/logs") return "log of attempt 1" as T;
+        if (request.path === "repos/o/r/actions/jobs/12/logs") return "log of attempt 2" as T;
+        if (request.path === "repos/o/r/actions/jobs/404") throw new GitHubTransportError("GET failed (HTTP 404): Not Found", 1, "HTTP 404");
+        throw new Error(`unexpected ${request.path}`);
+      }
+    }
+    const w = await world();
+    const sim = new Jobs();
+    (w.deps as { ci: unknown }).ci = { provider: () => new GitHubActionsCiProvider(new GitHubAdapter(sim, "conveyor")), watchAdvisory: () => {} };
+    expect((await checksOf(w, { job: "https://github.com/o/r/actions/runs/77/job/11" })).checks[0]).toMatchObject({ id: "11", attempt: "1", commit: "c1", result: "failed", log: "log of attempt 1" });
+    expect((await checksOf(w, { job: "12" })).checks[0]).toMatchObject({ id: "12", attempt: "2", result: "passed", log: "log of attempt 2" });
+    expect((await checksOf(w, { job: "https://github.com/o/r/actions/runs/77/attempts/1" })).checks.map((check) => [check.id, check.log])).toEqual([["11", "log of attempt 1"]]);
+    expect(sim.paths.filter((path) => path.endsWith("/logs"))).toEqual(["repos/o/r/actions/jobs/11/logs", "repos/o/r/actions/jobs/12/logs", "repos/o/r/actions/jobs/11/logs"]);
+    const before = sim.paths.length;
+    for (const reference of ["https://github.com/x/y/actions/runs/5/job/99", "404"]) {
+      const result = await call(w, { job: reference });
+      expect(result.status).toBe("fail");
+      expect(JSON.stringify(result)).toContain("o/r");
+    }
+    expect(sim.paths.slice(before).filter((path) => path.includes("x/y") || path.endsWith("/logs"))).toEqual([]);
   });
 });
 

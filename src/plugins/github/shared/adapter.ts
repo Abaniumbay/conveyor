@@ -250,6 +250,11 @@ export interface GitHubCheckRun {
 }
 
 export interface GitHubActionsJob {
+  id?: number;
+  name?: string;
+  head_sha?: string;
+  conclusion?: string | null;
+  html_url?: string | null;
   status?: string | null;
   runner_name?: string | null;
   steps?: Array<{ status?: string | null }> | null;
@@ -1708,6 +1713,15 @@ export class GitHubAdapter implements ItemSourceClient {
       method: "GET",
       path: `repos/${address}/actions/jobs/${jobId}`,
     });
+  }
+
+  /** The jobs of one attempt of a workflow run (the latest attempt without `attempt`). */
+  async workflowRunJobs(address: string, runId: number, attempt?: number): Promise<GitHubActionsJob[]> {
+    const response = await this.transport.request<{ jobs?: GitHubActionsJob[] }>({
+      method: "GET",
+      path: `repos/${address}/actions/runs/${runId}${attempt === undefined ? "" : `/attempts/${attempt}`}/jobs?per_page=100`,
+    });
+    return response.jobs ?? [];
   }
 
   async checkRunAnnotations(address: string, checkRunId: number): Promise<GitHubCheckRunAnnotation[]> {

@@ -72,6 +72,20 @@ export class CiRerunDeferredError extends Error {
   constructor(message: string, readonly invocationOpen = false) { super(message); }
 }
 
+/** A job of the item's repository that was named by a link or an id; `commit` is the commit it ran on. */
+export type CiLinkedJob = CiRun & { commit: string | null };
+
+/** What a link or an id names: one job, or the jobs of one attempt of a run. */
+export interface CiLinkedTarget {
+  kind: "job" | "run";
+  jobs: CiLinkedJob[];
+}
+
+/** The link or id names nothing in the item's repository (a missing job, or text that is not a job or run). */
+export class CiLinkNotFoundError extends Error {
+  override readonly name = "CiLinkNotFoundError";
+}
+
 export interface CiProvider {
   start(change: CiChange, commit: string, retryWindowMs: number, now: number): Promise<string[]>;
   list(change: CiChange, commit: string): Promise<CiRun[]>;
@@ -95,6 +109,12 @@ export interface CiProvider {
   log(change: CiChange, runId: string, lines?: number): Promise<string>;
   /** The complete log of a run, with no limit on its length; optional so a provider that cannot supply it keeps the bounded `log`. */
   fullLog?(change: CiChange, runId: string): Promise<string>;
+  /**
+   * The job, or the jobs of the attempt, that a URL or an id names inside `repository`, whichever change or commit they belong
+   * to. A job keeps its own attempt: it is never replaced by a later one. Throws {@link CiLinkNotFoundError} when nothing in
+   * `repository` matches. Optional: without it a provider cannot read linked logs.
+   */
+  linked?(repository: string, reference: string): Promise<CiLinkedTarget>;
   /** Reports are optional so non-GitHub and older providers retain the source-link fallback. */
   reports?(change: CiChange, commit: string, runs: readonly CiRun[], locator: CiTestReportLocator, options?: CiReportReadOptions): Promise<CiTestReport[]>;
 }
