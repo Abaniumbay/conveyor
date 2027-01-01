@@ -334,7 +334,8 @@ async function gate({ context, config, instance, issueId, journal, deps }: Passe
     const everyFailure = allOrdinary.filter((run) => !answered.has(run.id));
     const scope: GateScope = { deps, context, change, snapshot, running, sha, instance, issueId, journal, logLines: config.logLines, everyFailure };
     // A failure is sent back only once every check of the head has finished: a check still queued, running or yet to start is waited for first, and nothing is recorded.
-    if (failed.length > 0 && (running.length > 0 || snapshot.awaitingStart.length > 0)) return waitForCi(scope, [], config.settleSeconds)!;
+    const ignored = ignoredChecks(deps);
+    if (failed.length > 0 && (running.length > 0 || snapshot.awaitingStart.some((name) => !ignored.has(name)))) return waitForCi(scope, [], config.settleSeconds)!;
     const unchanged = unchangedFailure(scope, failed);
     if (unchanged) return unchanged;
     if (requests.length > 0) {
