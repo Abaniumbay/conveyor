@@ -402,7 +402,9 @@ export class WorkerJobs {
     let executable = named ?? undefined;
     if (!executable) {
       executable = path.join(agent, "harness");
-      await Bun.write(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      await Bun.write(executable, "#!/bin/sh\nexit 0\n");
+      // The mount plan requires an executable file, as a run of the harness does.
+      await chmod(executable, 0o755);
     }
     const agentSpec: AgentSpec = {
       job: spec.key, image: spec.image, harness: spec.harness ?? "sh", releaseManifest: null, arguments: start ? ["--version"] : [], environment: {}, writable: spec.writable ?? false,
