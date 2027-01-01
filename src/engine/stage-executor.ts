@@ -293,9 +293,14 @@ export class StageExecutor {
         // Every function gate of the list is evaluated on the same state at the first one, so one round reports all failures.
         if (functionsEvaluated) continue;
         functionsEvaluated = true;
+        const passedBefore = engineState(run.context).gatesPassed;
+        // A wake-up of an attempt whose function gates passed (a check further down the list was waiting) does not evaluate them again.
+        if (passedBefore?.stage === run.stage.id && passedBefore.epoch === run.epoch && passedBefore.attempt === run.cursor.attempt) continue;
         if (run.input.signal?.aborted) return { kind: "parked", stageId: run.stage.id, reason: "aborted", wakeAt: null };
         const refused = await this.#evaluateGates(run, "exit-gate", tasks);
         if (refused !== "passed") return refused;
+        engineState(run.context).gatesPassed = { stage: run.stage.id, epoch: run.epoch, attempt: run.cursor.attempt };
+        this.#persist(run, task.id);
         continue;
       }
       const wasWaitingForApproval = run.cursor.list === "exit-gate" && run.cursor.taskInstanceId === task.id

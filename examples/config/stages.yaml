@@ -11,6 +11,7 @@
     - { id: refine, task: agent.run, with: { agent: darya } }
   exit-gate:
     - { id: criteria, task: item.criteriaDefined }
+    - { id: criteriaCount, gate: "criteria.js#perItem", with: { max: 15 } }   # merge or drop criteria, split the item, or reject it
     - { id: labels, task: item.labelsValid }
     - { id: outputs, task: item.refinementComplete }   # type, fields and Refinement section the repository requires
     - { id: breakdownPlan, task: breakdown.planComplete }
@@ -47,6 +48,7 @@
     - { id: plan, task: agent.run, with: { agent: tara } }
   exit-gate:
     - { id: testPlan, task: item.testPlanComplete }   # every non-manual criterion has a planned case
+    - { id: casesPerCriterion, gate: "cases.js#perCriterion", with: { max: 5 } }
 
 - id: implementation
   description: "Writes the change on its own branch, opens a pull request, and verifies its linked tests passed in CI."
@@ -63,6 +65,9 @@
     - { id: startCi, task: ci.start, when: ci.enabled }
   exit-gate:
     - { id: pushed, task: workspace.pushed }
+    # Evaluated before Conveyor marks open todos as skipped, so a run that leaves todos open runs again with them still open.
+    - { id: todos, gate: "todos.js#finished", with: { maxOpen: 9 } }
+    - { id: testsPerCriterion, gate: "tests.js#perCriterion", with: { max: 5 } }
     - { id: criteriaSynced, task: change.criteriaInSync }
     - { id: criterionTests, task: change.criterionTestsVerified }
     - { id: baseTestsFailed, task: change.baseTestsFailed }
