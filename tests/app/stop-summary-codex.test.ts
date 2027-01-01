@@ -1,65 +1,63 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { ConveyorService } from "../../src/app/service";
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
+import { mcpSocketPath } from "../../src/isolation/mcp-socket";
 import { codexHarness } from "../../src/plugins/codex/harness";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { existsSync } from "node:fs";
+import { fakeEngines, IMAGE, mountsOf } from "../support/fake-container-engine";
 import { dashboardViews } from "../support/dashboard";
 import { renderDashboard } from "../support/render-dashboard";
+import { shortTemporaryDirectory } from "../support/short-temporary-directory";
 import { until as waitUntil } from "../support/wait";
 
-const unavailable = bwrapUnavailableReason();
-if (unavailable) console.warn(`SKIPPED stop-summary Codex tests: \`bwrap\` is unavailable (${unavailable})`);
-const describeSandbox = unavailable ? describe.skip : describe;
-
 const directories: string[] = [];
+const cleanups: Array<() => Promise<unknown> | unknown> = [];
 afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
 const TRUST_MESSAGE = "Not inside a trusted directory and --skip-git-repo-check was not specified.";
 const STDERR_MESSAGE = "Codex stub: the model is unavailable for this account.";
 
-// Every fake records one JSON line per invocation in `capture.jsonl` of the run's own artifacts directory,
-// which is the parent of the `-C` scratch folder.
-const RECORD = `
-  const args = process.argv.slice(2);
-  const cwd = args[args.indexOf("-C") + 1];
-  const runDirectory = require("node:path").dirname(cwd);
-  require("node:fs").appendFileSync(runDirectory + "/capture.jsonl", JSON.stringify({ args, cwd }) + "\\n");
-`;
-const SUCCEED = `
-  await Bun.write(args[args.indexOf("-o") + 1], JSON.stringify({ version: 1, outcome: "success", status: "done", summary: "ok", reason: null, metrics: {}, artifacts: [] }));
-  console.log(JSON.stringify({ type: "thread.started", thread_id: "t-1" }));
-`;
-const FAIL = `console.error(${JSON.stringify(STDERR_MESSAGE)}); process.exit(1);`;
-const TRUST_CHECKING = `${RECORD}
-  if (!args.includes("--skip-git-repo-check")) { console.error(${JSON.stringify(TRUST_MESSAGE)}); process.exit(1); }
-  ${SUCCEED}`;
-const ALWAYS_FAILING = `${RECORD}${FAIL}`;
-const FAILING_AFTER_RELEASE = `${RECORD}
-  while (!require("node:fs").existsSync(runDirectory + "/release")) await Bun.sleep(20);
-  ${FAIL}`;
+// What the engine does in place of the container: the shell that answers the harness's run.
+const WRITE_RESULT = `out=""; previous=""
+for argument in "$@"; do [ "$previous" = "-o" ] && out="$argument"; previous="$argument"; done
+echo '{"version":1,"outcome":"success","status":"done","summary":"ok","reason":null,"metrics":{},"artifacts":[]}' > "$out"
+echo '{"type":"thread.started","thread_id":"t-1"}'`;
+const FAIL = `echo ${JSON.stringify(STDERR_MESSAGE)} >&2; status=1`;
+const TRUST_CHECKING = `case " $* " in *" --skip-git-repo-check "*) ${WRITE_RESULT} ;; *) echo ${JSON.stringify(TRUST_MESSAGE)} >&2; status=1 ;; esac`;
+const ALWAYS_FAILING = FAIL;
+/** Fails once the test writes `release` beside the engine. */
+const FAILING_AFTER_RELEASE = (directory: string) => `until [ -f "${directory}/release" ]; do sleep 0.05; done\n${FAIL}`;
 
 const MULTI_LINE_REASON = "CI failed: test `runs the string` fails\nsecond line of the log\nthird line";
 
-async function fixture(fakeSource: string, reason = "CI failed") {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-stop-summary-codex-"));
+async function fixture(behaviour: string | ((directory: string) => string), reason = "CI failed") {
+  const root = await shortTemporaryDirectory("conveyor-ssc-", { socketPath: "artifacts/00000000-0000-0000-0000-000000000000/net/control.sock", visibleInSandbox: true });
   directories.push(root);
   const instructions = path.join(root, "operator.md");
   await writeFile(instructions, "Operator instructions.");
-  const executable = path.join(root, "fake-codex");
-  await writeFile(executable, `#!/usr/bin/env bun\n${fakeSource}`);
-  await chmod(executable, 0o755);
-  const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+  // The harness runs in a container: were it started on this host, it would leave this behind.
   const artifacts = path.join(root, "artifacts");
+  const marker = path.join(root, "ran-on-host");
+  const executable = path.join(root, "fake-codex");
+  await writeFile(executable, `#!/bin/sh\ntouch "${marker}"\n`);
+  await chmod(executable, 0o755);
+  const fake = await fakeEngines(cleanups);
+  // The service's own MCP endpoint is live: the run network only forwards to a socket that exists.
+  await mkdir(artifacts, { recursive: true });
+  const listener = Bun.listen({ unix: mcpSocketPath(artifacts), socket: { data() {}, open() {}, close() {} } });
+  cleanups.push(() => listener.stop(true));
+  await fake.behave(typeof behaviour === "string" ? behaviour : behaviour(fake.dir));
+  const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
   const config = {
     hash: "config-hash", root,
-    settings: { workspaces: path.join(root, "worktrees"), artifacts, interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+    settings: { containerRuntime: { engine: "podman" }, image: { reference: IMAGE }, database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts, interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
     web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root } },
     runners: { codex: { type: "codex", command: executable, sandbox: "workspace-write", automaticApprovals: true } },
     labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
@@ -81,22 +79,16 @@ async function fixture(fakeSource: string, reason = "CI failed") {
     });
     store.completeStageTransition(id);
   }
-  /** One entry per Codex invocation, across every run. */
+  /** One entry per Codex invocation, across every run: the engine's arguments and the folder the harness was given. */
   async function invocations(): Promise<Array<{ args: string[]; cwd: string }>> {
-    const runs = await readdir(artifacts).catch(() => [] as string[]);
-    const lines: Array<{ args: string[]; cwd: string }> = [];
-    for (const run of runs) {
-      const text = await readFile(path.join(artifacts, run, "capture.jsonl"), "utf8").catch(() => "");
-      lines.push(...text.split("\n").filter(Boolean).map((line) => JSON.parse(line) as { args: string[]; cwd: string }));
-    }
-    return lines;
+    return (await fake.runs()).map((argv) => ({ args: argv, cwd: mountsOf(argv).find((mount) => mount.target === "/workspace")!.source }));
   }
   async function finish() {
     await store.events().settled();
     await service.waitForStopSummaryRuns();
   }
   const failures = () => store.listRunsByKind("steering", 100).flatMap((run) => store.listRunEvents(run.id)).filter((event) => event.type === "operator.stopSummaryFailed");
-  return { root, artifacts, store, service, stop, invocations, finish, failures };
+  return { root, artifacts, store, service, stop, invocations, finish, failures, fake, marker };
 }
 
 function snapshot(f: Awaited<ReturnType<typeof fixture>>) {
@@ -107,7 +99,7 @@ function snapshot(f: Awaited<ReturnType<typeof fixture>>) {
   };
 }
 
-describeSandbox("stop-summary run on the Codex harness", () => {
+describe("stop-summary run on the Codex harness, in a container", () => {
   test("starts Codex with --skip-git-repo-check in the run's own non-Git scratch folder", async () => {
     const f = await fixture(TRUST_CHECKING);
     f.stop("stop-1");
@@ -118,6 +110,9 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     expect(path.basename(calls[0]!.cwd)).toBe("scratch");
     expect(path.dirname(path.dirname(calls[0]!.cwd))).toBe(f.artifacts);
     expect(await Bun.file(path.join(calls[0]!.cwd, ".git")).exists()).toBe(false);
+    expect(calls[0]!.args).toContain(IMAGE);
+    expect(await f.fake.bwrap()).toBe("");
+    expect(existsSync(f.marker)).toBe(false);
     const events = f.failures();
     expect(events.every((event) => !String((event.payload as { reason: string }).reason).includes("Not inside a trusted directory"))).toBe(true);
     expect(events.map((event) => (event.payload as { reason: string }).reason)).toEqual(["The run finished without recording an explanation for the stop."]);
@@ -167,16 +162,11 @@ describeSandbox("stop-summary run on the Codex harness", () => {
     const f = await fixture(FAILING_AFTER_RELEASE);
     f.stop("stop-1");
     await f.store.events().settled();
-    let runDirectory = "";
-    await waitUntil(async () => {
-      const [started] = await f.invocations();
-      if (started) runDirectory = path.dirname(started.cwd);
-      return runDirectory !== "";
-    });
+    await waitUntil(async () => (await f.invocations()).length > 0);
     const during = dashboardViews(f.service).issueActivity("item")!;
     expect(during.runs).toHaveLength(1);
     expect(during.runs[0]).toMatchObject({ kind: "steering", status: "running" });
-    await writeFile(path.join(runDirectory, "release"), "");
+    await writeFile(path.join(f.fake.dir, "release"), "");
     await f.service.waitForStopSummaryRuns();
     const after = dashboardViews(f.service).issueActivity("item")!;
     expect(after.runs).toHaveLength(1);
