@@ -26,6 +26,7 @@ import {
   type TaskDefinition,
   type TaskResult,
 } from "../../src/tasks/contract";
+import { deployGroup } from "../../src/tasks/deploy";
 import type { CompiledPipeline, CompiledStage, CompiledTask } from "../../src/tasks/plan";
 
 const directories: string[] = [];
@@ -85,6 +86,7 @@ interface World {
   ciSha: string;
   changeSha: string;
   changeState: "open" | "merged";
+  mergeCommitSha?: string;
   actResult: (id: string) => TaskResult;
   checkResult: Record<string, () => TaskResult>;
   seenFeedback: unknown[];
@@ -145,7 +147,7 @@ function buildRegistry(world: World): TaskRegistry {
           world.loads.change++;
           const change: ChangeContext = {
             ref: { provider: "github", id: "github:5", number: 5 }, url: "https://example.test/pull/5", state: world.changeState,
-            draft: false, headSha: world.changeSha, baseBranch: "main", mergeable: "yes", mergeCommitSha: null,
+            draft: false, headSha: world.changeSha, baseBranch: "main", mergeable: "yes", mergeCommitSha: world.mergeCommitSha ?? null,
             criteria: [], projectedCriterionIds: [], projectionError: null, findings: [], reviewThreads: { importedHeadSha: world.changeSha, threads: [] },
           };
           return pass(change);
@@ -1550,5 +1552,67 @@ describe("function gates", () => {
     expect(outcome).toMatchObject({ kind: "stopped", state: "blocked" });
     expect((outcome as { reason: string }).reason).toContain("plan.js#ready");
     expect(entering.world.calls).toEqual([]);
+  });
+});
+
+describe("deploy check in a stage", () => {
+  const WAIT = { timeoutMs: 600_000, pollMs: 60_000 };
+  const failedRun = { id: "7", attempt: 1, url: "https://github.com/owner/my-app/actions/runs/7", state: "failure", jobs: [{ name: "deploy", state: "failure" }] };
+
+  async function deployWorld(runs: unknown[] = []) {
+    const h = await harness();
+    h.registry.register(deployGroup);
+    h.world.mergeCommitSha = "m1";
+    h.activate();
+    const host = { deployRuns: async () => runs, commitStatus: async () => null, commitContains: async () => false, commitsAfter: async () => [], rerunFailedJobs: async () => {} };
+    const deps = { codeHost: host, store: h.store, repository: { id: "repo-1", address: "owner/my-app", folder: "/f", baseBranch: "main" }, issueId: "issue-1" };
+    const gate = (extra: Partial<CompiledTask> = {}) => ct(h.registry, "deployed", "deploy.deployed", { with: { workflow: "cd.yml", reruns: 0 }, wait: WAIT, ...extra });
+    const run = (plan: CompiledPipeline, stageId = "verify") => h.executorFor().execute({ issueId: "issue-1", pipeline: plan, stageId, baseContext: baseContext(), deps });
+    return { h, gate, run };
+  }
+
+  test("deploy check waits parked and stops at its timeout", async () => {
+    const { h, gate, run } = await deployWorld();
+    const plan = pipeline(stage("verify", [], [gate()]));
+    const start = h.now().getTime();
+    expect(await run(plan)).toMatchObject({ kind: "parked", reason: "pending" });
+    expect(h.journal.getCursor("issue-1")).toMatchObject({
+      state: "pending", wakeAt: new Date(start + 60_000).toISOString(), deadlineAt: new Date(start + 600_000).toISOString(),
+    });
+    expect(h.world.calls).toEqual([]);
+    h.advance(300_000);
+    expect(await run(plan)).toMatchObject({ kind: "parked", reason: "pending" });
+    h.advance(400_000);
+    const outcome = await run(plan);
+    expect(outcome).toMatchObject({ kind: "stopped", state: "needs-intervention" });
+    const reason = (outcome as { reason: string }).reason;
+    expect(reason.startsWith("deployed did not finish within 10m")).toBe(true);
+    expect(reason).toContain("cd.yml");
+    expect(reason).toContain("m1");
+  });
+
+  test("deploy check failure and timeout stop without rerunning the stage", async () => {
+    for (const variant of ["failure", "timeout"] as const) {
+      const { h, gate, run } = await deployWorld(variant === "failure" ? [failedRun] : []);
+      const plan = pipeline(stage("verify", [ct(h.registry, "act", "test.act")], [gate()], 2));
+      let outcome = await run(plan);
+      if (variant === "timeout") {
+        expect(outcome.kind).toBe("parked");
+        h.advance(601_000);
+        outcome = await run(plan);
+      }
+      expect([variant, outcome.kind]).toEqual([variant, "stopped"]);
+      expect(outcome).toMatchObject({ state: "needs-intervention", feedbackCycles: 0 });
+      expect(h.world.calls).toEqual(["act"]);
+
+      const routed = await deployWorld(variant === "failure" ? [failedRun] : []);
+      const returning = pipeline(stage("verify", [ct(routed.h.registry, "act", "test.act")], [routed.gate({ onFail: { return: "implementation" } })], 2));
+      let corrected = await routed.run(returning);
+      if (variant === "timeout") {
+        routed.h.advance(601_000);
+        corrected = await routed.run(returning);
+      }
+      expect(corrected).toMatchObject({ kind: "correction", targetStageId: "implementation" });
+    }
   });
 });
