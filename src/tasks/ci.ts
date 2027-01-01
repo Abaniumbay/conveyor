@@ -555,6 +555,7 @@ function repeatedCiFailureReason(input: { changeUrl: string; sha: string; runs: 
     `Failed checks at ${sha} (${changeUrl}):`,
     ...lines,
     ...corrections,
+    ...runs.map(errorLines),
   ].join("\n");
 }
 

@@ -105,7 +105,7 @@ export const SCENARIOS: Scenario[] = [
       [!isDone(outcome), "the item was merged although its CI check fails"],
       [stops(outcome) === 1, `it stopped ${stops(outcome)} times`],
       [outcome.transitions.filter((t) => t.kind === "correction" && t.fromStage === "ci-gate").length === 1, "CI did not send it back exactly once"],
-      [outcome.why.includes("ERROR: staging scenario"), "why does not show the CI error line"],
+      [(lastStop(outcome)?.reason ?? "").includes("ERROR: staging scenario"), `the recorded stop reason does not show "ERROR: staging scenario"`],
       [outcome.ciAttempts === 1, `the CI run has ${outcome.ciAttempts} attempts, not 1`],
     ]),
   },
