@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 
 import type { DeployRun } from "../../src/codehost/deploy";
+import { explainStop } from "../../src/core/stop-explanation";
 import { deliverPushEvents } from "../../src/web/push";
 import type { ConveyorStore } from "../../src/db/store";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
@@ -439,5 +440,93 @@ describe("limits of a step", () => {
       // Only a person's own retry (the fence itself) wrote a label.
       expect(w.labelWrites, name).toHaveLength(ownWrites);
     }
+  });
+});
+
+describe("steps as options of a stop explanation", () => {
+  const OWNER = { kind: "user", id: "owner", name: "owner", role: "superuser" } as const;
+  const PAUSE = { label: "Pause the item", kind: "pause", recommended: false, cost: "Nothing moves until you resume it." };
+  const RERUN = { label: "Rerun the failed deployment", kind: "rerun-deploy", recommended: true, recommendedReason: "Only the failed steps run again.", cost: "One rerun of the failed jobs." };
+  /** The Operator's explanation of the stop, as its recording tool stores it (the tool itself is proved in tests/tasks/stop-explanation.test.ts). */
+  const explain = async (w: RecoveryWorld, options: unknown[]) => {
+    // The explanation run of this world has no harness and clears what it finds when it fails: let it finish first.
+    await w.service.waitForStopSummaryRuns();
+    w.store.stopExplanations().record("item", "stop-1", {
+      whatHappened: "The deployment failed after the merge.", cause: "One step of the deployment failed.", certainty: "likely",
+      holdsUp: "Nothing finished is at risk.", whoActs: "Conveyor can run the failed steps again.", options: options as never,
+    });
+  };
+  const conversation = (w: RecoveryWorld, needle: string) => messages(w).filter((message) => message.includes(needle));
+  /** A deploy stop whose recovery run stays open until `held.open()`. */
+  async function held(options: Parameters<typeof recoveryWorld>[0] = {}, act?: Parameters<RecoveryWorld["setBody"]>[0]) {
+    const w = await deployWorld(options);
+    const hold = w.holdRuns();
+    w.setBody(async (context) => { await act?.(context); await hold.gate; });
+    stopDeploy(w);
+    await hold.started;
+    return { w, hold };
+  }
+
+  test("AC-10.2 a recommended step is carried out by Conveyor while recovery is enabled", async () => {
+    const { w, hold } = await held();
+    await explain(w, [RERUN, PAUSE]);
+    hold.open();
+    await w.settle();
+    expect(w.hostState.reruns).toEqual([{ address: "owner/my-app", runId: "7" }]);
+    expect(attempts(w).map((attempt) => attempt.action)).toEqual(["deploy-rerun"]);
+    const said = conversation(w, "Recovery action deploy-rerun");
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain("run 7");
+    expect(said[0]).toContain("requested");
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+
+    const plain = await held();
+    await explain(plain.w, [{ label: "Run it again", kind: "retry-now", recommended: true, recommendedReason: "It failed once.", cost: "Uses a run." }, PAUSE]);
+    plain.hold.open();
+    await plain.w.settle();
+    expect(plain.w.hostState.reruns).toEqual([]);
+    expect(attempts(plain.w)).toEqual([]);
+  });
+
+  test("AC-10.3 without autonomous recovery the step waits for the owner's choice", async () => {
+    const w = await deployWorld({ recovery: false });
+    stopDeploy(w);
+    await w.settle();
+    await explain(w, [RERUN, PAUSE]);
+    await w.settle();
+    expect(w.hostState.reruns).toEqual([]);
+    const option = explainStop(w.store, "item")!.options.find((candidate) => candidate.kind === "rerun-deploy")!;
+    expect(option.recommended).toBe(true);
+
+    const choose = () => w.service.webSources().commands.dispatch("item.choose", { issueId: "item", optionId: option.id, note: "" }, OWNER);
+    await choose();
+    expect(w.hostState.reruns).toEqual([{ address: "owner/my-app", runId: "7" }]);
+    expect(w.labelWrites).toHaveLength(1);
+    expect(w.store.events().read({ afterSeq: 0 }).some((event) => event.type === "item.optionChosen" && (event.payload as { kind: string }).kind === "rerun-deploy")).toBe(true);
+    await expect(choose()).rejects.toThrow();
+    expect(w.hostState.reruns).toHaveLength(1);
+  });
+
+  test("AC-10.4 a refused or already tried recommended step is left to the owner with the reason", async () => {
+    const succeeded = await held();
+    succeeded.w.hostState.runs[KEY("cd.yml", "m1")] = [deployRun("7", 1, "success")];
+    await explain(succeeded.w, [RERUN, PAUSE]);
+    succeeded.hold.open();
+    await succeeded.w.settle();
+    const refused = conversation(succeeded.w, "did not carry out");
+    expect(refused).toHaveLength(1);
+    expect(refused[0]).toContain("has not failed");
+    expect(refused[0]).toContain("The choice stays with you");
+    expect(succeeded.w.hostState.reruns).toEqual([]);
+    expect(attempts(succeeded.w)).toEqual([]);
+    expect(explainStop(succeeded.w.store, "item")!.options.some((option) => option.kind === "rerun-deploy")).toBe(true);
+
+    const tried = await held({}, async ({ attempt }) => { await attempt("operator.requestDeployRerun", { itemId: "item", deployRunId: "7" }); });
+    await explain(tried.w, [RERUN, PAUSE]);
+    tried.hold.open();
+    await tried.w.settle();
+    expect(tried.w.hostState.reruns).toHaveLength(1);
+    expect(conversation(tried.w, "did not carry out")[0]).toContain("already rerun for this stop");
+    expect(attempts(tried.w)).toHaveLength(1);
   });
 });

@@ -1208,6 +1208,9 @@ export class ConveyorService {
       if (!event.issueId || event.payload.status !== "failed" || this.store.getRun(event.payload.runId)?.kind !== "steering") return;
       void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
     });
+    this.events.subscribe("item.stopExplanationRecorded", "carry out a recommended recovery step", (event) => {
+      if (event.issueId) this.#recovery.onExplanation(event.issueId);
+    });
     this.events.subscribe("ci.runUpdated", "look again at a stop waiting for a rerun", () => {
       for (const issue of this.store.listIssues()) this.#recovery.onCi(issue.id);
     });
@@ -2534,6 +2537,7 @@ export class ConveyorService {
           ignoredChecks: repository.ci?.ignoreChecks ?? [],
         };
       },
+      explanation: (issueId) => explainStop(store, issueId),
       codeHost: (issue) => {
         const repository = config.repositories[issue.repositoryId];
         const host = this.codeHostFor(issue.repositoryId);
@@ -2887,6 +2891,7 @@ export class ConveyorService {
       config: { labels: config.labels },
       store,
       retry: (issueId, note, actor, options) => this.#retries.retry(issueId, note, actor, false, options.returnStage, { stopAction: true, ...(options.sameStage ? { sameStage: true } : {}), expectedStopId: options.expectedStopId, ...(options.choice ? { choice: options.choice } : {}) }),
+      step: (input) => this.#recovery.carryOutStep({ ...input, origin: "owner" }),
       pause: (issueId, actor, expectedStopId) => this.#admission.pauseItem(issueId, actor, expectedStopId),
       scheduled: () => this.#armStopRetryTimer(),
     });

@@ -10,8 +10,12 @@ import type { StopFacts, AgentStopOption } from "./stop-facts";
 export const STOPPED_STATES = ["blocked", "error", "needs-intervention", "rejected"] as const;
 export type StoppedState = (typeof STOPPED_STATES)[number];
 
-export const OPTION_KINDS = ["retry-now", "retry-later", "return", "pause"] as const;
+/** The four steps Conveyor carries out itself after verifying their facts with the code host or CI provider. */
+export const STEP_KINDS = ["rerun-deploy", "start-check", "update-branch", "re-review"] as const;
+export type StepKind = (typeof STEP_KINDS)[number];
+export const OPTION_KINDS = ["retry-now", "retry-later", "return", "pause", ...STEP_KINDS] as const;
 export type OptionKind = (typeof OPTION_KINDS)[number];
+export const isStepKind = (kind: string): kind is StepKind => (STEP_KINDS as readonly string[]).includes(kind);
 
 export const CERTAINTIES = ["certain", "likely", "unknown"] as const;
 export type Certainty = (typeof CERTAINTIES)[number];
@@ -29,6 +33,8 @@ export interface RecordedOption {
   cost: string;
   delayMinutes?: number | undefined;
   stage?: string | undefined;
+  /** The check a `start-check` option starts. */
+  checkName?: string | undefined;
 }
 
 export interface RecordedExplanation {
@@ -51,6 +57,8 @@ export interface ExplanationOption {
   recommendedReason: string | null;
   delayMinutes: number | null;
   stage: string | null;
+  /** The check a `start-check` option starts; absent for every other kind. */
+  checkName?: string;
 }
 
 export interface StopExplanationView {
@@ -99,7 +107,7 @@ export function formatDelay(minutes: number): string {
 }
 
 /** What choosing the option does, from its kind and parameters only. */
-export function actionText(option: { kind: OptionKind; delayMinutes?: number | null | undefined; stage?: string | null | undefined }, stoppedStage: string | null): string {
+export function actionText(option: { kind: OptionKind; delayMinutes?: number | null | undefined; stage?: string | null | undefined; checkName?: string | null | undefined }, stoppedStage: string | null): string {
   const where = stoppedStage ? `the ${stoppedStage} stage` : "its stage";
   switch (option.kind) {
     case "retry-now":
@@ -108,6 +116,14 @@ export function actionText(option: { kind: OptionKind; delayMinutes?: number | n
       return `Waits ${formatDelay(option.delayMinutes ?? 0)}, then runs ${where} again if the item is still stopped at that point. The agent gets this choice and your note.`;
     case "return":
       return `Sends the item back to the ${option.stage ?? "earlier"} stage. Its agent gets this choice and your note.`;
+    case "rerun-deploy":
+      return "Conveyor checks with the code host that a deployment run of the configured workflow failed on the merged commit, then reruns only its failed jobs. It never starts a new deployment. Once per stop.";
+    case "start-check":
+      return `Conveyor checks with the CI provider that ${option.checkName ?? "the check"} has no run on the current head, then starts it through the trigger the CI configuration already has. Once per stop.`;
+    case "update-branch":
+      return "Conveyor checks with the code host that the branch is behind its base and has no conflict, then updates it and sends the item back to its review stage, so CI and review run on the new head before any merge. A conflict is never resolved.";
+    case "re-review":
+      return "Conveyor checks with the code host that the change head moved after the reviewed commit, then sends the item back to its review stage to review the current head.";
     case "pause":
       return "Pauses the item and keeps its branch, change request and history. Nothing is closed or deleted; resume it when you are ready.";
   }
@@ -214,6 +230,9 @@ function optionError(option: RecordedExplanation["options"][number], number: num
       return `Option ${number} needs delayMinutes, a whole number from 1 to ${MAX_RETRY_LATER_MINUTES}`;
     }
   } else if (option.delayMinutes !== undefined) return `Option ${number}: delayMinutes belongs to retry-later only`;
+  if (option.kind === "start-check") {
+    if (option.checkName === undefined || option.checkName.trim() === "") return `Option ${number} needs checkName, the check to start`;
+  } else if (option.checkName !== undefined) return `Option ${number}: checkName belongs to start-check only`;
   if (option.kind !== "return") return option.stage !== undefined ? `Option ${number}: stage belongs to return only` : null;
   if (option.stage !== undefined && context.earlierStages.includes(option.stage)) return null;
   return `Option ${number} must return to a stage before the stopped one${context.earlierStages.length > 0 ? ` (${context.earlierStages.join(", ")})` : ""}`;
@@ -258,7 +277,7 @@ function viewOptions(recorded: RecordedExplanation | null, stopId: string, stage
   return recorded.options.map((option, index): ExplanationOption => ({
     id: optionId(stopId, index, revision), label: option.label, kind: option.kind, action: actionText(option, stage), cost: option.cost,
     recommended: option.recommended, recommendedReason: option.recommended ? option.recommendedReason ?? null : null,
-    delayMinutes: option.delayMinutes ?? null, stage: option.stage ?? null,
+    delayMinutes: option.delayMinutes ?? null, stage: option.stage ?? null, ...(option.checkName === undefined ? {} : { checkName: option.checkName }),
   }));
 }
 

@@ -231,7 +231,6 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
 
   const runs: Array<{ agent: "primary" | "fallback"; prompt: string; runId: string }> = [];
   let body: RunBody = () => undefined;
-  let explanationBody: RunBody | null = null;
   let release: (() => void) | null = null;
   let store = await ConveyorStore.open(databasePath);
   for (const [id, address] of [["repo", "owner/my-app"], ["tracker", "owner/tracker"]] as const) {
@@ -259,10 +258,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
           try { return { ok: true as const, value: await call(tool, toolInput) }; }
           catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
         };
-        if (!input.prompt.includes("autonomous stop recovery")) {
-          if (explanationBody) await explanationBody({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt });
-          return SUMMARY;
-        }
+        if (!input.prompt.includes("autonomous stop recovery")) return SUMMARY;
         // A run still going when it is interrupted (the recovery window ended) ends with a failure, as a harness's does.
         const interrupted = new Promise<never>((_, reject) => input.signal?.addEventListener("abort", () => reject(new Error("the run was interrupted")), { once: true }));
         await Promise.race([body({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt }), interrupted]);
@@ -316,8 +312,6 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     root, config, get store() { return store; }, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
     get service() { return live; },
     setBody(next: RunBody) { body = next; },
-    /** What the stop-explanation run does (it returns at once without it). */
-    setExplanationBody(next: RunBody) { explanationBody = next; },
     hostState,
     seed, stop, stopQuietly, withChange, settle,
     /** `started` resolves when a run body first waits on `gate`, so a test can wait for the run to be held. */

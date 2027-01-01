@@ -8,6 +8,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
+import { isStepKind, type StepKind, type StopExplanationView } from "../core/stop-explanation";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import { pipelineStages, stageIdHasRole, stageWithRole } from "../config/stage-roles";
@@ -70,7 +71,8 @@ export interface RecoveryObservations {
 }
 
 interface Scope {
-  runId: string;
+  /** The recovery run; null for a step carried out outside a run (a recommended option, an owner's choice). */
+  runId: string | null;
   itemId: string;
   stopId: string;
   epoch: number;
@@ -83,6 +85,10 @@ interface Scope {
   logs: string[];
   unavailable: string[];
   rerunRefusal: string | null;
+  /** A step carried out on an owner's choice: the stop need not be owned by recovery, and the caller resumes the item. */
+  owner: boolean;
+  /** What the owner's choice resumes after a step: "same" stage, or the stage id; null when nothing is left to do. */
+  resume: string | null;
 }
 
 type LogRequest = { checkName?: string | undefined; stepId?: string | undefined; headSha?: string | undefined; checkRunId?: string | undefined; job?: string | undefined; find?: string | undefined };
@@ -115,6 +121,8 @@ export interface RecoveryDeps {
   personIntervening: (issueId: string) => boolean;
   /** The item's change request and the CI provider for it. */
   ci: (issue: StoredIssue) => Promise<{ change: CiChange; headSha: string; provider: CiProvider; ignoredChecks: readonly string[] } | null>;
+  /** The explanation of the item's current stop as an owner reads it; null when it has none. */
+  explanation: (issueId: string) => StopExplanationView | null;
   /** The item's code host, the repository's address and the change's id; null without a change request or a code host. */
   codeHost: (issue: StoredIssue) => { host: CodeHost; address: string; changeId: string } | null;
   /** The complete log of the failed script step of the item's stopped attempt. */
@@ -187,6 +195,8 @@ export class Recovery {
   readonly #filing = new Map<string, Promise<{ number: number; url: string }>>();
   /** Stops being taken on: their base ref is being read. */
   readonly #starting = new Set<Promise<string | null>>();
+  /** Recommended steps being carried out. */
+  readonly #stepping = new Set<Promise<void>>();
 
   constructor(deps: RecoveryDeps) {
     this.#deps = deps;
@@ -206,7 +216,7 @@ export class Recovery {
 
   /** Waits for every recovery run and its replacements. */
   async settled(): Promise<void> {
-    while (this.#live.size > 0 || this.#starting.size > 0) await Promise.all([...this.#live.values(), ...this.#starting]);
+    while (this.#live.size > 0 || this.#starting.size > 0 || this.#stepping.size > 0) await Promise.all([...this.#live.values(), ...this.#starting, ...this.#stepping]);
   }
 
   interruptAll(): void {
@@ -331,7 +341,7 @@ export class Recovery {
     return {
       runId, itemId: issue.id, stopId, epoch: store.executions().stageEpoch(issue.id), cause,
       baseSha: store.recoveryStop(stopId)?.baseSha ?? null, headSha: ci?.headSha ?? null,
-      disposition: null, logs: [], unavailable: [], rerunRefusal: null,
+      disposition: null, logs: [], unavailable: [], rerunRefusal: null, owner: false, resume: null,
     };
   }
 
@@ -580,7 +590,7 @@ export class Recovery {
       issueId, runId: scope?.runId ?? null, stageId: issue?.projectedStage ?? null, actorType: "conveyor", actorId: RECOVERY_ACTOR,
       actorName: "Operator", actorTitle: "Conveyor Operator", message: lines.join("\n"),
     });
-    if (scope) store.appendRunEvent(scope.runId, "operator.handover", { issueId, stopId, reason, attempts: attempts.length });
+    if (scope?.runId) store.appendRunEvent(scope.runId, "operator.handover", { issueId, stopId, reason, attempts: attempts.length });
     store.releaseWithheldStoppedNotifications(issueId, stopId);
   }
 
@@ -626,8 +636,8 @@ export class Recovery {
     if (store.repositoryPause(issue.repositoryId)) throw new RepositoryPausedError();
     if (issue.projectedState === "paused" || issue.labels.includes(config.labels.metadata.paused)) throw new Error("the item is paused; the Operator leaves it untouched");
     if (store.currentStopId(issue.id) !== scope.stopId) throw new Error(`stop ${scope.stopId} was superseded by a newer stop; this run's action is refused`);
-    if (store.recoveryStop(scope.stopId)?.status !== "owned") throw new Error("the stop is no longer under recovery");
-    if (this.#deps.personIntervening(issue.id)) throw new Error("a person is handling this item; the Operator action is refused");
+    if (!scope.owner && store.recoveryStop(scope.stopId)?.status !== "owned") throw new Error("the stop is no longer under recovery");
+    if (!scope.owner && this.#deps.personIntervening(issue.id)) throw new Error("a person is handling this item; the Operator action is refused");
     if (store.executions().stageEpoch(issue.id) !== scope.epoch) throw new Error("the item was resumed or moved since this run started; the stale action is refused");
   }
 
@@ -640,7 +650,7 @@ export class Recovery {
   /** Records the action in the item's history (run event) and shared conversation, with its evidence. */
   #record(scope: Scope, action: string, target: unknown, evidence: string, result: string, stageId: string | null): void {
     const { store } = this.#deps;
-    store.appendRunEvent(scope.runId, "operator.recoveryAction", { action, target, evidence, result, stopId: scope.stopId });
+    if (scope.runId) store.appendRunEvent(scope.runId, "operator.recoveryAction", { action, target, evidence, result, stopId: scope.stopId });
     store.appendConversationMessage({
       issueId: scope.itemId, runId: scope.runId, stageId, actorType: "conveyor", actorId: RECOVERY_ACTOR,
       actorName: "Operator", actorTitle: "Conveyor Operator", message: `Recovery action ${action} (${result}). Evidence: ${evidence}`,
@@ -783,7 +793,7 @@ export class Recovery {
     }
     const response = scheduledQuestionAnswerEvidence(question, answer, text, sources);
     this.#scoped(scope, question.issueId, "act");
-    await this.#deps.answerQuestion(questionId, response, `scheduled-operator:${scope.runId}`, text);
+    await this.#deps.answerQuestion(questionId, response, `scheduled-operator:${scope.runId ?? ""}`, text);
     scope.disposition = "acted";
     this.#record(scope, "answer", { questionId }, text, "answered", issue.projectedStage);
   }
@@ -942,12 +952,81 @@ export class Recovery {
     return this.#deps.store.listRecoveryAttempts(scope.itemId, scope.stopId).some((attempt) => attempt.action === action && attempt.ref?.split("\u0000")[0] === target);
   }
 
+  /**
+   * A recommended option of a recorded explanation, when it is one of the steps: carried out here while autonomous recovery is on,
+   * under the fences, the verification and the once-per-stop limit of the Operator's own steps. A refusal is said in the conversation
+   * and leaves the choice with the owner.
+   */
+  onExplanation(issueId: string): void {
+    if (!this.enabled || this.#deps.shuttingDown()) return;
+    const view = this.#deps.explanation(issueId);
+    const option = view?.options.find((candidate) => candidate.recommended);
+    if (!view || !option || !isStepKind(option.kind)) return;
+    const kind = option.kind;
+    const work = this.carryOutStep({ issueId, stopId: view.stopId, step: { kind, ...(option.checkName === undefined ? {} : { checkName: option.checkName }) }, origin: "recovery" }).then(() => undefined, (error: unknown) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      this.#deps.store.appendConversationMessage({
+        issueId, runId: null, stageId: this.#deps.store.getIssue(issueId)?.projectedStage ?? null, actorType: "conveyor", actorId: RECOVERY_ACTOR,
+        actorName: "Operator", actorTitle: "Conveyor Operator", message: `Conveyor did not carry out the recommended step ${kind}: ${reason}. The choice stays with you.`,
+      });
+    }).finally(() => { this.#stepping.delete(work); });
+    this.#stepping.add(work);
+  }
+
+  /**
+   * Carries out one of the four steps for the item's current stop, after verifying its facts with the code host or CI provider. From
+   * recovery it is fenced like the Operator's own tools; from an owner's choice the stop need only be current, and `resume` says how the
+   * caller then resumes the item. Throws the reason when the step is refused.
+   */
+  async carryOutStep(input: { issueId: string; stopId: string; step: { kind: StepKind; checkName?: string | undefined }; origin: "recovery" | "owner" }): Promise<{ status: string; resume: string | null }> {
+    const { store } = this.#deps;
+    const issue = store.getIssue(input.issueId);
+    if (!issue || store.currentStopId(issue.id) !== input.stopId) throw new Error("the item has moved on from this stop");
+    const transition = store.listStageTransitions(issue.id).find((candidate) => candidate.id === input.stopId);
+    const ci = await this.#deps.ci(issue).catch(() => null);
+    const scope: Scope = {
+      runId: null, itemId: issue.id, stopId: input.stopId, epoch: store.executions().stageEpoch(issue.id),
+      cause: causeKey(transition?.fromStage ?? issue.projectedStage, transition?.reason ?? null), baseSha: store.recoveryStop(input.stopId)?.baseSha ?? null,
+      headSha: ci?.headSha ?? null, disposition: null, logs: [], unavailable: [], rerunRefusal: null, owner: input.origin === "owner", resume: null,
+    };
+    this.#assertMayAct(scope, issue);
+    const { kind } = input.step;
+    let status: string;
+    if (kind === "rerun-deploy") {
+      const reply = await this.#deployRerun(scope, { itemId: issue.id });
+      if (reply.status !== "requested") throw new Error(reply.reason ?? `the rerun was ${reply.status}`);
+      status = reply.status;
+      if (scope.owner) scope.resume = "same";
+    } else if (kind === "start-check") {
+      if (!input.step.checkName) throw new Error("the option names no check to start");
+      if (!ci) throw new Error("the item has no change request");
+      status = (await this.#startCheck(scope, { itemId: issue.id, checkName: input.step.checkName, headSha: ci.headSha })).status;
+      if (scope.owner) scope.resume = "same";
+    } else {
+      const target = this.#changeTarget(issue);
+      const head = kind === "update-branch"
+        ? (await target.host.changeBranchState?.({ address: target.address, id: target.changeId }))?.headSha
+        : (await target.host.getChange({ address: target.address, id: target.changeId })).headSha;
+      if (!head) throw new Error("the code host cannot read the change's head");
+      status = (kind === "update-branch" ? await this.#updateBranch(scope, { itemId: issue.id, headSha: head }) : await this.#requestReview(scope, { itemId: issue.id, headSha: head })).status;
+    }
+    return { status, resume: scope.owner ? scope.resume : null };
+  }
+
   /** Reruns the failed jobs of one failed deployment run that the code host shows for the deploy check's workflow on the merge commit or a later commit containing it. */
-  async #deployRerun(scope: Scope, input: { itemId: string; deployRunId: string }): Promise<{ status: string; reason?: string }> {
-    const issue = this.#scoped(scope, input.itemId, "act");
+  async #deployRerun(scope: Scope, request: { itemId: string; deployRunId?: string | undefined }): Promise<{ status: string; reason?: string }> {
+    const issue = this.#scoped(scope, request.itemId, "act");
     const context = await this.#deployContext(issue);
+    // Without a named run (a recommended option), the newest failed run the code host shows is the one.
+    const listed = await deployRunsOf(context.reads, context);
+    const hit = request.deployRunId === undefined ? listed.find((entry) => deployRunFailed(entry.run)) : listed.find((entry) => entry.run.id === request.deployRunId);
+    const input = { itemId: request.itemId, deployRunId: request.deployRunId ?? hit?.run.id ?? "" };
     if (this.#tried(scope, "deploy-rerun", input.deployRunId)) throw new Error(`run ${input.deployRunId} was already rerun for this stop; it is not rerun again`);
-    const hit = (await deployRunsOf(context.reads, context)).find((entry) => entry.run.id === input.deployRunId);
+    if (!hit && request.deployRunId === undefined) {
+      const newest = listed[0];
+      if (newest) throw new Error(`run ${newest.run.id} has not failed (${newest.run.state}); the rerun is refused`);
+      throw new Error(`no run of the workflow ${context.workflow} in ${context.address} exists on the merge commit ${short(context.mergeCommit)} or a later commit that contains it`);
+    }
     if (!hit) throw new Error(`run ${input.deployRunId} is not a run of the workflow ${context.workflow} in ${context.address} on the merge commit ${short(context.mergeCommit)} or a later commit that contains it; the rerun is refused`);
     if (!deployRunFailed(hit.run)) throw new Error(`run ${input.deployRunId} has not failed (${hit.run.state}); the rerun is refused`);
     const where = hit.commit === context.mergeCommit ? `the merge commit ${short(hit.commit)}` : `commit ${short(hit.commit)}, a later commit that contains the merge commit ${short(context.mergeCommit)}`;
@@ -1040,10 +1119,19 @@ export class Recovery {
     const after = await target.host.changeBranchState({ address: target.address, id: target.changeId }).then((read) => read.headSha, () => state.headSha);
     const moved = after === state.headSha ? `updated from ${short(state.headSha)}; the new head is not visible yet` : `updated from ${short(state.headSha)} to ${short(after)}`;
     const note = `Operator recovery: the branch was behind its base and was ${moved}; review runs on the new head.`;
-    const outcome = await this.#deps.retry(issue.id, note, reviewStage, scope.stopId);
+    const outcome = await this.#resumeInto(scope, issue, note, reviewStage);
     scope.disposition = "acted";
     this.#record(scope, "update-branch", { headSha: state.headSha }, evidence, `${moved}; back to review`, outcome.stageId);
     return { status: "updated", stageId: outcome.stageId };
+  }
+
+  /** Resumes the item into `stage`, or, for an owner's choice, leaves the resuming to the caller. */
+  async #resumeInto(scope: Scope, issue: StoredIssue, note: string, stage: string): Promise<{ status: string; stageId: string }> {
+    if (scope.owner) {
+      scope.resume = stage;
+      return { status: "resumed", stageId: stage };
+    }
+    return this.#deps.retry(issue.id, note, stage, scope.stopId);
   }
 
   /** Sends the item back to its review stage when the change's head is not the commit its review passed for. */
@@ -1060,7 +1148,7 @@ export class Recovery {
     this.#scoped(scope, input.itemId, "act");
     const evidence = `the reviewed commit is ${short(reviewed)} and the change head is ${short(current)}`;
     const attempt = this.#attempt(scope, "request-review", `${evidence}; new review requested`, `${reviewed}..${current}`);
-    const outcome = await this.#deps.retry(issue.id, `Operator recovery: the head moved after the reviewed commit (${short(reviewed)} -> ${short(current)}); reviewing the current head.`, reviewStage, scope.stopId).catch((error) => { this.#refund(attempt); throw error; });
+    const outcome = await this.#resumeInto(scope, issue, `Operator recovery: the head moved after the reviewed commit (${short(reviewed)} -> ${short(current)}); reviewing the current head.`, reviewStage).catch((error) => { this.#refund(attempt); throw error; });
     scope.disposition = "acted";
     this.#record(scope, "request-review", { reviewed, headSha: current }, evidence, outcome.status, outcome.stageId);
     return { status: outcome.status, stageId: outcome.stageId };

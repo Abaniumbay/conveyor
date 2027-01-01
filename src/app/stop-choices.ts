@@ -5,7 +5,7 @@
 // stop, and does nothing when the item has moved on.
 
 import type { ConveyorConfig } from "../config/load";
-import { explainStop, isStoppedState, type ExplainStore, type ExplanationOption } from "../core/stop-explanation";
+import { explainStop, isStepKind, isStoppedState, type ExplainStore, type ExplanationOption, type StepKind } from "../core/stop-explanation";
 import type { ConversationStore, EventStore } from "../db/ports";
 import { log } from "../log/logger";
 import { MOVED_ON } from "./retry";
@@ -20,6 +20,8 @@ export interface StopChoiceDeps {
   store: ExplainStore & Pick<ConversationStore, "appendConversationMessage"> & EventStore;
   retry: (issueId: string, note: string, actor: string, options: StopRetryOptions) => Promise<{ status: "started" | "queued"; stageId: string }>;
   pause: (issueId: string, actor: string, expectedStopId: string) => Promise<{ stageId: string | null }>;
+  /** Verifies and carries out one of the four steps for the stop; says how the item is then resumed ("same" stage, or a stage id). Throws the reason when it is refused. */
+  step: (input: { issueId: string; stopId: string; step: { kind: StepKind; checkName?: string | undefined } }) => Promise<{ status: string; resume: string | null }>;
   /** Called after a retry was stored, so the timer for it can be armed. */
   scheduled: () => void;
 }
@@ -74,6 +76,15 @@ export class StopChoices {
         this.#message(issueId, actor, `${actor} chose "${option.label}". Conveyor will retry at ${runAt} if the item is still stopped then.`);
         this.#deps.scheduled();
         return { status: "scheduled", runAt };
+      }
+      case "rerun-deploy":
+      case "start-check":
+      case "update-branch":
+      case "re-review": {
+        if (!isStepKind(option.kind)) throw new Error(`unknown option kind ${option.kind}`);
+        const done = await this.#deps.step({ issueId, stopId, step: { kind: option.kind, ...(option.checkName === undefined ? {} : { checkName: option.checkName }) } });
+        const resume = done.resume === null || done.resume === "same" ? { sameStage: true } : { returnStage: done.resume };
+        return await this.#deps.retry(issueId, note, actor, { expectedStopId: stopId, choice, ...resume });
       }
       case "pause": {
         const paused = await this.#deps.pause(issueId, actor, stopId);

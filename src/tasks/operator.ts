@@ -90,6 +90,7 @@ const stopExplanationInput = z.object({
     cost: shown(400),
     delayMinutes: z.number().optional(),
     stage: z.string().min(1).optional(),
+    checkName: z.string().min(1).max(200).optional(),
   }).strict()).max(20),
 }).strict();
 const stopCauseInput = z.object({
@@ -355,7 +356,7 @@ const reportStoppedItemOutcome: TaskDefinition<unknown, z.infer<typeof scheduled
 const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanationInput>, Deps> = {
   name: "operator.recordStopExplanation",
   kind: "tool",
-  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
+  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, pause, or one of the four steps Conveyor verifies and carries out itself: rerun-deploy, start-check with checkName, update-branch, re-review), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
   reads: [], writes: [], invalidates: [], input: stopExplanationInput, mutating: true,
   async run({ deps, input }) {
     const scope = operator(deps).stopExplanation;
@@ -369,9 +370,10 @@ const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanat
     const { createTaskRegistry } = await import("./catalogue");
     const explanation: RecordedExplanation = {
       whatHappened: input!.whatHappened, cause: input!.cause, certainty: input!.certainty, holdsUp: finishedWorkText(input!.finishedWork), whoActs: input!.whoActs,
-      options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, ...option }) => ({
+      options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, checkName, ...option }) => ({
         ...option, ...(recommendedReason === undefined ? {} : { recommendedReason }),
         ...(delayMinutes === undefined ? {} : { delayMinutes }), ...(returnStage === undefined ? {} : { stage: returnStage }),
+        ...(checkName === undefined ? {} : { checkName }),
       })),
     };
     const error = explanationError(explanation, {

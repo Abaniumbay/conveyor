@@ -28,6 +28,10 @@ const OPTION_CHOICES: Record<string, string> = {
   "retry-later": "Chose to retry the stop later",
   return: "Chose to send the item back",
   pause: "Chose to pause the item",
+  "rerun-deploy": "Chose to rerun the failed deployment",
+  "start-check": "Chose to start the check that never ran",
+  "update-branch": "Chose to update the branch",
+  "re-review": "Chose to review the current head again",
   answer: "Answered the stop in their own words",
 };
 

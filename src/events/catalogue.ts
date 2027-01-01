@@ -74,7 +74,7 @@ export const EVENT_CATALOGUE = {
   "item.stopExplanationCleared": define("Items", "The explanation recorded for an item's stop was removed because the Operator run that wrote it failed; `stopId` names the stop.", z.object({ stopId: id }).strict()),
   "item.stopSummaryRecorded": define("Items", "Legacy: the Operator recorded a short advice summary for an item's stop. No longer emitted; kept so older events still read.", z.object({ stopId: id }).strict()),
   "item.optionChosen": define("Items", "A person chose one of the options of an item's stop, or answered the stop in their own words (`kind` is `answer`). The text is not in the event.", z.object({
-    stopId: id, kind: z.enum(["retry-now", "retry-later", "return", "pause", "answer"]),
+    stopId: id, kind: z.enum(["retry-now", "retry-later", "return", "pause", "rerun-deploy", "start-check", "update-branch", "re-review", "answer"]),
   }).strict()),
   "item.retryScheduled": define("Items", "A person chose to retry an item's stopped stage later; `runAt` is when. A later choice replaces it.", z.object({ stopId: id, runAt: z.string() }).strict()),
   "item.retryScheduleEnded": define("Items", "A chosen retry-later ended: it `ran`, or the item had `moved-on` (retried, paused or stopped anew) and nothing was done.", z.object({
