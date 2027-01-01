@@ -489,6 +489,19 @@ describe("ci.passed", () => {
     expect(done.message).toContain("Tests");
   });
 
+  test("an ignored check that has yet to register does not hold a failed check", async () => {
+    const w = await world({ ignoreChecks: ["Deploy"] });
+    const result = await run("ci.passed", {
+      context: gateCtx(ci({ awaitingStart: ["Deploy"], runs: [crun("Tests", "failed", { log: "##[error]boom" })] }), {
+        run: { stage: "implementation", stageEpoch: w.store.executions().stageEpoch("i1"), attempt: 1, maxAttempts: 3, taskInstanceId: "ciPassed", enteredAt: new Date(T0).toISOString(), feedback: null },
+      }),
+      issueId: "i1", journal: w.store.executions(), deps: w.deps,
+      instance: { id: "ciPassed", stage: "implementation", idempotencyKey: "ignored", resumed: false },
+    }) as Fail;
+    expect(result.status).toBe("fail");
+    expect(result.message).toContain("Tests");
+  });
+
   describe("a failure repeats only when an earlier correction named it", () => {
     const sequence = async () => {
       const w = await world();
