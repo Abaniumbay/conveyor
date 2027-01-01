@@ -12,7 +12,7 @@ import { runCli } from "../../src/cli/main";
 import type { ConveyorConfig } from "../../src/config/load";
 import { createControlHandler, serveControlSocket } from "../../src/control/server";
 import { GateRuntime } from "../../src/gates/runtime";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { fakeEngines, IMAGE } from "../support/fake-container-engine";
 import { applyStageTransition } from "../../src/core/transition";
 import { ConveyorStore } from "../../src/db/store";
 import { fallbackSentence, type RecordedExplanation } from "../../src/core/stop-explanation";
@@ -2369,7 +2369,7 @@ function fallbackSentenceFor(state: Parameters<typeof fallbackSentence>[0]): str
   return fallbackSentence(state);
 }
 
-describe.skipIf(bwrapUnavailableReason() !== null)("conveyor gate try", () => {
+describe("conveyor gate try", () => {
   test("gate try runs one gate on a real item without moving it", async () => {
     const home = await shortTemporaryDirectory("conveyor-gate-try-", { socketPath: "run/control.sock" });
     directories.push(home);
@@ -2383,7 +2383,18 @@ describe.skipIf(bwrapUnavailableReason() !== null)("conveyor gate try", () => {
     ].join("\n"));
     const entry = (id: string, gate: string, withValue: object) => ({ id, task: "gate.function", gate, kind: "check", with: withValue, onFail: null });
     const plans = [{ repositoryId: "app", stages: [{ id: "implementation", skipped: false, actions: [], exitGate: [entry("todos", "todos.js#finished", { maxOpen: 7 }), entry("boom", "todos.js#boom", {})] }] }];
-    const { store, cli, issues, config } = await running({ gates: new GateRuntime({ roots: [path.join(home, "scripts")], timeoutMs: 5_000 }) });
+    const engines = await fakeEngines(cleanups);
+    // The runner in the container answers for the function the payload names.
+    const answer = (value: unknown) => `printf '%s' '${JSON.stringify({ ok: true, returned: { value } })}'`;
+    await engines.behave([
+      "input=$(cat)",
+      "case \"$input\" in",
+      `  *'"fn":"boom"'*) printf '%s' '${JSON.stringify({ ok: false, error: "gate exploded" })}' ;;`,
+      `  *) ${answer({ pass: false, message: "Finish these todos (limit 7): write tests, push" })} ;;`,
+      "esac",
+      "",
+    ].join("\n"));
+    const { store, cli, issues, config } = await running({ gates: new GateRuntime({ roots: [path.join(home, "scripts")], timeoutMs: 5_000, runtime: { engine: "podman" }, image: { reference: IMAGE, pull: "missing" } }) });
     (config.plans as unknown[]).push(...plans);
     store.todos().set("issue-1", [{ id: "a", text: "write tests", status: "pending" }, { id: "b", text: "push", status: "pending" }], null, "2026-10-01T00:00:00Z");
     const snapshot = () => JSON.stringify([store.getIssue("issue-1"), store.executions().getCursor("issue-1"), store.listStageTransitions("issue-1"), store.gateEvaluations().list("issue-1"), issues[0]!.labels, store.todos().get("issue-1")]);

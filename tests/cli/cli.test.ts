@@ -2340,7 +2340,7 @@ describeSetup("config check sandboxed script setup", () => {
 
   test("AC-8.2: a repository folder that does not exist yet, legacy stages and the packaged defaults are not errors", async () => {
     const absent = path.join(await temporary(), "absent");
-    const defaultsRoot = await initialisedHome();
+    const defaultsRoot = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(defaultsRoot, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const legacyHome = await temporary();
     const legacyArguments = ["--config", LEGACY, "--home", legacyHome];
@@ -2360,7 +2360,7 @@ describeSetup("config check sandboxed script setup", () => {
   });
 
   test("the packaged placeholders stay exempt when the database moves; a custom script under the builtin directory is checked", async () => {
-    const root = await initialisedHome();
+    const root = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(root, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const database = path.join(await temporary(), "elsewhere/db.sqlite");
     await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", `settings:\n  database: ${database}\n`));

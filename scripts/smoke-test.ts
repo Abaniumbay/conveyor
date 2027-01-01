@@ -184,6 +184,9 @@ async function main(): Promise<void> {
     await writeFile(path.join(home, "config/repositories/app.yaml"), [
       "items: github", "code: github", "ci: { mode: disabled }", "address: owner/app", `folder: ${repository}`,
     ].join("\n"));
+    // The packaged gates start in a container on the coordinator: the operator names the engine.
+    const entry = path.join(home, "config/conveyor.yaml");
+    await writeFile(entry, (await Bun.file(entry).text()).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
     const checked = await run("config", "check", "--home", home);
     check(checked.code === 0 && checked.stdout.includes("Repository app"), `config check compiles the packaged stages: ${checked.stderr.trim()}`);
     const doctor = await run("doctor", "--home", home, "--json");
