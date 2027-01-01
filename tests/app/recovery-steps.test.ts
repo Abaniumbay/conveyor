@@ -6,10 +6,14 @@ import type { ConveyorStore } from "../../src/db/store";
 import { ciRun, recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
 
 const worlds: RecoveryWorld[] = [];
+/** The owner's subscription, made before the item exists so that its stopped notification reaches it. */
+const owners = new Map<RecoveryWorld, ReturnType<typeof subscriber>>();
+const ownerOf = (w: RecoveryWorld) => owners.get(w)!;
 afterEach(async () => { await Promise.all(worlds.splice(0).map((world) => world.close())); });
 async function make(...args: Parameters<typeof recoveryWorld>): Promise<RecoveryWorld> {
   const world = await recoveryWorld(...args);
   worlds.push(world);
+  owners.set(world, subscriber(world.store));
   return world;
 }
 
@@ -73,7 +77,7 @@ async function expectResolved(w: RecoveryWorld, owner: ReturnType<typeof subscri
 describe("rerun a failed deployment", () => {
   test("AC-1.1/AC-9.1 a failed deployment run on the merge commit is rerun and the item resumes when it succeeds", async () => {
     const w = await deployWorld();
-    const owner = subscriber(w.store);
+    const owner = ownerOf(w);
     let result: Attempted | undefined;
     w.setBody(async ({ attempt, index }) => { if (index === 0) result = await attempt("operator.requestDeployRerun", { itemId: "item", deployRunId: "7" }); });
     stopDeploy(w);
@@ -192,7 +196,7 @@ describe("start a check that never ran", () => {
   test("AC-4.1/AC-9.1 a required check that never ran is started and the item resumes when it passes", async () => {
     let result: Attempted | undefined;
     const w = await make({ stages: STAGES() });
-    const owner = subscriber(w.store);
+    const owner = ownerOf(w);
     w.seed("item", 1, { stage: "review" });
     w.withChange("item");
     w.ci.runs = [ciRun("build", "passed"), ciRun("unit", "running")];
@@ -235,7 +239,7 @@ describe("start a check that never ran", () => {
   test("AC-8.2 a started check that fails is not started again and keeps the return-to-implementation route", async () => {
     const results: Attempted[] = [];
     const w = await make({ stages: STAGES() });
-    const owner = subscriber(w.store);
+    const owner = ownerOf(w);
     w.seed("item", 1, { stage: "review" });
     w.withChange("item");
     w.ci.runs = [ciRun("build", "passed"), ciRun("unit", "running")];
@@ -274,7 +278,7 @@ describe("update a branch that is behind its base", () => {
   test("AC-5.1/AC-9.1 a branch behind its base is updated through the code host and the item goes back to review", async () => {
     let result: Attempted | undefined;
     const w = await make({ stages: STAGES() });
-    const owner = subscriber(w.store);
+    const owner = ownerOf(w);
     w.seed("item", 1, { stage: "merge" });
     w.withChange("item");
     w.hostState.behind = true;
@@ -318,7 +322,7 @@ describe("ask for a new review", () => {
   test("AC-6.1/AC-9.1 a head that moved after the reviewed commit sends the item back to review", async () => {
     let result: Attempted | undefined;
     const w = await make({ stages: STAGES() });
-    const owner = subscriber(w.store);
+    const owner = ownerOf(w);
     w.seed("item", 1, { stage: "merge" });
     w.withChange("item");
     w.store.reviewBaselines().record("item", "head-0000");
@@ -351,6 +355,89 @@ describe("ask for a new review", () => {
       expect(w.labelWrites).toEqual([]);
       expect(attempts(w)).toEqual([]);
       expect(w.store.listStageTransitions("item").map((transition) => transition.kind)).toEqual(["stopped"]);
+    }
+  });
+});
+
+describe("limits of a step", () => {
+  test("AC-8.1 a deployment rerun that fails again is not repeated and the owner gets one notification with the step listed", async () => {
+    const results: Attempted[] = [];
+    const w = await deployWorld();
+    const owner = ownerOf(w);
+    w.setBody(async ({ attempt }) => {
+      results.push(await attempt("operator.requestDeployRerun", { itemId: "item", deployRunId: "7" }));
+      // The provider still shows the first attempt: the same run is not rerun a second time.
+      results.push(await attempt("operator.requestDeployRerun", { itemId: "#1", deployRunId: "7" }));
+    });
+    stopDeploy(w);
+    await w.settle();
+    expect(results[0]?.ok).toBe(true);
+    expect(errorOf(results[1])).toContain("already rerun for this stop");
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("owned");
+
+    w.hostState.runs[KEY("cd.yml", "m1")] = [deployRun("7", 2, "failure")];
+    ciUpdated(w);
+    await w.settle();
+    expect(w.store.recoveryStop("stop-1")?.status).toBe("handed-over");
+    const handover = messages(w).find((message) => message.startsWith("Operator handover"))!;
+    expect(handover).toContain("deploy-rerun");
+    expect(handover).toContain("run 7");
+    expect(handover).toContain("failed again");
+    await owner.deliver();
+    expect(owner.sent).toHaveLength(2);
+    expect(JSON.parse(owner.sent[0]!.payload)).toMatchObject({ category: "stopped" });
+    expect(w.hostState.reruns).toHaveLength(1);
+  });
+
+  /** Each fence closes after the run started and before it acts; the four steps are then tried. */
+  const FENCES: Array<[string, (w: RecoveryWorld, held: ReturnType<RecoveryWorld["holdRuns"]>, results: Attempted[]) => Promise<() => Promise<void>>, string, number]> = [
+    ["a paused repository", async (w) => { w.store.pauseRepository("repo", "maintenance", "operator"); return async () => undefined; }, "paused", 0],
+    ["a person handling the item", async (w) => {
+      const { until } = await import("../support/wait");
+      const gate = Promise.withResolvers<void>();
+      w.gates.getIssue = gate.promise;
+      const manual = w.service.retryIssue("item", "person retries", "maintainer");
+      await until(() => w.gates.arrivals > 0);
+      return async () => { gate.resolve(); await manual.catch(() => undefined); };
+    }, "person", 1],
+    ["a newer stop", async (w) => {
+      w.store.recordJourneyEvent({ issueId: "item", stage: "deploy", kind: "resumed", reason: "a person retried" });
+      w.stop("stop-2", "item", "The workflow cd.yml did not succeed at m1 (failure)", "deploy");
+      return async () => undefined;
+    }, "superseded", 0],
+    ["a stage epoch bumped by a resume", async (w) => { w.store.executions().bumpStageEpoch("item"); return async () => undefined; }, "moved since this run started", 0],
+  ];
+  test("AC-7.1 every step is refused without effect under each fence", async () => {
+    const { until } = await import("../support/wait");
+    for (const [name, apply, reason, ownWrites] of FENCES) {
+      const w = await deployWorld();
+      w.hostState.behind = true;
+      w.ci.runs = [ciRun("build", "passed"), ciRun("unit", "running")];
+      w.store.reviewBaselines().record("item", "head-0000");
+      const held = w.holdRuns();
+      const results: Attempted[] = [];
+      w.setBody(async ({ attempt, index }) => {
+        if (index !== 0) return;
+        await held.gate;
+        results.push(await attempt("operator.requestDeployRerun", { itemId: "item", deployRunId: "7" }));
+        results.push(await attempt("operator.startCheck", { itemId: "item", checkName: "e2e", headSha: "head-0001" }));
+        results.push(await attempt("operator.updateBranch", { itemId: "item", headSha: "head-0001" }));
+        results.push(await attempt("operator.requestReview", { itemId: "item", headSha: "head-0001" }));
+      });
+      stopDeploy(w);
+      await held.started;
+      const finish = await apply(w, held, results);
+      held.open();
+      await until(() => results.length === 4);
+      await finish();
+      await w.settle();
+      expect(results.map(errorOf).every((message) => message.includes(reason)), `${name}: ${results.map(errorOf).join(" | ")}`).toBe(true);
+      expect(w.hostState.reruns, name).toEqual([]);
+      expect(w.ci.starts, name).toEqual([]);
+      expect(w.hostState.updates, name).toEqual([]);
+      expect(attempts(w), name).toEqual([]);
+      // Only a person's own retry (the fence itself) wrote a label.
+      expect(w.labelWrites, name).toHaveLength(ownWrites);
     }
   });
 });
