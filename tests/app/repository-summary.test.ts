@@ -223,7 +223,7 @@ describe("buildRepositorySummaries", () => {
         metadata: { closable: "conveyor:closable" },
       },
     } as unknown as ConveyorConfig;
-    const provider = new Proxy({}, { get: () => { throw new Error("provider access is forbidden"); } }) as never;
+    const provider = new Proxy({}, { get: (_target, key) => { if (key === "useDeliveries") return undefined; throw new Error("provider access is forbidden"); } }) as never;
     const service = new ConveyorService(serviceConfig, store, provider);
     store.pauseRepository("alpha", "operator", "CI budget");
 

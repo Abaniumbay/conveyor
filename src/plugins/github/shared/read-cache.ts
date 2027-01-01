@@ -191,13 +191,19 @@ export class GitHubReadCache implements GitHubTransport {
     const commit = checksOf(key);
     if (commit) {
       const latest = latestRuns(entry.value);
-      for (const check of this.#awaited.get(`${commit.repository}/${commit.sha}`) ?? []) {
+      const awaitedKey = `${commit.repository}/${commit.sha}`;
+      const awaited = this.#awaited.get(awaitedKey);
+      for (const check of awaited ?? []) {
         const run = latest.get(check);
         if (!run || run.conclusion === "skipped") return 0;
       }
-      for (const id of this.#rerun.get(commit.repository) ?? []) {
+      // Everything awaited is in: forget it, so the head is not read again for the life of the process.
+      if (awaited) this.#awaited.delete(awaitedKey);
+      const rerun = this.#rerun.get(commit.repository);
+      for (const id of rerun ?? []) {
         if ([...latest.values()].some((run) => Number(run.id) === id)) return 0;
       }
+      if (rerun) this.#rerun.delete(commit.repository);
       if (this.#delivered(commit.repository.slice("repos/".length))) return lifetimes.finishedChecks;
     }
     return Math.min(lifetimes.finishedChecks, lifetimes.runningChecks);
