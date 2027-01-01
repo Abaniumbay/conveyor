@@ -26,6 +26,12 @@ afterEach(async () => {
 // Source edits must be newer than the stop, which is recorded with the real clock.
 const laterThanStop = (): string => new Date(Date.now() + 86_400_000).toISOString();
 
+/** The settings a run that starts in a container on the coordinator needs, with the state files of a world rooted at `root`. */
+const coordinatorSettings = (root: string) => ({
+  containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" },
+  database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"),
+});
+
 describe("ConveyorService steering", () => {
   test("shows explicit MCP progress and the final report without raw harness activity", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-steering-service-"));
@@ -37,6 +43,8 @@ describe("ConveyorService steering", () => {
       hash: "config-hash",
       root,
       settings: {
+        containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" },
+        database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"),
         workspaces: path.join(root, "worktrees"),
         artifacts: path.join(root, "artifacts"),
         interruptGraceMs: 100,
@@ -119,7 +127,7 @@ describe("ConveyorService steering", () => {
     await writeFile(instructions, "Inspect first.");
     const config = {
       hash: "config-hash", root,
-      settings: { workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100 },
+      settings: { containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" }, database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100 },
       web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root } },
       runners: { codex: { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true } },
       agents: { operator: { runner: "codex", instructions, workspaceAccess: "read-only", tasks: ["agent.reportProgress"] } },
@@ -167,7 +175,7 @@ describe("ConveyorService steering", () => {
     const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
     const config = {
       hash: "config-hash", root,
-      settings: { workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+      settings: { containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" }, database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
       web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root, periodic: { intervalMs: 60_000 } } },
       runners: { codex: { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true } },
       labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
@@ -394,7 +402,7 @@ describe("ConveyorService steering", () => {
     const database = path.join(root, "conveyor.sqlite");
     const config = {
       hash: "config-hash", root,
-      settings: { workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
+      settings: { containerRuntime: { engine: "podman" }, image: { reference: "example.com/app:1" }, database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor", retention: { runHistoryMs: null, artifactsMs: null } },
       labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { blocked: "conveyor:blocked" }, metadata: { closable: "conveyor:closable", noSplit: "conveyor:no-split", paused: "conveyor:paused", orderTemplate: "conveyor:order:{number}" } },
       pipelines: { default: { stages: [{ id: "implementation" }] } },
       repositories: { repo: { source: "github", address: "owner/my-app", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
@@ -470,7 +478,7 @@ describe("ConveyorService steering", () => {
       hash: "config-hash",
       root,
       settings: {
-        workspaces: path.join(root, "worktrees"),
+        ...coordinatorSettings(root), workspaces: path.join(root, "worktrees"),
         artifacts: path.join(root, "artifacts"),
         interruptGraceMs: 100,
         reconcileIntervalMs: 1_000,
@@ -582,7 +590,7 @@ describe("ConveyorService steering", () => {
       hash: "config-hash",
       root,
       settings: {
-        workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
+        ...coordinatorSettings(root), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
         retries: { infrastructureAttempts: 5, usageLimitAttempts: "unlimited", minBackoff: 30_000, maxBackoff: 1_800_000 },
       },
       web: { listen: "127.0.0.1:4300", steering: { agent: "operator", workspace: root } },
@@ -999,15 +1007,14 @@ describe("Steering", () => {
     expect(calls.moves).toEqual(["issue-1:up", "issue-1:before:issue-2"]);
   });
 
-  test("AC-6.5: with no worker and no settings.image, the Operator and the stop summary still start here and complete", async () => {
-    const steered: { execution?: unknown; runner?: unknown }[] = [];
+  test("AC-6.5: with no worker, the Operator and the stop summary start here, each in a container of the root image, and complete", async () => {
+    const steered: { execution?: unknown; runner?: unknown; container?: { engine: string; image: { reference: string } } }[] = [];
     const harness: Harness = {
       id: "codex", capabilities: { sessionResume: true }, profile: codexProfile,
       run: async (input) => { steered.push(input); return { sessionId: "s", usage: SUMMARY.usage, durationMs: 1, exitCode: 0, stderr: "", stageResult: { outcome: "success", summary: "ok" } } as never; },
       steer: async (input) => { steered.push(input); return SUMMARY; },
     };
     const { world, steering } = await setup({ harness });
-    expect(world.config.settings.image).toBeUndefined();
     expect(world.config.workers).toBeUndefined();
     const operator = await steering.start("Tidy the board");
     await steering.waitFor(operator);
@@ -1019,6 +1026,8 @@ describe("Steering", () => {
     expect(steered).toHaveLength(2);
     // Started by the harness on this machine: no worker backend is handed to it.
     for (const input of steered) expect(input.execution).toBeUndefined();
+    // Each starts in a container of the root image, on the root engine.
+    expect(steered.map((input) => [input.container?.engine, input.container?.image.reference])).toEqual([["podman", "example.com/app:1"], ["podman", "example.com/app:1"]]);
     // Both get the Operator's runner, so a harness reads its own runner settings from it.
     expect(steered.map((input) => input.runner)).toEqual([world.config.runners.codex, world.config.runners.codex]);
     const events = world.store.listRunsByKind("steering").flatMap((run) => world.store.listRunEvents(run.id)).map((event) => event.type);

@@ -1,14 +1,18 @@
-// Runs one gate function in a confined process. The process sees only the gate's scripts folder
-// (read-only), has no network, no environment and no view of Conveyor's process, and gets a copy of
-// the context on its standard input. Its answer comes back as JSON and is checked here: anything
-// but `{ pass: boolean, message?: string }` is an error, never a pass.
+// Runs one gate function in a container on the coordinator. The process sees only the gate's scripts folder
+// (read-only) and the runner's executable, has no network, no environment and no view of Conveyor's process, and
+// gets a copy of the context on its standard input. Its answer comes back as JSON and is checked here: anything
+// but `{ pass: boolean, message?: string }` is an error, never a pass. A gate that cannot get its container is an
+// error too: it never runs in Bubblewrap or on the host.
 
-import { existsSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
+import type { ImageSettings } from "../config/image-settings";
 import { resolveFilesystemPath } from "../core/paths";
-import { hostBubblewrap } from "../isolation/sandbox";
+import { assertDockerIdentityMapped, assertServiceUser, removeContainer, renderContainerArgv, renderEnvironmentFile, withoutInheritedProxies } from "../isolation/container-launch";
+import { hostPlatform, prepareImage, type ContainerEngine } from "../isolation/image-preparation";
 import { BUILD } from "../version";
 import { INTERNAL } from "../self";
 import declaration from "./gate-context.d.ts.txt" with { type: "text" };
@@ -24,6 +28,12 @@ export interface GateRuntimeOptions {
   roots: readonly string[];
   /** How long one gate may run before it is stopped and counts as an error. */
   timeoutMs: number;
+  /** The engine that starts the gate's container (the root `settings.containerRuntime`); absent: every gate is an error. */
+  runtime?: { engine: ContainerEngine; ociRuntime?: string | undefined } | undefined;
+  /** The image a gate starts in when the call names none. */
+  image?: ImageSettings | undefined;
+  /** Bounds each engine call that prepares, stops or removes the container (default 10 s). */
+  graceMs?: number | undefined;
 }
 
 /** How long one gate may run before it counts as an error. */
@@ -73,21 +83,6 @@ function interpret(returned: unknown): GateResult {
   return { kind: answer.pass ? "passed" : "failed", message: answer.message ?? "" };
 }
 
-/** The bubblewrap command that runs the gate runner with the scripts folder read-only and no network, environment or other files. */
-function sandboxCommand(root: string): string[] {
-  const executable = resolveFilesystemPath(process.execPath);
-  const mounts = ["--ro-bind", root, root];
-  if (!executable.startsWith("/usr/") && existsSync(executable)) mounts.push("--ro-bind", executable, executable);
-  return [
-    hostBubblewrap(), "--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--clearenv",
-    "--tmpfs", "/", "--dir", "/usr", "--ro-bind", "/usr", "/usr",
-    "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
-    "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
-    ...mounts, "--remount-ro", "/", "--chdir", root, "--setenv", "HOME", "/tmp",
-    "--", ...runnerCommand(),
-  ];
-}
-
 /** The runner's input as JSON; throws when the context or `with` cannot be serialised. */
 function payloadOf(input: unknown): string {
   try {
@@ -109,6 +104,17 @@ function readAnswer(stdout: string, stderr: string, exitCode: number | null): Ga
   return interpret(answer.returned?.none ? undefined : answer.returned?.value);
 }
 
+/** What a gate's container is started with; every failure to get it is thrown, never worked around. */
+interface GateContainer {
+  argv: string[];
+  env: Record<string, string>;
+  name: string;
+  executable: string;
+  engine: ContainerEngine;
+  /** Removes the private directory that holds the empty environment file. */
+  cleanup(): Promise<void>;
+}
+
 export class GateRuntime {
   readonly #o: GateRuntimeOptions;
 
@@ -116,31 +122,74 @@ export class GateRuntime {
     this.#o = options;
   }
 
-  /** Evaluates `<file>#<function>` with the context and `with`. Never throws: every problem is an `error` result. */
-  async evaluate(reference: string, context: unknown, withValue: Record<string, unknown>): Promise<GateResult> {
+  /**
+   * Evaluates `<file>#<function>` with the context and `with`, in a container of `image` (default: the runtime's).
+   * Never throws: every problem is an `error` result.
+   */
+  async evaluate(reference: string, context: unknown, withValue: Record<string, unknown>, image: ImageSettings | undefined = this.#o.image): Promise<GateResult> {
     const parsed = parseGateReference(reference);
     if (!parsed) return { kind: "error", message: `${reference} is not <file>#<function>` };
     const located = resolveGateFile(this.#o.roots, parsed.file);
     if (!located.ok) return { kind: "error", message: located.error };
+    let container: GateContainer | undefined;
     try {
-      const command = sandboxCommand(located.root);
       const payload = payloadOf({ file: located.file, name: parsed.file, fn: parsed.fn, context, with: withValue });
-      return await this.#spawn(command, payload);
+      container = await this.#container(located.root, image);
+      return await this.#spawn(container, payload);
     } catch (error) {
       return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    } finally {
+      await container?.cleanup();
     }
   }
 
-  /** Runs the sandboxed runner on the payload within the time limit and reads its answer. */
-  async #spawn(command: string[], payload: string): Promise<GateResult> {
-    const child = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: {} });
+  /** Prepares the image and the engine and builds the command that starts the runner with the scripts folder read-only, no network and no environment. */
+  async #container(root: string, image: ImageSettings | undefined): Promise<GateContainer> {
+    const { runtime } = this.#o;
+    if (!runtime) throw new Error("function gates start in a container on the coordinator, but settings.containerRuntime is not set: set it (engine docker or podman) in the root settings");
+    if (!image) throw new Error("function gates start in a container on the coordinator, but no image applies to the gate: set settings.image");
+    const graceMs = this.#o.graceMs ?? 10_000;
+    const user = { uid: process.getuid!(), gid: process.getgid!() };
+    assertServiceUser(user);
+    await prepareImage({ engine: runtime.engine, ...image });
+    const executable = Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" });
+    if (executable === null) throw new Error(`container engine ${runtime.engine} is not installed: install ${runtime.engine} and make it available on PATH`);
+    // The engine client needs the service's own environment (daemon address, rootless runtime directory); the gate gets none of it.
+    const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    if (runtime.engine === "docker") await assertDockerIdentityMapped(executable, env, graceMs);
+    const directory = await mkdtemp(path.join(tmpdir(), "conveyor-gate-"));
+    try {
+      const environment = withoutInheritedProxies(runtime.engine, {});
+      const environmentFile = path.join(directory, "environment");
+      await writeFile(environmentFile, renderEnvironmentFile(environment), { mode: 0o600 });
+      const name = `conveyor-gate-${randomBytes(6).toString("hex")}`;
+      const runner = runnerCommand();
+      const program = runner[0]!;
+      const argv = [executable, ...renderContainerArgv({
+        engine: runtime.engine, ociRuntime: runtime.ociRuntime, name, image: image.reference, platform: hostPlatform(), workdir: root,
+        mounts: [{ source: root, target: root, readOnly: true }, { source: program, target: program, readOnly: true }],
+        network: { mode: "none" }, environment, environmentFile, user, command: runner,
+      })];
+      return { argv, env, name, executable, engine: runtime.engine, cleanup: () => rm(directory, { recursive: true, force: true }) };
+    } catch (error) {
+      await rm(directory, { recursive: true, force: true });
+      throw error;
+    }
+  }
+
+  /** Runs the container's client on the payload within the time limit and reads its answer; a gate that runs past the limit has its container removed by name. */
+  async #spawn(container: GateContainer, payload: string): Promise<GateResult> {
+    const graceMs = this.#o.graceMs ?? 10_000;
+    const child = Bun.spawn(container.argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: container.env });
     let timedOut = false;
+    let finished = false;
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, this.#o.timeoutMs);
     try {
       child.stdin.write(payload);
       await child.stdin.end();
       const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
       if (timedOut) return { kind: "error", message: `timed out after ${this.#o.timeoutMs} ms` };
+      finished = true;
       if (stdout.length > MAX_OUTPUT) return { kind: "error", message: `printed more than ${MAX_OUTPUT} characters` };
       return readAnswer(stdout, stderr, child.exitCode);
     } catch (error) {
@@ -148,6 +197,8 @@ export class GateRuntime {
     } finally {
       clearTimeout(timer);
       child.kill("SIGKILL");
+      // Stopping the engine's client does not always stop its container: a container that did not end by itself is removed by name.
+      if (!finished) await removeContainer(container.engine, container.executable, container.name, container.env, graceMs).catch(() => undefined);
     }
   }
 }

@@ -63,6 +63,13 @@ async function initialisedHome(): Promise<string> {
   return home;
 }
 
+/** The packaged gates start in a container on the coordinator: init leaves the engine to the operator, so a home that passes the check sets it. */
+async function withContainerEngine(home: string): Promise<string> {
+  const entrypoint = path.join(home, "config/conveyor.yaml");
+  await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
+  return home;
+}
+
 /** Makes the packaged script steps of a home run directly on the host: lists of paths of this host are an error for a step on a worker. */
 async function hostScripts(home: string): Promise<void> {
   const stages = (await readFile(path.join(EXAMPLES, "stages.yaml"), "utf8")).replaceAll("./stages/", `${EXAMPLES}/stages/`).replaceAll("with: { script:", "with: { sandbox: false, script:");
@@ -165,7 +172,7 @@ describe("conveyor init", () => {
   });
 
   test("AC-8.1: a fresh configuration passes the check, with an image for every packaged agent and script step and no placement", async () => {
-    const home = await initialisedHome();
+    const home = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(home, "config/repositories/app.yaml"), "items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: /tmp/app\n");
     const check = await cli("config", "check", "--json", "--home", home);
     expect(check.code).toBe(EXIT.ok);
@@ -350,7 +357,7 @@ agentEgress:
 
     /** The packaged agents with `agent` added to Kaveh's own keys; `repository` and `root` are the lists written elsewhere. */
     async function withLists(lists: { repository: string; agent: string; root?: string }): Promise<string> {
-      const home = await initialisedHome();
+      const home = await withContainerEngine(await initialisedHome());
       await hostScripts(home);
       const entrypoint = path.join(home, "config/conveyor.yaml");
       const text = await readFile(entrypoint, "utf8");
@@ -413,7 +420,7 @@ ${lists.repository}`);
     }
 
     async function homeWith(options: { repository: string; agent?: string; agentSettings?: string; root?: string; agents?: (text: string) => string }): Promise<string> {
-      const home = await initialisedHome();
+      const home = await withContainerEngine(await initialisedHome());
       await hostScripts(home);
       const entrypoint = path.join(home, "config/conveyor.yaml");
       const agents = (await readFile(path.join(EXAMPLES, "agents.yaml"), "utf8"))
@@ -720,7 +727,7 @@ ${extra}`);
       const json = await cli("config", "check", "--json", "--home", home);
       expect(json.code).toBe(EXIT.ok);
       const report = JSON.parse(json.out) as Record<string, unknown>;
-      expect(Object.keys(report).sort()).toEqual(["hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
+      expect(Object.keys(report).sort()).toEqual(["coordinatorContainerErrors", "hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
       expect(report.valid).toBe(true);
     });
   });
@@ -751,7 +758,7 @@ settings:
 
     /** A home whose packaged read-only agents get `lookup` from the repository, with no readOnlyTools. */
     async function withLimitedServer(): Promise<string> {
-      const home = await initialisedHome();
+      const home = await withContainerEngine(await initialisedHome());
       await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
 code: github
 ci: { mode: disabled }
@@ -810,7 +817,7 @@ ${extra}`;
 
     /** A home with an executable at <root>/<directory>/bin/engine, and the helpers to write servers around it. */
     async function setup(directory = "engine-mcp") {
-      const home = await initialisedHome();
+      const home = await withContainerEngine(await initialisedHome());
       await hostScripts(home);
       const root = path.dirname(home);
       const binary = path.join(root, directory, "bin/engine");
@@ -957,7 +964,7 @@ ${extra}`;
 
   describe("pipelines deprecation", () => {
     async function withRepository(): Promise<string> {
-      const home = await initialisedHome();
+      const home = await withContainerEngine(await initialisedHome());
       await writeFile(path.join(home, "config/repositories/app.yaml"), `items: github
 code: github
 ci: { mode: disabled }
@@ -1465,7 +1472,7 @@ describe("conveyor doctor", () => {
   });
 
   test("reports a repository that is not a checkout and a listen port taken by another process", async () => {
-    const home = await initialisedHome();
+    const home = await withContainerEngine(await initialisedHome());
     const blocker = net.createServer();
     await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", resolve));
     const port = (blocker.address() as net.AddressInfo).port;
@@ -1596,7 +1603,7 @@ describe("config check native script steps", () => {
     return part.split("\n").filter((line) => !line.includes(": image ")).join("\n");
   }
 
-  const home = nativeHome;
+  const home = async (...args: Parameters<typeof nativeHome>) => withContainerEngine(await nativeHome(...args));
 
   const DEPLOY = STAGE("deploy", [ACTION("deployScript")]);
   const VERIFY = STAGE("verify", [ACTION("verifyScript", false)]);
@@ -1692,17 +1699,20 @@ describe("config check native script steps", () => {
     expect(JSON.parse(json.out).scriptSteps).toEqual([]);
   });
 
-  test("AC-3.3: with no image anywhere, legacy script stages and check scripts are not errors", async () => {
+  test("AC-3.3: with no image anywhere, legacy script stages and check scripts are not errors; the legacy agents are", async () => {
     const copy = path.join(await temporary(), "legacy");
     await cp(LEGACY, copy, { recursive: true });
     const core = path.join(copy, "00-core.yaml");
     await writeFile(core, (await readFile(core, "utf8")).replace(/^  image: \{ reference: [^\n]*\n/m, ""));
     expect(await readFile(core, "utf8")).not.toContain("image:");
     const json = await cli("config", "check", "--json", "--config", copy, "--home", await temporary());
-    const parsed = JSON.parse(json.out) as { sandboxSetupErrors: { stage: string; step: string; reason: string }[]; scriptSteps: unknown[] };
-    expect(json.code).toBe(EXIT.ok);
+    const parsed = JSON.parse(json.out) as { sandboxSetupErrors: { stage: string; step: string; reason: string }[]; coordinatorContainerErrors: string[]; scriptSteps: unknown[] };
+    // The scripts need no image; the legacy agent stages and verifier checks start in a container, which needs one.
     expect(parsed.sandboxSetupErrors).toEqual([]);
     expect(parsed.scriptSteps).toEqual([]);
+    expect(json.code).toBe(EXIT.config);
+    expect(parsed.coordinatorContainerErrors.length).toBeGreaterThan(0);
+    for (const error of parsed.coordinatorContainerErrors) expect(error).toMatch(/legacy (agent stage|verifier check)/);
     const text = await readFile(path.join(copy, "20-pipeline.yaml"), "utf8");
     expect(text).toContain("deploy-service.ts");
     expect(await readFile(path.join(copy, "10-agents.yaml"), "utf8")).toContain("refinement-exit.ts");
@@ -1733,7 +1743,7 @@ describe("config check of the packaged placeholder steps under stage names the u
    * the origin they have in the packaged configuration) with an interpreter that setup validation would reject if it were checked.
    */
   async function renamedHome(renames: Record<string, string>): Promise<{ root: string; entrypoint: string; placeholders: Record<string, string> }> {
-    const root = await initialisedHome();
+    const root = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(root, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const packaged = parse(await readFile(path.join(import.meta.dir, "../../examples/config/stages.yaml"), "utf8")) as Declared;
     for (const action of packaged.flatMap((stage) => stage.actions)) {
@@ -2330,7 +2340,7 @@ describeSetup("config check sandboxed script setup", () => {
 
   test("AC-8.2: a repository folder that does not exist yet, legacy stages and the packaged defaults are not errors", async () => {
     const absent = path.join(await temporary(), "absent");
-    const defaultsRoot = await initialisedHome();
+    const defaultsRoot = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(defaultsRoot, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const legacyHome = await temporary();
     const legacyArguments = ["--config", LEGACY, "--home", legacyHome];
@@ -2350,7 +2360,7 @@ describeSetup("config check sandboxed script setup", () => {
   });
 
   test("the packaged placeholders stay exempt when the database moves; a custom script under the builtin directory is checked", async () => {
-    const root = await initialisedHome();
+    const root = await withContainerEngine(await initialisedHome());
     await writeFile(path.join(root, "config/repositories/app.yaml"), `items: github\ncode: github\nci: { mode: disabled }\naddress: owner/app\nfolder: ${await temporary()}\n`);
     const database = path.join(await temporary(), "elsewhere/db.sqlite");
     await edit(root, entrypointOf(root), (text) => text.replace("settings:\n", `settings:\n  database: ${database}\n`));
@@ -2654,6 +2664,79 @@ describe("config check needs an image, not a container runtime", () => {
   }, 120_000);
 });
 
+describe("config check names the runs that need a container runtime or image", () => {
+  const STAGE = "{ id: verify, concurrency: 1, actions: [{ id: note, task: item.criteriaDefined }], exit-gate: [{ task: item.criteriaDefined }] }";
+
+  /** A home whose repository runs base tests on the coordinator; `lines` are the root settings of the container. */
+  async function baseTestsHome(lines: string[]): Promise<string> {
+    const root = await nativeHome([STAGE], { app: { folder: await temporary(), extra: "settings:\n  baseTests: { command: ./base-tests.sh, report: junit.xml }\n" } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const text = (await readFile(entry, "utf8")).replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "");
+    await writeFile(entry, text.replace("settings:\n", `settings:\n${lines.map((line) => `  ${line}\n`).join("")}`));
+    return root;
+  }
+
+  test("AC-6.1: a run that needs a container and has no runtime is an error in the text and the JSON report, naming the run and the setting", async () => {
+    const root = await baseTestsHome(["image: { reference: example.com/app:1 }"]);
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(text.code).toBe(EXIT.config);
+    expect(json.code).toBe(EXIT.config);
+    expect(text.out).not.toContain("Configuration is valid");
+    expect(text.err).toContain("Error: the base tests of repository app");
+    expect(text.err).toContain("settings.containerRuntime");
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toEqual([expect.stringContaining("the base tests of repository app")]);
+    expect(report.coordinatorContainerErrors[0]).toContain("settings.containerRuntime");
+    expect(report.coordinatorContainerErrors[0]).not.toContain("settings.image");
+  }, 120_000);
+
+  test("AC-6.1: a run that needs a container and has no image is an error naming settings.image", async () => {
+    const root = await baseTestsHome(["containerRuntime: { engine: podman }"]);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(json.code).toBe(EXIT.config);
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toEqual([expect.stringContaining("the base tests of repository app")]);
+    expect(report.coordinatorContainerErrors[0]).toContain("settings.image");
+    expect(report.coordinatorContainerErrors[0]).not.toContain("settings.containerRuntime (engine");
+    expect((await cli("config", "check", "--home", root)).err).toContain("Error: the base tests of repository app");
+  }, 120_000);
+
+  test("AC-6.2: an Operator and a function gate with no runtime and no image fail the check naming both; with them set the check is valid", async () => {
+    const gateStage = "{ id: verify, concurrency: 1, actions: [{ id: note, task: item.criteriaDefined }], exit-gate: [{ id: capped, gate: \"criteria.js#perItem\", with: { max: 3 } }] }";
+    const root = await nativeHome([gateStage], { app: { folder: await temporary() } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const original = await readFile(entry, "utf8");
+    const bare = original
+      .replace(/  # Every agent run[^\n]*\n  # Replace[^\n]*\n  image:\n    reference: [^\n]*\n/, "")
+      .replace("web:\n", "web:\n  steering: { agent: omid, workspace: /tmp/steering }\n");
+    await writeFile(entry, bare);
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(text.code).toBe(EXIT.config);
+    expect(text.err).toContain("the Operator and stop-explanation runs (steering agent omid)");
+    expect(text.err).toContain("the function gate capped of stage verify (repository app)");
+    expect(text.err).toContain("settings.containerRuntime");
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toHaveLength(2);
+
+    await writeFile(entry, bare.replace("settings:\n", "settings:\n  containerRuntime: { engine: podman }\n  image:\n    reference: example.com/app:1\n"));
+    const fixed = await cli("config", "check", "--json", "--home", root);
+    expect(fixed.code).toBe(EXIT.ok);
+    expect(JSON.parse(fixed.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
+  }, 120_000);
+
+  test("AC-6.1: with a runtime and an image every run has its container and the check is valid", async () => {
+    const root = await baseTestsHome(["containerRuntime: { engine: podman }", "image: { reference: example.com/app:1 }"]);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(json.code).toBe(EXIT.ok);
+    expect(JSON.parse(json.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
+  }, 120_000);
+});
+
 describe("doctor container runtime and images", () => {
   const REF = "example.com/app:1";
   const HOST = process.arch === "arm64" ? "linux/arm64" : "linux/amd64";
@@ -2754,6 +2837,34 @@ exit 2
         expect(checks[0]!.fix).toContain(engine);
       }
     }
+  }, 120_000);
+
+  const BASE_TESTS = "settings:\n  baseTests: { command: ./base-tests.sh, report: junit.xml }\n";
+
+  test("AC-6.2: with no container runtime, doctor fails the runtime check and names the runs that need one", async () => {
+    const root = await home({ root: REFERENCE }, undefined, BASE_TESTS);
+    await fakes({});
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("settings.containerRuntime is not set");
+    expect(checks[0]!.detail).toContain("the base tests of repository app");
+    expect(checks[0]!.fix).toContain("settings.containerRuntime");
+  }, 120_000);
+
+  test("AC-6.2: with no runs that need a container and no runtime, doctor has no runtime check", async () => {
+    const root = await home({ root: REFERENCE });
+    await fakes({});
+    expect(await container(root, "container runtime")).toEqual([]);
+  }, 120_000);
+
+  test("AC-6.2: an engine that is not installed fails the runtime check, naming the runs that cannot start", async () => {
+    const root = await home({ root: REFERENCE }, "podman", BASE_TESTS);
+    await fakes({});
+    const checks = await container(root, "container runtime");
+    expect(checks.map((entry) => [entry.name, entry.status])).toEqual([["container runtime", "fail"]]);
+    expect(checks[0]!.detail).toContain("not installed");
+    expect(checks[0]!.detail).toContain("cannot start");
+    expect(checks[0]!.detail).toContain("the base tests of repository app");
   }, 120_000);
 
   test("AC-3.1: a rootful Podman fails with a rootless fix that does not say to install", async () => {
@@ -3159,7 +3270,7 @@ describeSetup("config check step images", () => {
     const report = reportOf(json);
     expect(report.images).toEqual([]);
     expect(report.imageWarnings).toEqual([]);
-    expect(Object.keys(report).sort()).toEqual(["hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
+    expect(Object.keys(report).sort()).toEqual(["coordinatorContainerErrors", "hash", "imageWarnings", "images", "mode", "plans", "sandboxSetupErrors", "scriptSteps", "valid", "warnings"]);
   });
 
   test("AC-3.1: only the step that has an image is listed in a mixed fixture", async () => {

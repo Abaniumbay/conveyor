@@ -127,7 +127,7 @@ export async function fakeEngines(cleanups: Array<() => Promise<unknown> | unkno
   };
 }
 
-export const values = (argv: readonly string[], flag: string) => argv.flatMap((argument, index) => (argument === flag ? [argv[index + 1]!] : []));
+export const values = (argv: readonly string[], flag: string) => argv.flatMap((argument, index) => (argument === flag && index + 1 < argv.length ? [argv[index + 1]!] : []));
 /** The engine's own arguments (those before the image) that would give the container a variable other than through the environment file. */
 export const variableArguments = (argv: readonly string[]) => argv.slice(0, argv.indexOf(IMAGE)).filter((argument) => /^(-e|--env|--env=.*|PATH=.*)$/.test(argument));
 export const valueOf = (argv: readonly string[], flag: string) => values(argv, flag)[0] ?? argv.find((argument) => argument.startsWith(`${flag}=`))?.slice(flag.length + 1);

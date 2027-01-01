@@ -26,6 +26,8 @@ import type { SteeringLeaseOptions } from "./mcp-grants";
 import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 import { operatorEgress } from "../isolation/agent-egress";
+import { coordinatorContainer, mcpContextFile } from "../isolation/coordinator-container";
+import type { AgentContainer } from "../isolation/agent-container";
 import { harnessProblem, operatorProblem } from "./operator-problem";
 import type { Clock } from "./clock";
 
@@ -447,7 +449,7 @@ export class Steering {
         automaticApprovals: harness.profile.sandbox === "runner" && "automaticApprovals" in runner ? runner.automaticApprovals : false,
         ...(harness.profile.optionalShell ? { shell: false as const } : {}),
         mcp: lease.configuration,
-        ...this.#operatorEgress(runner),
+        ...this.#operatorLaunch(runner, "A stop-explanation run", controller.signal, lease.configuration.args),
         timeoutMs,
         interruptGraceMs: config.settings.interruptGraceMs,
         signal: controller.signal,
@@ -504,9 +506,12 @@ export class Steering {
    * The network route a sandboxed harness's Operator run needs to reach Conveyor's tools. It never
    * depends on a repository's `agentEgress`: an Operator run belongs to no repository.
    */
-  #operatorEgress(runner: HarnessRunnerConfig): { egress?: EgressInput } {
-    if (!this.#deps.harnesses[runner.type]?.profile.relayAlways) return {};
-    return { egress: operatorEgress(this.#deps.config, runner) };
+  #operatorLaunch(runner: HarnessRunnerConfig, label: string, signal: AbortSignal, mcpArgs: readonly string[], ownLaunch = false): { container?: AgentContainer; egress?: EgressInput } {
+    // Starts in a container on the coordinator (a service given its own Operator runner has its own launch); without a
+    // runtime and an image the run fails here and starts nothing. The container has no route to Conveyor's tools but the run network's.
+    const container = ownLaunch ? undefined : coordinatorContainer(this.#deps.config, {}, { label, signal, mcpContext: mcpContextFile(mcpArgs) });
+    if (!container && !this.#deps.harnesses[runner.type]?.profile.relayAlways) return {};
+    return { ...(container ? { container } : {}), egress: operatorEgress(this.#deps.config, runner) };
   }
 
   /** The steering agent's harness, unless the service was given its own Operator runner. */
@@ -560,7 +565,7 @@ export class Steering {
         ...(agent.workspaceAccess === "confined" ? { filesystem: "scratch" as const } : {}),
         automaticApprovals: runner.automaticApprovals ?? false,
         mcp: lease.configuration,
-        ...this.#operatorEgress(runner),
+        ...this.#operatorLaunch(runner, "The Operator", signal, lease.configuration.args, Boolean(this.#deps.runSteering)),
         interruptGraceMs: config.settings.interruptGraceMs,
         signal,
       });

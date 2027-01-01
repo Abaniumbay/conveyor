@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -8,10 +8,9 @@ import { runCli } from "../../src/cli/main";
 import { builtinResolver } from "../../src/config/builtin";
 import { loadConfig } from "../../src/config/load";
 import { gateRoots } from "../../src/gates/files";
-import { GateRuntime } from "../../src/gates/runtime";
 import { PLUGINS } from "../../src/plugins";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
-import { bwrapUnavailableReason } from "../support/bwrap";
+import { InProcessGates } from "../support/in-process-gates";
 
 const directories: string[] = [];
 afterEach(async () => {
@@ -19,7 +18,7 @@ afterEach(async () => {
 });
 
 /** A home the way `conveyor init` makes it: the packaged defaults are included, and materialised when first read. */
-async function packagedHome(): Promise<{ home: string; runtime: GateRuntime }> {
+async function packagedHome(): Promise<{ home: string; runtime: InProcessGates }> {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-packaged-gates-"));
   directories.push(root);
   const home = path.join(root, "home");
@@ -29,15 +28,17 @@ async function packagedHome(): Promise<{ home: string; runtime: GateRuntime }> {
   expect({ code, out }).toEqual({ code: 0, out: expect.anything() });
   await mkdir(path.join(home, "config/repositories"), { recursive: true });
   await writeFile(path.join(home, "config/repositories/sample.yaml"), `source: github\naddress: owner/sample\nfolder: ${root}/repository\n`);
+  const entrypoint = path.join(home, "config/conveyor.yaml");
+  await writeFile(entrypoint, (await readFile(entrypoint, "utf8")).replace("settings:\n  runners: 1\n", "settings:\n  runners: 1\n  containerRuntime: { engine: podman }\n"));
   await builtinResolver(path.join(home, "state/builtin"))("stages.yaml");
-  return { home, runtime: new GateRuntime({ roots: gateRoots(home), timeoutMs: 5_000 }) };
+  return { home, runtime: new InProcessGates(gateRoots(home)) };
 }
 
 const criteria = (count: number) => Array.from({ length: count }, (_, index) => ({ id: `AC-${index + 1}`, text: `criterion ${index + 1}`, manual: false }));
 const many = (counts: number[], key: string) => counts.flatMap((count, index) => Array.from({ length: count }, (_, n) => ({ criterionId: `AC-${index + 1}`, id: `${key}${index}.${n}`, name: `t${n}`, file: "a.ts" })));
 const todo = (status: string, text = status) => ({ id: text, text, status });
 
-describe.skipIf(bwrapUnavailableReason() !== null)("packaged gates", () => {
+describe("packaged gates", () => {
   test("packaged criteria-count gate", async () => {
     const { runtime } = await packagedHome();
     const run = (count: number, max: number) => runtime.evaluate("criteria.js#perItem", { criteria: criteria(count) }, { max });

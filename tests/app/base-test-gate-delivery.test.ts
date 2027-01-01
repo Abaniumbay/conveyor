@@ -2,16 +2,12 @@
 // real stage executor, compiled packaged plan and gate, with fakes only for CI, the code host and the harness.
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { bwrapUnavailableReason } from "../support/bwrap";
 import { deliveryWorld, git, type DeliveryWorld } from "../support/delivery-world";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 
 let world: DeliveryWorld | null = null;
 afterEach(async () => { await world?.close(); world = null; });
-
-const unavailable = bwrapUnavailableReason();
-const describeSandbox = unavailable ? describe.skip : describe;
 
 describe("the base-test act and check without the setting", () => {
   test("AC-7.3: a repository without settings.baseTests keeps delivering and no base-test command runs", async () => {
@@ -24,7 +20,7 @@ describe("the base-test act and check without the setting", () => {
   });
 });
 
-describeSandbox("the base-test gate in a whole delivery", () => {
+describe("the base-test gate in a whole delivery", () => {
   test("AC-8.3: a linked test that passes on the base returns to the next implementation attempt before quality, and the fixed attempt moves on", async () => {
     world = await deliveryWorld({
       baseTests: true,
