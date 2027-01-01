@@ -139,6 +139,17 @@ agent `tara`, who records a test plan with `item.setTestPlan`; its exit gate `it
 passes when every non-manual criterion has a planned case. The implementer and reviewer instructions
 read that plan.
 
+The plan may also record `needs` with `item.setTestPlan`: the commands and network hosts the
+implementation needs beyond the repository, each naming the planned cases that use it. The next exit
+gate, `item.needsAvailable`, checks them before the item enters implementation, with the probes of the
+environment checks, in the environment the implementation stage's agents run in: the agent image
+(`settings.agentImage`) and each implementation agent's network policy (`settings.httpsHosts`). A plan
+without needs starts no probe. When a need is missing the item stops in planning once, without the
+planner running again; the stop lists each missing need with its planned cases and the setting that
+would provide it: `settings.httpsHosts` for a host, `settings.agentImage` for a command. A check that
+cannot conclude (no worker that can run it, a container that cannot start, the time limit) reports
+nothing missing and does not stop the item: it waits with that reason and is tried again.
+
 They need no clone of the Conveyor repository. A section either includes a packaged default or is
 your own; defaults are not merged with overrides. To change a default, copy it into your
 configuration (`conveyor config builtin builtin:agents.yaml > agents.yaml`) and include your copy.
@@ -1082,6 +1093,7 @@ stages:
       - { id: plan, task: agent.run, with: { agent: testPlanner } }   # records item.setTestPlan
     exit-gate:
       - { id: testPlan, task: item.testPlanComplete }   # every non-manual criterion has a planned case
+      - { id: plannedNeeds, task: item.needsAvailable, onFail: { stop: blocked } }   # the planned commands and hosts exist in the agents' environment
   - id: implementation
     concurrency: 2
     retries: 3

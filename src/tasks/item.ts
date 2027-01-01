@@ -30,6 +30,8 @@ import {
 } from "../source/managed-sections";
 import type { ItemComments, ItemMarkers, ItemMetadata, ItemReader, ItemRelations, ItemSections, ItemTitles, SourceIssue } from "../source/types";
 import { stagePassed } from "../core/dependency-rule";
+import { RETRY_PROBLEM_MS } from "../environment/schedule";
+import { commandName, probeHost } from "../worker/job-protocol";
 
 export const acceptanceCriterionInput = z.object({
   id: z.string().min(1),
@@ -58,6 +60,10 @@ export const testPlanInput = z.object({
   constraints: z.object({
     mustNotTouch: z.array(nonEmpty).default([]), reuse: z.array(nonEmpty).default([]), redLines: z.array(nonEmpty).default([]),
   }).strict().default({ mustNotTouch: [], reuse: [], redLines: [] }),
+  needs: z.object({
+    commands: z.array(z.object({ command: nonEmpty, cases: z.array(nonEmpty) }).strict()).default([]),
+    hosts: z.array(z.object({ host: nonEmpty, cases: z.array(nonEmpty) }).strict()).default([]),
+  }).strict().optional(),
 }).strict();
 export const issueTypeInput = z.object({ type: z.string().trim().min(1) }).strict();
 const fieldValueInput = z.object({ name: z.string().trim().min(1), value: z.string().trim().min(1) }).strict();
@@ -129,7 +135,7 @@ export function criteriaFromBody(body: string): string[] {
 }
 
 /** What the item group uses: the stored item and its relations, and the item source's write ports. */
-export interface ItemTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "clock"> {
+export interface ItemTaskDeps extends Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "clock" | "execution" | "signal"> {
   store: Pick<TaskStore, "getIssue" | "listIssues" | "listChildren" | "listDependencies" | "listDependents" | "replaceRelationships" | "setIssueMetadata" | "upsertIssue" | "getCurrentPullRequest" | "getActiveWorkspace" | "appendConversationMessage" | "listConversationMessages">;
   items: Pick<ItemReader, "getIssue"> & ItemComments & ItemSections & ItemRelations & ItemMarkers & ItemTitles & ItemMetadata;
 }
@@ -388,6 +394,28 @@ const testPlanComplete = check(
     const missing = required.filter((criterion) => !covered.has(criterion.id)).map((criterion) => criterion.id);
     return missing.length === 0 ? pass() : fail(`Test plan is missing cases for criteria: ${missing.join(", ")} (record them with item.setTestPlan)`);
   },
+);
+
+const needsAvailable = check(
+  "item.needsAvailable",
+  "Passes when every command and network host the recorded test plan lists as needs is available in the environment the implementation stage's agents run in (the agent image and each implementation agent's network policy), probed like the environment checks; a plan without needs starts no probe. When a need is missing it stops the item once (it does not rerun the planner) and lists each missing need with the planned cases that use it and the setting that provides it: `settings.agentImage` for a command, `settings.httpsHosts` for a host. A check that cannot conclude (no worker that can run it, a container that cannot start, the time limit) reports nothing missing: it waits, with the reason, and is tried again.",
+  async ({ deps }) => {
+    const plan = testPlanOf(deps.store.getIssue(deps.issueId)?.body ?? "");
+    const commands = plan?.needs?.commands ?? [];
+    const hosts = plan?.needs?.hosts ?? [];
+    if (commands.length === 0 && hosts.length === 0) return pass();
+    // Loaded when first needed: the environment modules read the configuration, which itself reads the task catalogue.
+    const { checkNeeds } = await import("../environment/needs");
+    const outcome = await checkNeeds(deps.config, deps.repository.id, deps.execution, { commands: commands.map((need) => need.command), hosts: hosts.map((need) => need.host) }, { signal: deps.signal });
+    if (outcome.status === "available") return pass();
+    if (outcome.status === "inconclusive") return pending(`Waiting to check the planned commands and hosts: ${outcome.reason}`, { unlimited: true, after: RETRY_PROBLEM_MS });
+    const lines = [
+      ...commands.filter((need) => outcome.commands.includes(need.command)).map((need) => `- command ${need.command} (cases ${need.cases.join(", ")}): provide it in the agent image, set with settings.agentImage`),
+      ...hosts.filter((need) => outcome.hosts.includes(need.host)).map((need) => `- host ${need.host} (cases ${need.cases.join(", ")}): allow it in settings.httpsHosts`),
+    ];
+    return fail(`The planned implementation needs what its agents' environment does not have:\n${lines.join("\n")}`, { route: { stop: "blocked" } });
+  },
+  { observesExternal: true },
 );
 
 const dependenciesMetConfig = z.object({ after: z.string().min(1).optional() }).strict();
@@ -812,7 +840,7 @@ const setRefinement = tool("item.setRefinement",
   });
 
 const setTestPlan = tool("item.setTestPlan",
-  "Record the test plan in the managed Test Plan section of the issue body: cases (id such as AC-2.1, criterionId, proves, boundary, setup, action, expected, kind behaviour|edge|negative|failure|manual) and constraints (mustNotTouch, reuse, redLines). Every case must name an existing criterion; case ids must be unique. Replaces only that section and records the criteria it was written against. Cases of kind manual, and cases of [Manual] criteria, need no linked test and do not block delivery.",
+  "Record the test plan in the managed Test Plan section of the issue body: cases (id such as AC-2.1, criterionId, proves, boundary, setup, action, expected, kind behaviour|edge|negative|failure|manual) and constraints (mustNotTouch, reuse, redLines) and optional needs: the commands ({ command, cases }) and network hosts ({ host, cases }) the implementation needs beyond the repository, each naming the planned case ids that use it (a plan without needs stays valid; Conveyor checks them in the implementation agents' environment before implementation starts). Every case must name an existing criterion; case ids must be unique. Replaces only that section and records the criteria it was written against. Cases of kind manual, and cases of [Manual] criteria, need no linked test and do not block delivery.",
   testPlanInput, true,
   async ({ deps, input }, issue) => {
     const criteria = criteriaOf(issue.body);
@@ -823,7 +851,21 @@ const setTestPlan = tool("item.setTestPlan",
       if (seen.has(planned.id)) throw new ToolRequestError(`Test case id ${planned.id} is used more than once; case ids must be unique.`);
       seen.add(planned.id);
     }
-    const markdown = renderTestPlanSection({ criteriaDigest: criteriaDigest(criteria), cases: input!.cases, constraints: input!.constraints });
+    const needs = input!.needs;
+    const listed = needs ? [
+      ...needs.commands.map((need) => ({ label: `command ${need.command}`, value: need.command, syntax: commandName, cases: need.cases })),
+      ...needs.hosts.map((need) => ({ label: `host ${need.host}`, value: need.host, syntax: probeHost, cases: need.cases })),
+    ] : [];
+    for (const need of listed) {
+      if (!need.syntax.safeParse(need.value).success) throw new ToolRequestError(`Need ${need.label} cannot be probed: use a bare command name or host name (no spaces, scheme or path).`);
+      if (need.cases.length === 0) throw new ToolRequestError(`Need ${need.label} names no case; name the planned cases that use it.`);
+      const missing = need.cases.find((id) => !seen.has(id));
+      if (missing !== undefined) throw new ToolRequestError(`Need ${need.label} names case ${missing}, which is not in the plan's cases (${[...seen].join(", ") || "none"}).`);
+    }
+    const markdown = renderTestPlanSection({
+      criteriaDigest: criteriaDigest(criteria), cases: input!.cases, constraints: input!.constraints,
+      ...(needs && (needs.commands.length > 0 || needs.hosts.length > 0) ? { needs } : {}),
+    });
     const updated = await deps.items.updateManagedSection({
       address: deps.repository.address,
       issueNumber: issue.sourceNumber,
@@ -952,7 +994,7 @@ const createChild = tool("item.createChild",
   });
 
 export const itemGroup = defineGroup<ItemTaskDeps>("item", [
-  load, criteriaDefined, labelsValid, childrenValid, refinementComplete, testPlanComplete, dependenciesMet, followUps, issueClosed,
+  load, criteriaDefined, labelsValid, childrenValid, refinementComplete, testPlanComplete, needsAvailable, dependenciesMet, followUps, issueClosed,
   get, guidance, listOpen, comment, setCriteria, setTitle, setSystemLabels, setParent, setDependencies,
   setType, setFields, setRefinement, setTestPlan, addFollowUp, createChild,
 ]);

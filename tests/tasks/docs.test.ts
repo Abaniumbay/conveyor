@@ -218,6 +218,11 @@ describe("return-to-refinement documentation", () => {
     expect(text).toContain("contradicts another criterion");
     expect(text).not.toContain("report a blocker or ask one question");
     expect(text).toContain("do not invent cases");
+    // AC-5.1: the planner records the commands and network hosts the implementation needs.
+    expect(text).toContain("`needs`");
+    expect(text).toMatch(/commands and network hosts it needs beyond the repository/);
+    expect(text).toContain("`cases`");
+    expect(text).toContain("A plan without needs stays valid");
     expect(text).toContain("## Tool failures");
     expect(text).toContain("GitHub unavailable");
     expect(text).toContain("Never edit criteria");

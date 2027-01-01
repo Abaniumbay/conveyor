@@ -973,6 +973,7 @@ task item.labelsValid
 task item.listNotes
 task item.listOpen
 task item.load
+task item.needsAvailable
 task item.refinementComplete
 task item.setCriteria
 task item.setDependencies
@@ -1181,6 +1182,13 @@ task-input item.setTestPlan constraints
 task-input item.setTestPlan constraints.mustNotTouch
 task-input item.setTestPlan constraints.redLines
 task-input item.setTestPlan constraints.reuse
+task-input item.setTestPlan needs
+task-input item.setTestPlan needs.commands
+task-input item.setTestPlan needs.commands[].cases
+task-input item.setTestPlan needs.commands[].command
+task-input item.setTestPlan needs.hosts
+task-input item.setTestPlan needs.hosts[].cases
+task-input item.setTestPlan needs.hosts[].host
 task-input item.setTitle title
 task-input item.setType type
 task-input operator.answerItemQuestion answer

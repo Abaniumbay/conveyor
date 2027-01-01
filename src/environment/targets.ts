@@ -12,6 +12,7 @@ import { isHarnessRunner } from "../config/schema";
 import type { EnvironmentKind } from "../db/environment-checks";
 import type { EnvironmentProbe } from "../execution/types";
 import { agentEgressFor } from "../isolation/agent-egress";
+import { pipelineStages, stageWithRole } from "../config/stage-roles";
 import { CHECK_TIME_LIMIT_MS } from "./schedule";
 
 export interface EnvironmentTarget {
@@ -51,9 +52,9 @@ interface AgentKind { type: string; writable: boolean; httpsHosts: string[] }
 type Image = NonNullable<ReturnType<typeof resolveStepImage>>;
 
 /** The kinds of agent job the pipeline of a repository names: each agent's harness, whether its run may write the workspace, and its network policy. */
-function agentKinds(config: ConveyorConfig, repositoryId: string, pipeline: string | undefined): AgentKind[] {
+function agentKinds(config: ConveyorConfig, repositoryId: string, stages: unknown): AgentKind[] {
   const kinds = new Map<string, AgentKind>();
-  for (const agentId of [...agentsOf(config.pipelines?.[pipeline ?? ""]?.stages ?? [])].sort()) {
+  for (const agentId of [...agentsOf(stages)].sort()) {
     const agent = config.agents?.[agentId];
     const runner = config.runners?.[agent?.runner ?? ""];
     if (!agent || !runner || !isHarnessRunner(runner)) continue;
@@ -95,8 +96,22 @@ export function environmentTargets(config: ConveyorConfig, timeoutMs = CHECK_TIM
     const scriptImage = resolveStepImage(config, at, undefined);
     if (scriptImage) targets.push(targetOf(config, repositoryId, "script", scriptImage, [null], timeoutMs));
     const agentImage = resolveAgentImage(config, at);
-    const kinds = agentKinds(config, repositoryId, repository.pipeline);
+    const kinds = agentKinds(config, repositoryId, config.pipelines?.[repository.pipeline ?? ""]?.stages ?? []);
     if (agentImage && kinds.length > 0) targets.push(targetOf(config, repositoryId, "agent", agentImage, kinds, timeoutMs));
   }
   return targets;
+}
+
+/**
+ * One probe per kind of agent job of the implementation stage, asking for exactly these commands and hosts: the agent image, and each
+ * implementation agent's own harness and network policy. Empty when the repository has no agent image or the stage runs no harness.
+ */
+export function needsProbes(config: ConveyorConfig, repositoryId: string, needs: { commands: readonly string[]; hosts: readonly string[] }, timeoutMs = CHECK_TIME_LIMIT_MS): EnvironmentProbe[] {
+  const image = resolveAgentImage(config, { repositoryId });
+  const stage = stageWithRole(pipelineStages(config, repositoryId), "implementation");
+  if (!image || !stage) return [];
+  return agentKinds(config, repositoryId, stage).map((kind) => {
+    const spec = specOf(config, repositoryId, "agent", image, { kind, httpsHosts: kind.httpsHosts, timeoutMs });
+    return { repositoryId, environment: "agent", harness: kind.type, spec: { ...spec, commands: [...needs.commands], hosts: [...needs.hosts] } };
+  });
 }

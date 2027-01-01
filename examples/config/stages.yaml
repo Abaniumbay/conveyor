@@ -48,6 +48,7 @@
     - { id: plan, task: agent.run, with: { agent: tara } }
   exit-gate:
     - { id: testPlan, task: item.testPlanComplete }   # every non-manual criterion has a planned case
+    - { id: plannedNeeds, task: item.needsAvailable, onFail: { stop: blocked } }   # the commands and hosts the plan needs exist in the implementation agents' environment; a missing one stops here once
     - { id: casesPerCriterion, gate: "cases.js#perCriterion", with: { max: 5 } }
 
 - id: implementation

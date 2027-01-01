@@ -345,11 +345,19 @@ export interface TestPlanConstraints {
   redLines: string[];
 }
 
+/** What the implementation needs beyond the repository, each with the planned case ids that use it. */
+export interface TestPlanNeeds {
+  commands: Array<{ command: string; cases: string[] }>;
+  hosts: Array<{ host: string; cases: string[] }>;
+}
+
 export interface TestPlan {
   /** Digest of the criteria (ids and texts) the plan was recorded against. */
   criteriaDigest: string;
   cases: TestCase[];
   constraints: TestPlanConstraints;
+  /** Commands and network hosts the implementation needs; absent in plans recorded without any. */
+  needs?: TestPlanNeeds;
 }
 
 /** A stable digest of the criteria's ids and texts, in order. */
