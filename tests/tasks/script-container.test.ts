@@ -11,7 +11,7 @@ import type { ExecutionBackend } from "../../src/execution/types";
 import { checkSandboxedScriptSetup } from "../../src/tasks/script-sandbox";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
 import type { ScriptContext } from "../../src/tasks/context";
-import { InfrastructureError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
+import { InfrastructureError, ScriptFailedError, runTask, TransientScriptError, type TaskResult } from "../../src/tasks/contract";
 import { load } from "../config/run-access-fixture";
 import { MEMORY_CAPTURE_TARGET } from "../../src/isolation/container-launch";
 import { commandOf } from "../support/container-command";
@@ -841,23 +841,42 @@ describe("the run network of a container", () => {
 
   test("AC-6.6: an image without /bin/sh is a setup failure that names the shell, the image and the capture that needs it; a missing program is not mistaken for it", async () => {
     const fake = await fakes();
-    await fake.behave("echo 'Error: crun: executable file `/bin/sh` not found: No such file or directory' >&2; status=127");
     const w = await world();
-    const error = await rejection(w.run());
-    expect(error).toBeInstanceOf(InfrastructureError);
-    expect(error!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
-    expect(error!.message).toContain("memory-kill capture");
-    expect(error!.message).not.toMatch(/out of memory/i);
-    expect(fake.containers()).toEqual([]);
-    // Podman's init process reports a missing shell with exit 1 and its own message.
-    await fake.behave("echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=1");
-    const init = await rejection(w.run());
-    expect(init!.message).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
-    expect(init!.message).toContain("memory-kill capture");
-    await fake.behave("echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127");
-    const other = await rejection(w.run());
-    expect(other!.message).toMatch(/exited 127 in the podman container: .*bun/);
-    expect(other!.message).not.toContain("has no shell");
+    const missing: Array<[string, string]> = [
+      ["echo 'Error: crun: executable file `/bin/sh` not found: No such file or directory' >&2; status=127", "crun names the shell"],
+      ["echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=1", "catatonit exit 1"],
+      ["echo 'ERROR (catatonit:2): failed to exec pid1: No such file or directory' >&2; status=126", "catatonit exit 126"],
+      ["echo 'Error: crun: open executable: No such file or directory: OCI runtime attempted to invoke a command that was not found' >&2; status=127", "crun open executable 127"],
+      ["echo 'Error: OCI runtime error: crun: open executable: No such file or directory' >&2; status=126", "crun open executable 126"],
+      ["echo 'Error: OCI runtime error: runc: exec: \"/bin/sh\": stat /bin/sh: no such file or directory' >&2; status=127", "runc style"],
+      ["echo 'conmon: warning' >&2; echo 'Error: crun: open executable: No such file or directory' >&2; echo 'trailing' >&2; status=127", "extra stderr lines"],
+    ];
+    for (const [snippet, label] of missing) {
+      await fake.behave(snippet);
+      const error = await rejection(w.run());
+      expect(error, label).toBeInstanceOf(InfrastructureError);
+      expect(error!.message, label).toContain(`the image ${IMAGE} has no shell (/bin/sh)`);
+      expect(error!.message, label).toContain("memory-kill capture");
+      expect(error!.message, label).not.toMatch(/out of memory/i);
+      expect(fake.containers(), label).toEqual([]);
+    }
+    const own: Array<[string, string, RegExp]> = [
+      ["echo 'Error: crun: executable file `bun` not found in $PATH' >&2; status=127", "bun not found", /exited 127 in the podman container: .*bun/],
+      ["echo '/bin/sh: 1: helper: not found' >&2; status=127", "sh's own not found", /exited 127 in the podman container: .*helper/],
+      ["status=127", "127 silent", /exited 127 in the podman container/],
+      ["status=1", "1 silent", /failed: process exited with code 1/],
+      ["echo 'cp: cannot stat x: No such file or directory' >&2; status=1", "cp failure", /failed: process exited with code 1/],
+      ["echo 'out'; echo 'boom' >&2; status=1", "exit 1 with output", /failed: process exited with code 1/],
+      ["echo '/bin/sh not found'; status=127", "stdout mentions shell", /127/],
+    ];
+    for (const [snippet, label, expected] of own) {
+      await fake.behave(snippet);
+      const error = await rejection(w.run());
+      expect(error, label).toBeInstanceOf(ScriptFailedError);
+      expect(error!.message, label).toMatch(expected);
+      expect(error!.message, label).not.toContain("has no shell");
+      expect(error!.message, label).not.toContain("memory-kill capture");
+    }
   });
 
   test("AC-6.4: a script container that cannot start releases the holder and the run network, and the error is an infrastructure error", async () => {
