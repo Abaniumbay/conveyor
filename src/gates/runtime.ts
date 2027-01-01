@@ -26,6 +26,9 @@ export interface GateRuntimeOptions {
   timeoutMs: number;
 }
 
+/** How long one gate may run before it counts as an error. */
+export const GATE_TIME_LIMIT_MS = 10_000;
+
 /** The longest answer a gate may print. */
 const MAX_OUTPUT = 1_000_000;
 

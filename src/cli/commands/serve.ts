@@ -18,6 +18,8 @@ import { pushConfiguration } from "../../web/push";
 import { createOperatorMcpHandler } from "../../operator-mcp/server";
 import { createWebHandler } from "../../web/server";
 import { resolveSessionSecret } from "../../web/session-secret";
+import { gateRoots } from "../../gates/files";
+import { GATE_TIME_LIMIT_MS, GateRuntime, installGateDeclaration } from "../../gates/runtime";
 import { localBackend } from "../../execution/local";
 import { placedBackend } from "../../execution/remote";
 import { WorkerCoordinator } from "../../worker/coordinator";
@@ -113,9 +115,10 @@ export const serve: Command = {
     });
     for (const warning of config.warnings ?? []) log.warn(warning);
     const plugins = new PluginRegistry(PLUGINS, pluginContext(config));
+    await installGateDeclaration(path.join(context.paths.home, "scripts")).catch((error: unknown) => log.warn("Could not write the gate context declaration", { home: context.paths.home }, error));
     const { client: itemSource, calls: githubCalls, waitEvents } = githubItems(plugins.context);
     let workers: WorkerCoordinator | undefined;
-    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), ...(waitEvents ? { waitEvents } : {}) });
+    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: new GateRuntime({ roots: gateRoots(context.paths.home), timeoutMs: GATE_TIME_LIMIT_MS }), ...(waitEvents ? { waitEvents } : {}) });
     // The presentations (web routes, control socket, operator MCP) take narrow sources, never the service.
     const web = service.webSources();
     const control = service.controlSources();
