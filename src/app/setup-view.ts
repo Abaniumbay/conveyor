@@ -107,7 +107,7 @@ function gateEntry(context: GateContext, list: GateList, entry: TaskEntry & { ga
       const file = shownFile(home, originOf(config.origins ?? [], ["repositories", repository, "overrides", "stages", stage.id, list, id])?.file);
       return [{ repository, with: withOf(override.with ?? entry.with), onFail: failure(pipeline, override.onFail ?? entry.onFail, list), file }];
     });
-  const base = { id, with: withOf(entry.with), onFail: failure(pipeline, entry.onFail, list), file: definedIn, repositories };
+  const base = { id, with: withOf(entry.with), onFail: failure(pipeline, entry.onFail, list), file: definedIn, repositories, agents: agentsOf(entry), manual: entry.manual === true, when: entry.when ?? null };
   const reference = entry.gate === undefined ? null : parseGateReference(entry.gate);
   if (entry.gate === undefined || !reference) {
     return { ...base, kind: "check", name: entry.task, description: catalogue.get(entry.task)?.description ?? null, code: null, codeProblem: null, gateFile: null, gateFileNote: null };

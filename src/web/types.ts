@@ -832,6 +832,12 @@ export interface SetupGateViewModel {
   /** Says which file the code comes from when it is the packaged one. */
   gateFileNote: string | null;
   repositories: readonly SetupGateRepositoryViewModel[];
+  /** The agents an `agent.run` check uses, in order of preference. */
+  agents: readonly string[];
+  /** A gate a person approves after its automatic check passes. */
+  manual: boolean;
+  /** When the entry runs only for some CI modes (`ci.required`, …). */
+  when: string | null;
 }
 
 /** A configured stage, in pipeline order. */

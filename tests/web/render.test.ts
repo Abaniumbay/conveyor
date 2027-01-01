@@ -2069,7 +2069,7 @@ describe("renderDashboard", () => {
   test("Setup shows each stage's gates and their code, read-only", () => {
     const hostile = "</pre><script>alert(1)</script>";
     const gate = (over: Partial<SetupGateViewModel>): SetupGateViewModel => ({
-      id: "x", kind: "function", name: "x.js#x", description: null, with: null, onFail: "retries", code: null, codeProblem: null, file: null, gateFile: null, gateFileNote: null, repositories: [], ...over,
+      id: "x", kind: "function", name: "x.js#x", description: null, with: null, onFail: "retries", code: null, codeProblem: null, file: null, gateFile: null, gateFileNote: null, repositories: [], agents: [], manual: false, when: null, ...over,
     });
     const { setup, sample } = setupFixture({
       enterGates: [
@@ -2078,7 +2078,7 @@ describe("renderDashboard", () => {
       ],
       exitGates: [
         gate({ id: "finished", name: "todos.js#finished", with: { limit: 3, note: hostile }, onFail: "returns to Build", code: hostile, file: "stages/delivery.yaml", gateFile: "scripts/todos.js", gateFileNote: "Packaged gate: a file scripts/todos.js replaces it.", repositories: [{ repository: "sample", with: { limit: 5 }, onFail: "stops", file: "repositories/sample.yaml" }] }),
-        gate({ id: "change.merged", kind: "check", name: "change.merged", description: "Passes when the change is merged.", with: { after: "ship" } }),
+        gate({ id: "change.merged", kind: "check", name: "change.merged", description: "Passes when the change is merged.", with: { after: "ship" }, manual: true, when: "ci.required" }),
         gate({ id: "custom", name: "custom.js#check", code: "// custom code" }),
       ],
     });
@@ -2101,6 +2101,8 @@ describe("renderDashboard", () => {
     expect(page).not.toContain("<script>alert(1)");
     expect(page).not.toContain("</pre><script>");
     const gatePart = page.slice(page.indexOf("<h4>Enter gates</h4>"), page.indexOf('id="repositories"'));
+    expect(gatePart).toContain('<span class="setup-chip setup-chip--wait">Approval</span>');
+    expect(gatePart).toContain('<span class="setup-chip">ci.required</span>');
     for (const control of ["<form", "<input", "<button", "draggable", "<a "]) expect(gatePart).not.toContain(control);
   });
 

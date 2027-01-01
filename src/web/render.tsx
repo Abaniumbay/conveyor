@@ -1841,13 +1841,16 @@ function GateSettings({ values }: { values: Record<string, unknown> | null }) {
   return values ? <pre class="setup-gate-with"><code>{JSON.stringify(values, null, 2)}</code></pre> : <span class="setup-gate-none">No settings</span>;
 }
 
-function SetupGateEntry({ gate }: { gate: SetupGateViewModel }) {
+function SetupGateEntry({ gate, names }: { gate: SetupGateViewModel; names: ReadonlyMap<string, string> }) {
   return (
     <li class="setup-gate" data-gate-kind={gate.kind}>
       <div class="setup-gate-head">
         <code>{gate.name}</code>
         <span class="setup-chip">{gate.kind === "function" ? "Function gate" : "Built-in check"}</span>
         <small>id {gate.id}</small>
+        {gate.manual && <span class="setup-chip setup-chip--wait">Approval</span>}
+        {gate.when && <span class="setup-chip">{gate.when}</span>}
+        {gate.agents.length > 0 && <SetupAgents ids={gate.agents} names={names} />}
       </div>
       {gate.description && <p class="setup-gate-description">{gate.description}</p>}
       <GateSettings values={gate.with} />
@@ -1866,12 +1869,12 @@ function SetupGateEntry({ gate }: { gate: SetupGateViewModel }) {
   );
 }
 
-function SetupGates({ label, gates }: { label: string; gates: readonly SetupGateViewModel[] }) {
+function SetupGates({ label, gates, names }: { label: string; gates: readonly SetupGateViewModel[]; names: ReadonlyMap<string, string> }) {
   if (gates.length === 0) return null;
   return (
     <div class="setup-steps setup-gates">
       <h4>{label}</h4>
-      <ol>{gates.map((gate) => <SetupGateEntry key={gate.id} gate={gate} />)}</ol>
+      <ol>{gates.map((gate) => <SetupGateEntry key={gate.id} gate={gate} names={names} />)}</ol>
     </div>
   );
 }
@@ -1890,8 +1893,8 @@ function SetupStage({ stage, names }: { stage: SetupStageViewModel; names: Reado
         {stage.skippedBy.length > 0 && <span>Skipped by {stage.skippedBy.join(", ")}</span>}
       </p>
       <SetupSteps label="Does" steps={stage.actions} names={names} />
-      <SetupGates label="Enter gates" gates={stage.enterGates} />
-      {stage.exitGates.length > 0 ? <SetupGates label="Exit gates" gates={stage.exitGates} /> : <SetupSteps label="Exit gate" steps={stage.gate} names={names} />}
+      <SetupGates label="Enter gates" gates={stage.enterGates} names={names} />
+      {stage.exitGates.length > 0 ? <SetupGates label="Exit gates" gates={stage.exitGates} names={names} /> : <SetupSteps label="Exit gate" steps={stage.gate} names={names} />}
     </li>
   );
 }
