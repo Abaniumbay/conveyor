@@ -1126,6 +1126,11 @@ function rejectRemovedKeys(merged: unknown, locate: Locate | null): void {
   if (removed.length > 0) throw new ConfigError(formatErrors("configuration is invalid:", removed, locate));
 }
 
+/** The loaded configuration's `origins` property, present only for an entrypoint. */
+function originsOf(origins: ConfigOrigin[] | null): { origins?: ConfigOrigin[] } {
+  return origins ? { origins } : {};
+}
+
 export async function loadConfig(
   target: string,
   /** Pass null to validate the schema only, without compiling task plans. */
@@ -1187,7 +1192,7 @@ export async function loadConfig(
     mode,
     secrets,
     warnings,
-    ...(origins ? { origins } : {}),
+    ...originsOf(origins),
     ...(resolvedImport
       ? { import: { repository: resolvedImport.repository, ref: resolvedImport.ref, path: resolvedImport.path, sha: resolvedImport.sha } }
       : {}),

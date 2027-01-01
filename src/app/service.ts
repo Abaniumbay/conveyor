@@ -154,6 +154,11 @@ interface ServiceImplementations {
   home?: string | undefined;
 }
 
+/** The Conveyor home the Setup page reads gate files from: the configured one, else the configuration's folder. */
+function homeOf(implementations: ServiceImplementations, config: ConveyorConfig): string {
+  return implementations.home ?? config.root;
+}
+
 const SOURCE_GUIDANCE = `GitHub is the source of truth. Use only Conveyor MCP tools for source mutations. Agents never close source issues; Conveyor itself closes only an active completed roll-up parent after its descendant-completion rule passes. Preserve human-authored body text, use managed sections for acceptance criteria, pull-request descriptions, and dependencies, and report blockers with a concrete reason.`;
 /** Changes that can make an item runnable; the scheduler runs after them. */
 // Reconciles and stage runs schedule as part of the scheduler's own loop; these are the changes a
@@ -291,7 +296,7 @@ export class ConveyorService {
     itemSource: ItemSourceClient,
     implementations: ServiceImplementations = {},
   ) {
-    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null; this.#gates = implementations.gates ?? null; this.#home = implementations.home ?? config.root;
+    this.store = store; this.itemSource = itemSource; this.#diskSnapshot = implementations.diskSnapshot ?? null; this.#gates = implementations.gates ?? null; this.#home = homeOf(implementations, config);
     this.#plugins = implementations.plugins ?? new PluginRegistry([], pluginContext(config));
     this.#webhooks = new WebhookSupervisor({
       config,

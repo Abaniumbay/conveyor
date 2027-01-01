@@ -492,6 +492,35 @@ const delivery = (over: Partial<ReportViewModel["delivery"]> = {}): ReportViewMo
   ...over,
 });
 
+/** The Setup view model and a repository card; `gates` fills the build stage enter and exit gates. */
+function setupFixture(gates: Pick<SetupStageViewModel, "enterGates" | "exitGates"> = { enterGates: [], exitGates: [] }) {
+  const setup: SetupViewModel = {
+    pipelines: [{
+      id: "delivery",
+      repositories: ["sample"],
+      stages: [{
+        id: "build", name: "Build", icon: "🛠️", description: "Writes the <change>.", concurrency: 2, retries: 3, manualApproval: true, skippedBy: [],
+        actions: [{ task: "agent.run", agents: ["kaveh", "darya"], manual: false, when: null, onFail: null }],
+        gate: [{ task: "change.merged", agents: [], manual: true, when: "ci.required", onFail: "returns to Build" }],
+        ...gates,
+      }],
+    }],
+    repositories: [{ id: "sample", pipeline: "delivery", baseBranch: "main", source: "github", ci: "github · required", concurrency: 4, inFlight: null, services: ["postgres"], systemLabels: [], egressHosts: 1 }],
+    runners: [{ id: "claude", type: "claude-code", agents: ["kaveh"] }],
+    runnerSlots: 10,
+    workers: null,
+    rules: [{ title: "Delivery", facts: [{ label: "Returns before an item stops", value: "3" }] }],
+  };
+  const sample = {
+    id: "sample", address: "owner/sample", addressUrl: null, color: 2, health: "healthy" as const, error: null, errorSummary: null, lastReconciledAt: null, pause: null,
+    backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
+    setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling" as const, webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled" as const, systemLabels: [] },
+    trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
+    report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
+  };
+  return { setup, sample };
+}
+
 describe("renderDashboard", () => {
   test("shows that a view's own data is loading instead of the Board", () => {
     const html = renderDashboard({ ...dashboard, view: "reports", viewStatus: "loading" });
@@ -2013,35 +2042,6 @@ describe("renderDashboard", () => {
     expect(profile).not.toContain("<input");
     expect(profile).not.toContain('method="post"');
   });
-
-  /** The Setup view model and a repository card; `gates` fills the build stage enter and exit gates. */
-  function setupFixture(gates: Pick<SetupStageViewModel, "enterGates" | "exitGates"> = { enterGates: [], exitGates: [] }) {
-    const setup: SetupViewModel = {
-      pipelines: [{
-        id: "delivery",
-        repositories: ["sample"],
-        stages: [{
-          id: "build", name: "Build", icon: "🛠️", description: "Writes the <change>.", concurrency: 2, retries: 3, manualApproval: true, skippedBy: [],
-          actions: [{ task: "agent.run", agents: ["kaveh", "darya"], manual: false, when: null, onFail: null }],
-          gate: [{ task: "change.merged", agents: [], manual: true, when: "ci.required", onFail: "returns to Build" }],
-          ...gates,
-        }],
-      }],
-      repositories: [{ id: "sample", pipeline: "delivery", baseBranch: "main", source: "github", ci: "github · required", concurrency: 4, inFlight: null, services: ["postgres"], systemLabels: [], egressHosts: 1 }],
-      runners: [{ id: "claude", type: "claude-code", agents: ["kaveh"] }],
-      runnerSlots: 10,
-      workers: null,
-      rules: [{ title: "Delivery", facts: [{ label: "Returns before an item stops", value: "3" }] }],
-    };
-    const sample = {
-      id: "sample", address: "owner/sample", addressUrl: null, color: 2, health: "healthy" as const, error: null, errorSummary: null, lastReconciledAt: null, pause: null,
-      backlog: 0, stages: [], done: 0, items: [], deliveries: [], skippedReviewItems: [], capacity: { busy: 0, slots: 1 },
-      setup: { pipeline: "delivery", baseBranch: "main", itemProvider: "github", itemSync: "polling" as const, webhooks: null, githubCalls: { total: 0, bySource: [] }, ciProvider: null, ciMode: "disabled" as const, systemLabels: [] },
-      trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
-      report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
-    };
-    return { setup, sample };
-  }
 
   test("Setup shows the line, the repositories, the team, the runners and the rules, read-only", () => {
     const { setup, sample } = setupFixture();
