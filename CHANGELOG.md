@@ -10,6 +10,32 @@ Releases are published from tags by `.github/workflows/release.yml`; see
 
 See [changes/](changes/) and run `bun run changelog` to preview unreleased entries.
 
+## [0.42.0] - 2027-01-01
+
+Agents, gates and the Operator run only in containers: Bubblewrap is gone. Before upgrading, set settings.containerRuntime and a root settings.image, and give the Operator (web.steering.workspace) a folder that does not contain Conveyor's home or state. The Operator returns an item whose check failed instead of waiting for a person, todo lists start fresh each round, agents can read a CI job's log by its link, CI corrections name every failed check, and the dashboard shows usage by stage.
+
+### Added
+
+- `ci.getLogs` and the Operator's `operator.getFailureLog` accept a CI job or run of the item's repository, by URL or id (`job`), whichever pull request or commit it belongs to. The answer names the job, its attempt, commit and result, and a job that was run again keeps the log of the attempt asked for. `find` returns the lines around a given text instead of the last lines. A job of another repository is refused, and secrets stay masked. The packaged refinement and planning agents are now granted `ci.getLogs`, the packaged instructions tell agents to read the linked log before deciding on a cause, and the "Observed error" of a flaky-test issue keeps the whole failure (expected and received values and location).
+
+### Changed
+
+- **Breaking:** Runs on the coordinator now start in containers instead of Bubblewrap: the Operator and stop-explanation runs, function gates, legacy agent stages and verifier checks, and the base tests of a change. Before you upgrade, set `settings.containerRuntime` (`{ engine: docker }` or `{ engine: podman }`) in the root settings and an image (`settings.image`, at the root for the Operator). A run without either fails as an infrastructure error and no longer falls back to Bubblewrap or the host; `conveyor config check` and `conveyor doctor` name the runs that need them. A function gate runs with no network and no environment, and one that runs past its limit has its container removed by name. See docs/workers.md, docs/configuration.md and docs/operations.md.
+
+- Each return to the implementation stage starts a new todo round with an empty list, so the agent writes that round's work only. An interruption, a retry or a failed exit gate continues the current round. The earlier rounds stay readable, read-only and closed, on the item's Delivery tab, and the card and the gate count the current round only. The `todos.js#finished` limit is now `max` (9 packaged; `maxOpen` still works) and counts every todo of the round, and `todo.set` refuses a longer list.
+
+- The CI gate now waits until every check of a head has finished before it sends an item back for failed CI, and the correction names every failed check with its link and failing tests, so a summary check such as `CI gate` is never the only one named. A failure counts as repeated only when an earlier correction named that check or test and a new head was pushed after it; the stop for a repeat lists every failed check of the head and says which repeated. A stopped item's wait for the owner is shown apart from its stage time on the dashboard and in `conveyor item show`.
+
+- **Breaking:** Bubblewrap is removed: containers are the only isolation. `bwrap` is no longer needed and may be uninstalled. `conveyor doctor` no longer checks it, and starts each MCP server of a repository in a container of the image of the run that uses it, through the root `settings.containerRuntime`, with that run's mounts and network policy; without a container runtime or an image it reports the server as not checked, naming the setting, and never starts it on the host. An agent run or a sandboxed script step without a container fails as a configuration error before anything starts, and `sandbox: false` steps still run on the host. The agent egress check script (`scripts/check-agent-egress.ts`) runs its probes in a container too and needs `settings.containerRuntime` and an image. See docs/operations.md and docs/configuration.md.
+
+- A Claude Code run now records the output tokens and the cost of its final event, so the output count is no longer a partial sum; a run that ended without a final event keeps the sum of its messages and is marked as incomplete, and so are the runs recorded before this. Every dollar amount of runs says it is an estimate at API prices, not what a subscription pays, and a total with unpriced runs says it is incomplete. The Delivery tab's "Time and usage by stage" says that it covers all rounds and lists each round of a stage the item entered more than once, with what sent it back.
+
+### Fixed
+
+- A script step on Podman whose image has no `/bin/sh` is reported as a missing shell even when the engine's own message is lost and the step only ends with exit code 1: the worker now also tells that the container's command wrapper never ended.
+
+- In a repository without a managed webhook, the CI gate no longer waits for checks that have long since passed: a check listing read before GitHub had created the runs of a requested or rerun check is read again at the next poll, and a finished listing of a polled repository is kept for no longer than `settings.githubCache.runningChecks`. Repositories with a webhook are unchanged.
+
 ## [0.41.0] - 2027-01-01
 
 Stages can now be guarded by your own rules. A stage takes JavaScript or TypeScript functions as enter and exit gates, and the packaged stages use them to limit acceptance criteria, planned cases, linked tests and open todos. The Setup page shows every gate with its settings and code, read-only. A verify stage can wait until the merged change is deployed with a built-in check instead of a script of its own. Existing configurations without function gates behave as before.
