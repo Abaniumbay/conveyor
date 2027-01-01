@@ -15,7 +15,7 @@ describe("required-CI repeated failure documentation", () => {
     expect(tasks).toMatch(/same head observed again never counts as a repeat/);
   });
 
-  test("SPEC.md and the task catalogue describe the wait for every check, the full correction and what repeats", async () => {
+  test("SPEC.md and the task catalogue describe the wait for every check, the full correction and what repeats, and the dashboard the wait apart from the stage time", async () => {
     const [specification, tasks] = await Promise.all([
       readFile(path.join(root, "SPEC.md"), "utf8"),
       readFile(path.join(root, "docs/tasks.md"), "utf8"),
@@ -26,11 +26,7 @@ describe("required-CI repeated failure documentation", () => {
       expect(text).toMatch(/names every failed check/i);
       expect(text).toMatch(/an earlier correction (?:of this item )?named/i);
     }
-  });
-
-  test("the dashboard documentation shows a stopped item's wait apart from its stage time", async () => {
     const dashboard = await readFile(path.join(root, "docs/dashboard.md"), "utf8");
-
     expect(dashboard).toContain("Waiting for you");
     expect(dashboard).toMatch(/shown apart from the stage's own time/);
   });
