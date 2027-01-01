@@ -97,6 +97,8 @@ export interface CheckRunInput {
   writableRoots?: string[];
   /** Persistent item scratch, or omitted for disposable runner-owned scratch. */
   temporaryDirectory?: string;
+  /** The harness starts in this container, never in Bubblewrap. */
+  container?: AgentContainer;
 }
 
 export interface CheckRunResult extends CheckResult {
@@ -136,6 +138,8 @@ export interface SteeringRunInput {
   filesystem?: "scratch";
   /** Omit for disposable workspace-free scratch. */
   temporaryDirectory?: string;
+  /** The harness starts in this container, never in Bubblewrap. */
+  container?: AgentContainer;
   /** The Operator's runner as its harness plugin's schema completed it, so a harness reads its own runner settings from it. */
   runner?: HarnessRunnerConfig & Record<string, unknown>;
 }

@@ -30,6 +30,7 @@ import { claimPidFile } from "../process-lock";
 export const RESTART_EXIT_CODE = 75;
 /** Leave the supervisor time to record a failed stop before its 90 second stop timeout. */
 export const SUPERVISED_RESTART_SHUTDOWN_TIMEOUT_MS = 25_000;
+import type { ConveyorConfig } from "../../config/load";
 import { loadCommandConfig, type Command } from "../command";
 
 /**
@@ -94,9 +95,10 @@ export async function stopAgentTransportsAfterService(
 }
 
 /** The runtime that evaluates function gates from the home's scripts folder, after the context declaration is written there. */
-async function gateRuntime(home: string): Promise<GateRuntime> {
+async function gateRuntime(home: string, config: ConveyorConfig): Promise<GateRuntime> {
   await installGateDeclaration(path.join(home, "scripts")).catch((error: unknown) => log.warn("Could not write the gate context declaration", { home }, error));
-  return new GateRuntime({ roots: gateRoots(home), timeoutMs: GATE_TIME_LIMIT_MS });
+  // The gates' containers start on the coordinator, from the root container runtime.
+  return new GateRuntime({ roots: gateRoots(home), timeoutMs: GATE_TIME_LIMIT_MS, runtime: config.settings.containerRuntime, graceMs: config.settings.interruptGraceMs });
 }
 
 export const serve: Command = {
@@ -123,7 +125,7 @@ export const serve: Command = {
     const plugins = new PluginRegistry(PLUGINS, pluginContext(config));
     const { client: itemSource, calls: githubCalls, waitEvents } = githubItems(plugins.context);
     let workers: WorkerCoordinator | undefined;
-    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: await gateRuntime(context.paths.home), home: context.paths.home, ...(waitEvents ? { waitEvents } : {}) });
+    const service = await ConveyorService.create(config, itemSource, { plugins, githubCalls, diskSnapshot: new DiskSnapshot({ directories: stateDirectories(config, context.paths) }), execution: placedBackend(localBackend, () => workers), gates: await gateRuntime(context.paths.home, config), home: context.paths.home, ...(waitEvents ? { waitEvents } : {}) });
     // The presentations (web routes, control socket, operator MCP) take narrow sources, never the service.
     const web = service.webSources();
     const control = service.controlSources();

@@ -12,6 +12,7 @@ import type { ExecutionProcess, PreparedExecution } from "../../execution/types"
 import { prepareCodexRun, type CodexRoute } from "./routing";
 import { acquireScratch, assertNoHostTmpWritableRoots } from "../../isolation/scratch";
 import { codexJob } from "./launch";
+import { assertContainerStarted, removalFailure } from "../../isolation/agent-container";
 import {
   CodexRunnerError,
   cleanupCodexRun,
@@ -178,8 +179,11 @@ export async function runCodexCheck(
     writableRoots: (input.writableRoots ?? []).filter(existsSync).map(resolveFilesystemPath),
   };
   const scratch = await acquireScratch(input.temporaryDirectory);
+  // The container sees none of the artifacts directory: the result is written to a directory of its own that is mounted.
+  const outputDirectory = input.container ? path.join(artifactsDirectory, "container-output") : artifactsDirectory;
+  if (input.container) await mkdir(outputDirectory, { recursive: true });
   const outputFile = path.join(
-    artifactsDirectory,
+    outputDirectory,
     `codex-check-${randomUUID()}.json`,
   );
   const startedAt = performance.now();
@@ -190,7 +194,9 @@ export async function runCodexCheck(
   let promoteAuth = true;
   try {
     schemaFile = await writeOutputSchema(artifactsDirectory, "check");
-    const codex = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress: runInput.egress });
+    // A container's network is the run network's holder: without a policy it only has empty allowlists, and the relay still hosts the login.
+    const egress = runInput.egress ?? (input.container ? { httpsHosts: [] } : undefined);
+    const codex = await prepareCodexRun({ artifactsDirectory, workspace, variables: input.env, egress, containerized: Boolean(input.container) });
     route = codex.route;
     promoteAuth = codex.promoteAuth;
     const environment = codex.environment;
@@ -215,8 +221,9 @@ export async function runCodexCheck(
       artifactsDirectory,
       programVariables: input.programVariables,
       route,
-      egress: runInput.egress,
-      privateTmp: runInput.sandbox === "danger-full-access",
+      egress,
+      privateTmp: !input.container && runInput.sandbox === "danger-full-access",
+      container: input.container,
       filesystem: {
         command: input.command,
         env: resolvedEnvironment,
@@ -226,6 +233,8 @@ export async function runCodexCheck(
         scratch: scratch.path,
         writableGit: runInput.sandbox !== "read-only",
         writable: runInput.sandbox !== "read-only" ? [workspace, ...runInput.writableRoots] : [],
+        // A container is given the schema it reads and the directory it writes its result to.
+        ...(input.container ? { readable: [schemaFile], resultDirectory: outputDirectory } : {}),
         runtime: [input.mcp.command],
       },
       buildArguments: (extra) => buildArguments(run, outputFile, schemaFile, extra),
@@ -260,14 +269,18 @@ export async function runCodexCheck(
 
   let exit: SupervisedExit;
   let cleanupError: string | undefined;
+  let removal: Error | undefined;
   try {
     exit = await superviseProcess(child, input);
     // Descendants may outlive the child and keep the pipes open; end them once a stop was requested.
     if (exit.timedOut || exit.interrupted) child.kill();
   } finally {
+    removal = await removalFailure(prepared);
     cleanupError = await cleanupCodexRun({ artifactsDirectory, execution: prepared, scratch, env: input.env, promoteAuth });
   }
   const { exitCode, timedOut, interrupted } = exit;
+  // A container that may still run must not look finished: its removal failure is the run's failure.
+  if (removal) throw withCleanupError(removal, cleanupError);
   const [{ raw, invalidLine }, stderr] = await Promise.all([
     stdoutPromise,
     stderrPromise,
@@ -275,6 +288,8 @@ export async function runCodexCheck(
   const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
   const failureDetail = [stderr.trim(), ...messages].filter(Boolean).join("\n");
 
+  // A container that could not start is an infrastructure error, not a harness that ran and failed.
+  assertContainerStarted(prepared.container, { exitCode, timedOut, interrupted, output: raw.trim(), stderr }, (error) => withCleanupError(error, cleanupError));
   if (timedOut) {
     throw withCleanupError(new CodexRunnerError(
       `Codex verifier timed out after ${input.timeoutMs}ms${failureDetail ? `: ${failureDetail}` : ""}`,
