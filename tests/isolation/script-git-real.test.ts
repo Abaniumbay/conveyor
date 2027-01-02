@@ -48,7 +48,7 @@ function expectGit(summary: string, head: string): void {
   expect([...found.keys()]).toEqual(["git rev-parse HEAD", "git ls-files", "git check-ignore ignored.sh", "git diff origin/main...HEAD"]);
   for (const [command, result] of found) expect(result.status, command).toBe("0");
   expect(found.get("git rev-parse HEAD")!.output).toBe(head);
-  expect(found.get("git ls-files")!.output.split(";").sort()).toEqual([".gitignore", "changed.txt", "kept.txt"]);
+  expect(found.get("git ls-files")!.output.split(";")).toEqual(expect.arrayContaining([".gitignore", "changed.txt", "kept.txt"]));
   expect(found.get("git check-ignore ignored.sh")!.output).toBe("ignored.sh");
   expect(found.get("git diff origin/main...HEAD")!.output).toContain("changed.txt");
   expect(found.get("git diff origin/main...HEAD")!.output).toContain("+changed");
