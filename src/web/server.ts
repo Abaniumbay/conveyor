@@ -1646,6 +1646,36 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
+    const groupRoute = /^\/groups\/([^/]{1,200})\/(answer|retry)$/.exec(path);
+    if (groupRoute) {
+      const methodError = requireMethod(request, "POST");
+      if (methodError) return methodError;
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      let groupId: string;
+      try { groupId = decodeURIComponent(groupRoute[1]!); } catch { return text("Invalid group id", 400); }
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      const answering = groupRoute[2] === "answer";
+      const value = oneValue(form, answering ? "answer" : "note");
+      if (answering && (value === null || value.trim().length === 0 || value.length > 4_000)) return text("An answer is required", 400);
+      if (!answering && (value ?? "").length > 4_000) return text("Invalid retry note", 400);
+      try {
+        const { result, correlationId } = answering
+          ? await dependencies.dispatch("group.answer", { groupId, answer: value! }, actorOf(currentSession))
+          : await dependencies.dispatch("group.retry", { groupId, note: (value ?? "").trim() }, actorOf(currentSession));
+        if (wantsJson(request)) return json({ ok: true, correlationId, results: result.results });
+        return redirect("/board");
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to apply to the group";
+        return wantsJson(request) ? json({ error: message }, 409) : text(message, 409);
+      }
+    }
+
     const decisionRoute = /^\/operator-decisions\/(\d{1,12})\/(change|withdraw)$/.exec(path);
     if (decisionRoute) {
       const methodError = requireMethod(request, "POST");

@@ -98,6 +98,8 @@ Each event has:
 | `item.noteAdded` | fact | An agent added a note to an item; the note's text and paths are not in the event. | `noteId`: string<br>`kind`: `"decision"` \| `"dead-end"` \| `"watch-out"`<br>`stage`: string |
 | `operator.decisionCorrected` | fact | The owner changed an answer the Operator gave (`changed`) or withdrew an approval it gave (`withdrawn`). | `kind`: `"answer"` \| `"approval"`<br>`ref`: string<br>`state`: `"changed"` \| `"withdrawn"` |
 | `operator.decisionRecorded` | fact | The Operator decided for the owner: it answered a question (`answer`) or approved a gate at one change head (`approval`); `ref` is the question or gate id. | `kind`: `"answer"` \| `"approval"`<br>`ref`: string |
+| `operator.groupCreated` | fact | The Operator grouped open questions and stops that share one cause; the item is the group's first member. | `groupId`: string |
+| `operator.groupMemberAdded` | fact | An item's open question or stop joined an Operator group of questions and stops with one cause. | `groupId`: string<br>`kind`: `"question"` \| `"stop"` |
 | `operator.questionHandedOver` | fact | The Operator handed a question over as the owner's, naming the category that keeps it theirs. | `questionId`: string<br>`category`: string |
 | `release.lookedUp` | fact | A release lookup an agent asked for was answered and recorded on the item. | `lookupId`: string<br>`kind`: string<br>`name`: string |
 | `review.baselineRecorded` | fact | A review of an item completed; the head it covered is where the item's next review starts. | - |

@@ -6,6 +6,7 @@ import type { EventLog } from "../db/event-log";
 import { newCorrelationId, withEventContext } from "../events/context";
 import { log } from "../log/logger";
 import { withCallSource } from "../source/calls";
+import type { GroupResults } from "../app/operator-groups";
 import { COMMANDS, type CommandInput, type CommandName, type CommandRole } from "./registry";
 
 /** What each command returns to the dashboard or the CLI. */
@@ -24,6 +25,8 @@ export interface CommandResults {
   "item.unpromote": { promoted: boolean };
   "item.postMessage": unknown;
   "question.answer": void;
+  "group.answer": GroupResults;
+  "group.retry": GroupResults;
   "gate.approve": void;
   "gate.setItemApproval": { changed: boolean };
   "finding.dismiss": void;

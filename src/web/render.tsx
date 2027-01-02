@@ -17,6 +17,7 @@ import type {
   DashboardViewModel,
   IssueCardViewModel,
   IssueTodosViewModel,
+  GroupViewModel,
   IssueCriterionViewModel,
   IssueTestPlanViewModel,
   IssueRelationViewModel,
@@ -1414,6 +1415,76 @@ function QuestionNeedsYou({ question, canManage, csrfToken }: { question: Dashbo
   );
 }
 
+/** What the owner's last answer or retry of a group did for an item, as text. */
+function GroupItemResult({ result }: { result: string | null }) {
+  return result === null ? null : <span class="group-item-result" data-group-item-result>{result}</span>;
+}
+
+/**
+ * Questions and stops with one cause as one Needs you entry: the cause, and in its dialog every item, one answer form for the
+ * questions and one retry form for the stops. Every item gets its own result. Cause, titles and reasons are rendered as text.
+ */
+function GroupNeedsYou({ group, canManage, csrfToken }: { group: GroupViewModel; canManage: boolean; csrfToken: string }) {
+  const dialogId = `needs-you-group-${group.id.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  const route = encodeURIComponent(group.id);
+  const words = `${group.items.length} ${group.items.length === 1 ? "item" : "items"}`;
+  return (
+    <li class="needs-you-item needs-you-item--group" key={group.id} data-group-id={group.id}>
+      <article class="issue needs-you-card needs-you-card--input" data-full-result-open={dialogId}>
+        <h3 class="issue-title" id={`${dialogId}-title`}><button type="button" class="card-open" aria-haspopup="dialog">{group.cause}</button></h3>
+        <p class="needs-you-why">
+          <span class="needs-you-kind needs-you-kind--group">One cause</span>
+          <span class="needs-you-reason">{words}</span>
+        </p>
+      </article>
+      <dialog class="full-result needs-you-answer needs-you-group" id={dialogId} aria-labelledby={`${dialogId}-title`}>
+        <header>
+          <h3>Items with one cause · {words}</h3>
+          <form method="dialog"><button class="dialog-close" aria-label="Close the group">{closeIcon}</button></form>
+        </header>
+        <ul class="group-items" data-group-items>
+          {group.items.map((item) => (
+            <li class={`group-item repo-color-${item.repositoryColor}`} key={item.issueId} data-group-item={item.issueId}>
+              <span class="group-item-title"><span class="sr-only">{item.repository} </span><span class="issue-number">#{item.number}</span> {item.title}</span>
+              <span class="needs-you-kind">{item.kind === "question" ? "Question" : "Blocked"}</span>
+              {item.detail !== null && <span class="group-item-detail">{item.detail}</span>}
+              <GroupItemResult result={item.result} />
+            </li>
+          ))}
+        </ul>
+        {!canManage ? <p class="needs-you-asked">A superuser must answer or retry this group.</p> : <>
+          {group.hasQuestions && <form class="needs-you-answer-form" method="post" action={`/groups/${route}/answer`} data-answer-form data-group-form>
+            <input type="hidden" name="csrf" value={csrfToken} />
+            <div class="question-answer-fields">
+              {group.options.length > 0 && <fieldset class="question-options">
+                <legend>Answer every question</legend>
+                {group.options.map((option) => (
+                  <label class="option" key={option.id}>
+                    <input type="radio" name="answer" value={option.id} data-answer-choice />
+                    <span class="option-copy"><span>{option.label}</span>{option.description !== undefined && <span class="option-description">{option.description}</span>}</span>
+                  </label>
+                ))}
+              </fieldset>}
+              {group.allowFreeText && <label class="free-text">Or write your own answer<input name="freeText" data-answer-free-text /></label>}
+            </div>
+            <p class="needs-you-asked">A question this answer does not fit stays open and is named in the result.</p>
+            <button class="answer-button action-button action-button--primary" type="submit">Answer the group</button>
+            <p class="answer-status" role="status" data-answer-status />
+          </form>}
+          {group.hasStops && <form class="needs-you-answer-form" method="post" action={`/groups/${route}/retry`} data-group-form data-group-retry>
+            <input type="hidden" name="csrf" value={csrfToken} />
+            <label for={`${dialogId}-note`}>Note for the agents, sent with the retry</label>
+            <textarea id={`${dialogId}-note`} name="note" rows={1} maxLength={4000} placeholder="Optional…" />
+            <button class="action-button action-button--primary" type="submit">Retry the group</button>
+            <p class="answer-status" role="status" data-answer-status />
+          </form>}
+        </>}
+        <ul class="group-results" data-group-results aria-live="polite" />
+      </dialog>
+    </li>
+  );
+}
+
 /** A question in the item's own dialog: what the agent asks, why, and the answer form. */
 function ItemQuestion({ question, id, canManage, csrfToken }: { question: DashboardViewModel["questions"][number]; id: string; canManage: boolean; csrfToken: string }) {
   return (
@@ -1484,6 +1555,7 @@ function NeedsYou({ model }: { model: DashboardViewModel }) {
         </header>
         {total === 0 ? <p class="needs-you-empty">No items need your attention right now.</p> : <ol class="needs-you-list">
           {stopped.map((issue) => <NeedsYouCard entry={issueEntry("blocked", issue, stoppedWhy(issue), issue.awaitingSource?.since ?? issue.stateChangedAt ?? null)} key={issue.id} />)}
+          {(model.groups ?? []).map((group) => <GroupNeedsYou group={group} canManage={canManage} csrfToken={model.csrfToken} key={group.id} />)}
           {model.questions.map((question) => <QuestionNeedsYou question={question} canManage={canManage} csrfToken={model.csrfToken} key={question.id} />)}
           {approvals.map(({ issue, approval }) => <NeedsYouCard entry={issueEntry("approval", issue, approval.reason)} key={issue.id} />)}
           {followUps.map(({ issue, gate }) => <NeedsYouCard entry={issueEntry("follow-up", issue, gate.notes?.[0] ?? "Check it, then mark it done.")} key={issue.id} />)}
@@ -1589,7 +1661,7 @@ function needsYouItems(model: DashboardViewModel) {
   });
   const followUpIssueIds = new Set(followUps.map(({ issue }) => issue.id));
   const stopped = model.needsYou.filter((issue) => !questionIssueIds.has(issue.id) && !followUpIssueIds.has(issue.id) && !approvalIssueIds.has(issue.id));
-  return { approvals, stopped, followUps, total: model.questions.length + approvals.length + followUps.length + stopped.length };
+  return { approvals, stopped, followUps, total: (model.groups?.length ?? 0) + model.questions.length + approvals.length + followUps.length + stopped.length };
 }
 
 function Navigation({ model }: { model: DashboardViewModel }) {

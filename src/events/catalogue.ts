@@ -138,6 +138,8 @@ export const EVENT_CATALOGUE = {
   "operator.decisionCorrected": define("Gates and review", "The owner changed an answer the Operator gave (`changed`) or withdrew an approval it gave (`withdrawn`).", z.object({
     kind: z.enum(["answer", "approval"]), ref: id, state: z.enum(["changed", "withdrawn"]),
   }).strict()),
+  "operator.groupCreated": define("Gates and review", "The Operator grouped open questions and stops that share one cause; the item is the group's first member.", z.object({ groupId: id }).strict()),
+  "operator.groupMemberAdded": define("Gates and review", "An item's open question or stop joined an Operator group of questions and stops with one cause.", z.object({ groupId: id, kind: z.enum(["question", "stop"]) }).strict()),
   "operator.questionHandedOver": define("Gates and review", "The Operator handed a question over as the owner's, naming the category that keeps it theirs.", z.object({ questionId: id, category: id }).strict()),
   "gate.requirementChanged": define("Gates and review", "A manual gate was made required or optional.", z.object({ stageId: id, gateId: id, required: z.boolean() }).strict()),
   "gate.boardApprovalChanged": define("Gates and review", "A board approval was made required or optional for one stage.", z.object({ stageId: id, required: z.boolean() }).strict()),
