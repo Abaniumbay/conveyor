@@ -373,6 +373,19 @@ const steeringSchema = z
         fallbackAgent: identifierSchema.optional(),
         /** The configured repository external-cause tracking issues are filed in; the affected item's repository by default. */
         trackingRepository: identifierSchema.optional(),
+        /** What the Operator may decide for the owner, within limits Conveyor enforces; everything is off by default. */
+        decide: z
+          .object({
+            /** Answer an open question that has options with one of them and a reason. */
+            questions: z.boolean().default(false),
+            /** Approve protected-path gates for dependency updates up to this size. */
+            dependencyUpdates: z.enum(["none", "patch", "minor"]).default("none"),
+            /** A version younger than this waits for the owner. */
+            minPackageAge: durationSchema.default(3 * 24 * 60 * 60_000),
+          })
+          .strict()
+          .transform(({ minPackageAge, ...decide }) => ({ ...decide, minPackageAgeMs: minPackageAge }))
+          .optional(),
       })
       .strict()
       .transform(({ window, ...recovery }) => ({ ...recovery, windowMs: window }))
