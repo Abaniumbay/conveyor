@@ -13,7 +13,7 @@ darya:
           agent.reportProgress, agent.reportRationale, agent.reportBlocker, agent.reportResult,
           agent.reportMilestone, agent.askQuestion, item.comment, item.setCriteria, item.setTitle,
           item.setSystemLabels, item.setType, item.setFields, item.setRefinement, item.addFollowUp, item.setParent,
-          item.setDependencies, breakdown.setPlan]
+          item.setDependencies, breakdown.setPlan, github.read]
 parisa:
   name: Parisa
   title: Work Breakdown Reviewer
@@ -48,7 +48,7 @@ tara:
   access: read-only
   tasks: [item.addNote, item.listNotes, item.get, item.guidance, workspace.get, ci.getLogs, conversation.get, agent.reportProgress,
           agent.reportRationale, agent.reportBlocker, agent.reportResult, agent.reportMilestone,
-          agent.askQuestion, item.setTestPlan]
+          agent.askQuestion, item.setTestPlan, github.read]
 kaveh:
   name: Kaveh
   title: Senior Developer
@@ -80,7 +80,7 @@ kaveh:
           todo.get, todo.set, todo.update, workspace.fetch, workspace.push, change.setMetadata, change.recordCriterionTests,
           item.addFollowUp,
           change.listFindings, change.comment, change.resolveFinding,
-          release.latest, release.listLookups]
+          release.latest, release.listLookups, github.read]
 jamshid:                                 # implements when Kaveh cannot run; Claude Code (Haiku)
   name: Jamshid
   title: Developer
@@ -107,7 +107,7 @@ jamshid:                                 # implements when Kaveh cannot run; Cla
           todo.get, todo.set, todo.update, workspace.fetch, workspace.push, change.setMetadata, change.recordCriterionTests,
           item.addFollowUp,
           change.listFindings, change.comment, change.resolveFinding,
-          release.latest, release.listLookups]
+          release.latest, release.listLookups, github.read]
 shaghayegh:                              # reviews first; Claude Code (read-only)
   name: Shaghayegh
   title: Senior Reviewer
@@ -123,7 +123,7 @@ shaghayegh:                              # reviews first; Claude Code (read-only
           agent.reportMilestone, agent.recordArtifact,
           change.listFindings, change.comment, change.resolveFinding,
           change.checkCriterion, change.uncheckCriterion,
-          release.latest, release.listLookups]
+          release.latest, release.listLookups, github.read]
 shirin:                                  # reviews when Shaghayegh cannot run
   name: Shirin
   title: Senior Reviewer
@@ -139,7 +139,7 @@ shirin:                                  # reviews when Shaghayegh cannot run
           agent.reportMilestone, agent.recordArtifact,
           change.listFindings, change.comment, change.resolveFinding,
           change.checkCriterion, change.uncheckCriterion,
-          release.latest, release.listLookups]
+          release.latest, release.listLookups, github.read]
 omid:                                    # steering operator (web UI)
   name: Omid
   title: Conveyor Operator

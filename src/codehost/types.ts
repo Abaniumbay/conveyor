@@ -107,7 +107,27 @@ export type ReleasesResult =
   /** A release's tag does not lead to a commit. */
   | { found: false; reason: "unresolved-tag"; tag: string };
 
+/** One entry of a repository folder. */
+export interface CodeHostEntry {
+  name: string;
+  type: "file" | "dir";
+  size: number;
+}
+
+/**
+ * A file or folder of a repository at the commit a ref resolved to. A file over `maxBytes` is
+ * reported with its size and without its bytes.
+ */
+export type RepositoryContentResult =
+  | { found: true; kind: "file"; commitSha: string; size: number; bytes: Uint8Array | null }
+  | { found: true; kind: "dir"; commitSha: string; entries: CodeHostEntry[] }
+  | { found: false; reason: "repository-not-found" | "ref-not-found" | "path-not-found" };
+
 export interface CodeHost extends Partial<DeployReads> {
+  /** The repository's visibility as the host says now, for any repository it shows Conveyor. Throws when the host cannot say. */
+  repositoryVisibility?(input: { repository: string }): Promise<"public" | "private">;
+  /** A file or folder of any repository the host shows Conveyor, at a branch, tag or commit; `path` is empty for the root. */
+  readRepositoryContent?(input: { repository: string; path: string; ref: string; maxBytes: number }): Promise<RepositoryContentResult>;
   /**
    * The newest `count` releases of any repository on the host, newest first, never a draft. Without
    * prereleases, a single one is the release the host marks as latest. Reads the host afresh.
