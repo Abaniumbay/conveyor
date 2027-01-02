@@ -210,15 +210,20 @@ describe("agent.run", () => {
       [Object.assign(new Error("OAuth session expired\n2026-12-22T00:00:00Z ERROR y"), { kind: "login" }), true, "its login expired or was refused"],
       [Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" }), false, "its command could not be started"],
     ];
+    const records: LogRecord[] = [];
+    const detach = log.attach({ write: (record: LogRecord) => { records.push(record); } });
     for (const [error, otherHarness, cause] of cases) {
       const w = await world({ otherHarness });
       let calls = 0;
       w.setBehaviour(() => { if (++calls === 1) throw error; return {}; });
+      records.length = 0;
       await w.run(false, { agents: ["kaveh", "shirin"] });
+      expect(records.some((record) => record.item === "i1" && JSON.stringify(record).includes(error.message.split("\n")[0]!))).toBe(true);
       const notes = conveyorNotes(w);
       expect(notes).toEqual([`Kaveh could not run because ${cause}, so Shirin takes over Implementation.`]);
       for (const leak of ["WARN", "ERROR", "2026", "ENOENT", "expired\n"]) expect(notes[0]).not.toContain(leak);
     }
+    detach();
   });
 
   const loginError = () => Object.assign(new Error("OAuth session expired and could not be refreshed"), { kind: "login" });

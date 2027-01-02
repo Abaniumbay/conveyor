@@ -246,6 +246,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       } catch (error) {
         if (error instanceof NoWorkerError) return waitForWorker(error);
         if (errorKind(error) === "login" && type && !deps.signal?.aborted && (await deps.harnessLogin?.confirmed?.(type) ?? true)) {
+          log.warn("An agent could not run; the next one takes over", { item: deps.issueId, stage: instance.stage, agent: agentId, error: errorText(error) });
           blocked.push(type);
           const next = order.slice(index + 1).find(usable);
           deps.harnessLogin?.failed(type, next ? null : deps.issueId);

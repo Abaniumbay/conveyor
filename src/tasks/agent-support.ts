@@ -68,7 +68,7 @@ export function sentence(value: unknown, maximum = 500): string {
 export function readable(value: unknown, maximum = 500): string {
   const text = String(value ?? "").replace(/\r\n?/g, "\n").trim();
   if (text.length <= maximum) return text;
-  const ends = (limit: number) => [...text.slice(0, limit).matchAll(/[.!?](?=\s|$)/g)].map((match) => match.index! + 1);
+  const ends = (limit: number) => [...text.matchAll(/[.!?](?=\s|$)/g)].map((match) => match.index! + 1).filter((end) => end <= limit);
   const within = ends(maximum).at(-1);
   if (within) return text.slice(0, within);
   const first = ends(text.length)[0];

@@ -2889,8 +2889,8 @@ export class ConveyorService {
       actorName: "Conveyor",
       actorTitle: "Orchestrator",
       message: status === "started"
-        ? `Started ${stageId}; your message is included in the agent handoff.`
-        : `Queued ${stageId}; your message is included in the next agent handoff. Dependencies or runner capacity may delay the start.`,
+        ? `Started ${stageName(this.config, issue.repositoryId, stageId)}; your message is included in the agent handoff.`
+        : `Queued ${stageName(this.config, issue.repositoryId, stageId)}; your message is included in the next agent handoff. Dependencies or runner capacity may delay the start.`,
     });
     return { status, stageId };
   }

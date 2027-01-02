@@ -90,7 +90,7 @@ describe("item retries", () => {
     expect(world.store.events().read({ type: "item.requeued" }).map((event) => event.payload)).toEqual([{ reason: "retry" }]);
     expect(world.store.listConversationMessages(issueId).map((message) => [message.actorId, message.message])).toEqual([
       ["maintainer", "Try again with the new token"],
-      ["conveyor", "Queued implementation after retry. The existing worktree and run history are retained."],
+      ["conveyor", "Queued Implementation after retry. The existing worktree and run history are retained."],
     ]);
   });
 

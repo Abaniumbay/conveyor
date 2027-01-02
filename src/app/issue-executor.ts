@@ -396,7 +396,7 @@ export class IssueExecutor {
       : stored.context.configHash === config.hash;
     if (unchanged) return;
     journal.onStageChange(issueId);
-    const message = `The pipeline plan changed since ${stageId} started; the stage restarted from the beginning.`;
+    const message = `The pipeline plan changed since ${stageNameOf(stage)} started; the stage restarted from the beginning.`;
     store.appendConversationMessage({
       issueId, runId: null, stageId, actorType: "conveyor", actorId: "conveyor",
       actorName: "Conveyor", actorTitle: "Orchestrator", message,
