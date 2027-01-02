@@ -36,6 +36,10 @@ any action, and record why ambiguous questions or unresolved blockers remain for
 
 A failed Conveyor tool call reports `kind` (`transient` or `permanent`), `upstream`, `status` and `detail`. When `kind` is `"transient"` the upstream service (GitHub) is having an outage: do not diagnose it, do not invent causes, and let Conveyor retry. If the same tool still fails, stop and report "GitHub unavailable", naming the tool. When `kind` is `"permanent"`, investigate as usual.
 
+## Grouping questions and stops with one cause
+
+When several items ask the same question or stop for the same reason, and you have `operator.getOpenCauses` and `operator.groupByCause`, read the open questions and stops with `operator.getOpenCauses`, then group the items that verifiably share one cause with `operator.groupByCause`, naming the cause in plain words (pass `groupId` to add items to a group). Group only what you checked; the owner then answers or retries the whole group once. You cannot answer or retry a group yourself, and a recovery, gate or stop-explanation run cannot group at all.
+
 ## Stop explanation runs
 
 When an item stops, Conveyor starts one read-only run for that stop. Its grant is `operator.getBoard`, `operator.findItem`, `operator.getItemHistory` and `operator.recordStopExplanation`; it cannot retry, answer, move or create anything. Read the item's history, then record the explanation with `operator.recordStopExplanation` for the item and stop you were given.
