@@ -48,7 +48,8 @@ async function fixture() {
   await writeFile(executable, `#!/usr/bin/env bun
     const args = process.argv.slice(2);
     await new Response(Bun.stdin.stream()).text();
-    await Bun.write(process.env.ENV_CAPTURE, JSON.stringify({ ...process.env, TMP_EXISTED: String(require("node:fs").existsSync(process.env.TMPDIR)), RUN_ARGS: JSON.stringify(args), RUN_CWD: process.cwd() }));
+    await Bun.write(process.env.ENV_CAPTURE + ".partial", JSON.stringify({ ...process.env, TMP_EXISTED: String(require("node:fs").existsSync(process.env.TMPDIR)), RUN_ARGS: JSON.stringify(args), RUN_CWD: process.cwd() }));
+    require("node:fs").renameSync(process.env.ENV_CAPTURE + ".partial", process.env.ENV_CAPTURE);
     if (process.env.LOCK_HOME === "true" && process.env.KIND === "wait") {
       await require("node:fs/promises").chmod(require("node:path").dirname(process.env.HOME), 0o500);
       await Bun.write(process.env.LOCK_READY, "locked");
