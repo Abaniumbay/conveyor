@@ -11,6 +11,9 @@ export interface SandboxedCommand {
 }
 
 /** What an agent's container may see: the harness's executable, the run's folders and its declared grants. */
+/** The file that marks a standalone Codex release (its installer keeps one release per directory). */
+export const CODEX_RELEASE_MANIFEST = "codex-package.json";
+
 export interface AgentFilesystemOptions {
   command: string;
   env: Record<string, string>;

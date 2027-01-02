@@ -3,6 +3,7 @@
 // whether the configuration gives each its container, shared by `conveyor config check` and `conveyor doctor`.
 
 import type { ConveyorConfig } from "./load";
+import { assertDirectoryHoldsNoState, containerStateLocations, ContainerSetupError } from "../isolation/agent-container";
 import { resolveAgentImage, resolveStepImage } from "./run-access";
 import { isNativeStage, type PipelineStageConfig } from "./schema";
 
@@ -49,11 +50,25 @@ export function coordinatorRuns(config: ConveyorConfig): CoordinatorRun[] {
   return runs;
 }
 
-/** What the coordinator's container runs lack: one error per run that has no root `settings.containerRuntime` or no image, naming the run and what to set. */
+/** Why the Operator's working folder cannot be the one of a run (it holds service state), by the rule a run's start applies; null when it can. Only the filesystem is inspected. */
+export function operatorWorkspaceProblem(config: ConveyorConfig): string | null {
+  const workspace = config.web?.steering?.workspace;
+  if (workspace === undefined) return null;
+  try {
+    assertDirectoryHoldsNoState({ stateLocations: containerStateLocations({ ...config, root: config.root }) }, "the working folder", workspace);
+    return null;
+  } catch (error) {
+    if (error instanceof ContainerSetupError) return error.message;
+    throw error;
+  }
+}
+
+/** What the coordinator's container runs lack: one error per run that has no root `settings.containerRuntime` or no image, naming the run and what to set; and a working folder the Operator's run would refuse. */
 export function coordinatorContainerErrors(config: ConveyorConfig): string[] {
   const runtime = config.settings.containerRuntime !== undefined;
-  return coordinatorRuns(config).flatMap((run) => {
+  const workspace = operatorWorkspaceProblem(config);
+  return [...(workspace === null ? [] : [`web.steering.workspace: ${workspace}; set web.steering.workspace to a folder that holds none of the Conveyor home, the state and artifacts folders or the other protected service locations`]), ...coordinatorRuns(config).flatMap((run) => {
     const needs = [...(runtime ? [] : ["settings.containerRuntime (engine docker or podman) in the root settings"]), ...(run.image ? [] : ["an image (settings.image)"])];
     return needs.length === 0 ? [] : [`${run.label} starts in a container on the coordinator: set ${needs.join(" and ")}`];
-  });
+  })];
 }

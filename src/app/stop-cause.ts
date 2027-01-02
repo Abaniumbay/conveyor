@@ -31,3 +31,8 @@ export function causeOfFailure(error: unknown): StopCause {
   if (environmental || MISSING_TOOL.test(messages(error))) return "Environment";
   return "Other";
 }
+
+/** Whether a failure is (or was caused by) a container that could not be set up. */
+export function isContainerSetupFailure(error: unknown): boolean {
+  return chain(error).some((link) => link instanceof ContainerSetupError);
+}

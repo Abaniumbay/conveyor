@@ -12,7 +12,9 @@ import type { ConveyorConfig } from "../../src/config/load";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { CodeHost } from "../../src/codehost/types";
 import { ConveyorStore } from "../../src/db/store";
-import type { SteeringRunInput } from "../../src/harness/types";
+import type { Harness, SteeringRunInput } from "../../src/harness/types";
+import { claudeCodeProfile } from "../../src/plugins/claude-code/profile";
+import { codexProfile } from "../../src/plugins/codex/profile";
 import { githubPlugins } from "./plugins";
 import { DEFAULT_CI_TYPE } from "../../src/core/plugins";
 import { z } from "zod";
@@ -71,6 +73,15 @@ export const ciRun = (name: string, state: CiRun["state"], over: Partial<CiRun> 
   id: `id-${name}`, name, state, url: `https://ci.example.com/${name}`, canRerun: true, hasLog: true, ...over,
 });
 
+/** A harness whose stop-explanation run ends without recording an explanation (a failed run that is not a setup failure). */
+function explanationHarness(profile: Harness["profile"]): Harness {
+  return {
+    id: profile.name, capabilities: { sessionResume: false }, profile,
+    run: async () => ({ sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, durationMs: 1, exitCode: 0, stderr: "", stageResult: { outcome: "failure", summary: "no explanation", reason: "no explanation" } }) as never,
+    steer: async () => { throw new Error("the recovery world scripts the Operator's chat runs"); },
+  };
+}
+
 export interface RunContext {
   input: SteeringRunInput;
   /** Which agent's runner this run is on. */
@@ -117,7 +128,8 @@ function recoveryConfig(root: string, options: RecoveryOptions): ConveyorConfig 
     hash: "config-hash", root,
     settings: {
       database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), workspaces: path.join(root, "worktrees"), artifacts: path.join(root, "artifacts"), interruptGraceMs: 100, labelPrefix: "conveyor",
-      ...(options.execution ? { image: { reference: "example.com/agent:1", pull: "missing" } } : {}),
+      // The Operator's runs start in a container of the root image; the stop-explanation runs of this world end on their stub harness below.
+      containerRuntime: { engine: "podman" }, image: { reference: "example.com/agent:1", pull: "missing" },
       retention: { runHistoryMs: null, artifactsMs: null }, retries: { minBackoff: options.backoff ?? 5, maxBackoff: (options.backoff ?? 5) * 4, infrastructureAttempts: 3, usageLimitAttempts: 3 },
     },
     web: {
@@ -244,7 +256,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     return new ConveyorService(config, forStore, github as never, {
       plugins,
       ...(options.clock ? { clock: options.clock } : {}),
-      ...(options.harnesses ? { harnesses: options.harnesses } : {}),
+      harnesses: options.harnesses ?? { codex: explanationHarness(codexProfile), "claude-code": explanationHarness(claudeCodeProfile) },
       ...(options.execution ? { execution: options.execution } : {}),
       codeHosts: new CodeHostRegistry().register("github", host),
       ...(options.realOperator ? {} : { steering: async (input: SteeringRunInput) => {

@@ -75,7 +75,7 @@ export type AccountStore = Pick<ConveyorStore,
   | "dashboardAccounts" | "dashboardAccountById" | "dashboardAccountByUsername"
   | "seedDashboardSuperuser" | "createDashboardUser" | "changeDashboardPassword" | "changeDashboardAvatar" | "deleteDashboardAccount"
   | "getPushPreferences" | "setPushPreferences" | "putPushSubscription" | "deletePushSubscription" | "deletePushSubscriptions"
-  | "listPushSubscriptions" | "recordPushEvent" | "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications" | "pendingPushEvents" | "pushEventText" | "pushEventSubscriptions" | "claimPushDelivery"
+  | "listPushSubscriptions" | "recordPushEvent" | "releaseWithheldStoppedNotifications" | "dropWithheldStoppedNotifications" | "withholdStoppedNotifications" | "pendingPushEvents" | "pushEventText" | "reportOperatorSetupFailure" | "pushEventSubscriptions" | "claimPushDelivery"
   | "createOperatorMcpToken" | "listOperatorMcpTokens" | "revokeOperatorMcpToken" | "operatorMcpTokenIsActive"
 >;
 

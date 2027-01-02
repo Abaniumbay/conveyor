@@ -23,6 +23,14 @@ describe("documentation of the runs that start in containers on the coordinator"
     expect(text).toContain("its container removed by name");
   });
 
+  test("AC-7.1: the configuration guide says which folders web.steering.workspace must not contain and that config check and doctor report them", async () => {
+    const text = await read("docs/configuration.md");
+    const start = text.indexOf("`web.steering.workspace` is the folder the Operator works in");
+    expect(start).toBeGreaterThan(0);
+    const section = text.slice(start, text.indexOf("\n\n", start));
+    for (const phrase of ["web.steering.workspace", "must not contain", "Conveyor home", "state", "artifacts", "home folder", "conveyor config check", "conveyor doctor"]) expect(section).toContain(phrase);
+  });
+
   test("AC-9.1: the operations guide lists the requirement, what doctor reports and the upgrade step", async () => {
     const text = await read("docs/operations.md");
     expect(text).toContain("Docker or Podman, set as `settings.containerRuntime`");

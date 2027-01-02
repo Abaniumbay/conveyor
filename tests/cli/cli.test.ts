@@ -2717,6 +2717,32 @@ describe("config check names the runs that need a container runtime or image", (
     expect(JSON.parse(fixed.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
   }, 120_000);
 
+  test("AC-1.1: a working folder that holds the Conveyor home fails the check naming the setting, the folder and the location; a clean or missing one passes", async () => {
+    const root = await nativeHome([STAGE], { app: { folder: await temporary() } });
+    const entry = path.join(root, "config/conveyor.yaml");
+    const original = (await readFile(entry, "utf8")).replace("settings:\n", "settings:\n  containerRuntime: { engine: podman }\n");
+    const within = async (workspace: string) => writeFile(entry, original.replace("web:\n", `web:\n  steering: { agent: omid, workspace: ${workspace} }\n`));
+    const holder = path.dirname(root);
+    await within(holder);
+    const text = await cli("config", "check", "--home", root);
+    const json = await cli("config", "check", "--json", "--home", root);
+    expect(text.code).toBe(EXIT.config);
+    expect(text.out).not.toContain("Configuration is valid");
+    expect(text.err).toContain("Error: web.steering.workspace");
+    expect(text.err).toContain(`the working folder ${holder} would expose the protected service location ${root}`);
+    const report = JSON.parse(json.out) as { valid: boolean; coordinatorContainerErrors: string[] };
+    expect(json.code).toBe(EXIT.config);
+    expect(report.valid).toBe(false);
+    expect(report.coordinatorContainerErrors).toEqual([expect.stringContaining(`web.steering.workspace: the working folder ${holder}`)]);
+
+    for (const workspace of [await temporary(), "/tmp/steering"]) {
+      await within(workspace);
+      const fixed = await cli("config", "check", "--json", "--home", root);
+      expect(fixed.code).toBe(EXIT.ok);
+      expect(JSON.parse(fixed.out)).toMatchObject({ valid: true, coordinatorContainerErrors: [] });
+    }
+  }, 120_000);
+
   test("AC-6.1: with a runtime and an image every run has its container and the check is valid", async () => {
     const root = await baseTestsHome(["containerRuntime: { engine: podman }", "image: { reference: example.com/app:1 }"]);
     const json = await cli("config", "check", "--json", "--home", root);

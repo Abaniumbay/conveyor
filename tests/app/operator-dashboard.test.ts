@@ -1,3 +1,4 @@
+import { ContainerSetupError } from "../../src/isolation/agent-container";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,7 +25,7 @@ const USAGE = { inputTokens: 1, outputTokens: 1, cachedTokens: 0, amount: 0, cur
 /** A harness of the given runner type that cannot run the Operator (no `steer`), standing for Pi. */
 const withoutSteer: Harness = { id: "pi", capabilities: { sessionResume: false } as Harness["capabilities"], profile: { ...codexProfile, name: "Pi" }, run: async () => { throw new Error("not an agent turn"); } };
 
-async function fixture(options: { runner?: { type: string; command: string } | null; harness?: Harness | null; steering?: (() => Promise<never>) | undefined }) {
+async function fixture(options: { runner?: { type: string; command: string } | null; harness?: Harness | null; steering?: (() => Promise<unknown>) | undefined }) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-operator-dashboard-"));
   directories.push(root);
   const instructions = path.join(root, "operator.md");
@@ -41,7 +42,7 @@ async function fixture(options: { runner?: { type: string; command: string } | n
     pipelines: {}, repositories: {}, sources: {}, checks: {}, ci: {},
   } as unknown as ConveyorConfig;
   const harnesses = options.harness === null ? {} : { [runner?.type ?? "claude-code"]: options.harness ?? claudeCodeHarness };
-  const service = new ConveyorService(config, store, {} as never, { harnesses, ...(options.steering ? { steering: options.steering } : {}) });
+  const service = new ConveyorService(config, store, {} as never, { harnesses, ...(options.steering ? { steering: options.steering as never } : {}) });
   // The open Operator chat, as a superuser sees it with what /api/v1/views/operator returns.
   const panel = (): string => {
     const steering = dashboardViews(service).steeringView(null);
@@ -131,6 +132,26 @@ describe("the Operator chat after a failed run", () => {
     run(f, "three", "scheduled", "interrupted", "interrupted");
     expect(f.model().latestFailure).toBeNull();
     expect(f.panel()).not.toContain("The latest Operator run failed:");
+    await f.service.close();
+  });
+});
+
+describe("the Operator chat when an Operator run cannot set up its container", () => {
+  const SETUP = "the working folder /h would expose the protected service location /h/.conveyor";
+
+  test("AC-4.1: the dashboard says the Operator cannot work with the setup error, until an Operator run starts (even one that then fails otherwise)", async () => {
+    const outcomes = [new ContainerSetupError(SETUP), new Error("model exploded"), null];
+    const f = await fixture({ steering: async () => { const next = outcomes.shift(); if (next) throw next; return { summary: "Done", sessionId: null, exitCode: 0, usage: USAGE, durationMs: 1 }; } });
+    await f.service.waitForSteeringRun(await f.service.startSteering("Check the board"));
+    expect(f.model().problem).toContain(SETUP);
+    expect(f.panel()).toContain("The Operator cannot work.");
+    expect(f.panel()).toContain(SETUP);
+    await f.service.waitForSteeringRun(await f.service.startSteering("Check again"));
+    expect(f.model().problem).toBeNull();
+    expect(f.model().latestFailure).toBe("model exploded");
+    expect(f.panel()).not.toContain("The Operator cannot work.");
+    await f.service.waitForSteeringRun(await f.service.startSteering("And again"));
+    expect(f.model().problem).toBeNull();
     await f.service.close();
   });
 });

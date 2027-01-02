@@ -260,6 +260,10 @@ A read after deletion goes to GitHub like any other miss. `conveyor cleanup` rep
 GitHub entries it deleted (or, with `--dry-run`, would delete); deletion is in batches of at most 1,000
 rows per transaction. Reports do not read the mirror and are unchanged.
 
+## The Operator's working folder
+
+`web.steering.workspace` is the folder the Operator works in. It runs in a container, and a container refuses a working folder that holds service state, so it must not contain the Conveyor home, the state and artifacts roots (the database, logs, workspaces and artifacts folders), the configuration root or the other protected service locations (credential and runner-state folders). The service user's home folder holds the Conveyor home, so it is not a valid working folder either; use a folder of its own. A folder that lies inside a protected location, or does not exist yet, is not refused by `conveyor config check`. `conveyor config check` and `conveyor doctor` report a folder that contains a protected location, naming `web.steering.workspace`, the folder and the location, by the same rule a run of the Operator applies when it starts. `conveyor doctor` also reports a folder that does not exist and a harness command (`runners.<name>.command`) that is not installed, not an executable file or lies in a protected location. When an Operator run cannot start for such a reason, the dashboard says the Operator cannot work, with the setup error, the owner gets one push notification until an Operator run starts again, and recovery hands a stop to the owner at once.
+
 ## Periodic Operator checks
 
 `web.steering.periodic.interval` opts the configured Operator into periodic checks.

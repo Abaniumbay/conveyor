@@ -28,6 +28,7 @@ import { deployGateOf, deployRunFailed, deployRunsOf } from "./recovery-deploy";
 import { failuresFromLog } from "./flaky";
 import { latestStop, latestStopReason } from "./item-history";
 import { isUsageLimitError } from "./retry-policy";
+import { isContainerSetupFailure } from "./stop-cause";
 import type { Clock } from "./clock";
 
 /** How many unresolved attempts an item may spend on one cause. */
@@ -370,6 +371,10 @@ export class Recovery {
     if (fallback && fallback !== run.agentId && !run.fellBack && this.#deps.agentUsable(fallback)) {
       run.fellBack = true;
       run.agentId = fallback;
+    } else if (isContainerSetupFailure(error)) {
+      // A container that cannot be set up is the same on every try: the owner gets the stop now, with the setup error.
+      await this.#giveUp(issue, stopId, `Operator unavailable: ${message}`);
+      return false;
     } else {
       const { minBackoff, maxBackoff } = config.settings.retries;
       const delay = Math.min(maxBackoff, minBackoff * 2 ** Math.min(run.failures - 1, 30));

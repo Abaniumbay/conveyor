@@ -10,7 +10,7 @@ import path from "node:path";
 
 import type { ConveyorConfig } from "../config/load";
 import { STOPPED_ISSUE_STATES } from "../core/issue-state";
-import type { ConversationStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
+import type { AccountStore, ConversationStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
 import type { StoredIssue } from "../db/store";
 import type { EgressInput } from "../isolation/run-network";
 import type { Harness, SteeringRunInput, SteeringRunResult } from "../harness/types";
@@ -27,8 +27,9 @@ import type { ScopedMcpLease } from "./runtime";
 import { isHarnessRunner, type HarnessRunnerConfig } from "../config/schema";
 import { operatorEgress } from "../isolation/agent-egress";
 import { coordinatorContainer, mcpContextFile } from "../isolation/coordinator-container";
-import type { AgentContainer } from "../isolation/agent-container";
+import { ContainerSetupError, type AgentContainer } from "../isolation/agent-container";
 import { harnessProblem, operatorProblem } from "./operator-problem";
+import { isContainerSetupFailure } from "./stop-cause";
 import type { Clock } from "./clock";
 
 /** The prompt of a stop-explanation run: the Operator's instructions, its tools, and what the explanation must hold. */
@@ -82,7 +83,8 @@ export interface SteeringDeps {
   store: Pick<ItemStore, "getIssue" | "listIssues" | "listDependencies" | "repositoryPause">
     & Pick<JournalStore, "executions" | "getStageState" | "listStageTransitions" | "currentStopId" | "stopExplanations">
     & Pick<RunLogStore, "createRun" | "appendRunEvent" | "finishRun" | "getRun" | "listActiveIssueRuns" | "listIssueRuns" | "listIssueRunsPage" | "listRunEventsPage">
-    & Pick<ConversationStore, "getQuestion" | "listConversationMessages">;
+    & Pick<ConversationStore, "getQuestion" | "listConversationMessages">
+    & Pick<AccountStore, "reportOperatorSetupFailure">;
   source: Pick<ItemReader, "getIssue">;
   /** Agent harnesses by runner type. */
   harnesses: Record<string, Harness>;
@@ -128,6 +130,10 @@ export class Steering {
   readonly #scheduledChecks = new Map<string, ScheduledOperatorCheck>();
   /** Autonomous stop recovery, when the service has it. */
   #recovery: RecoveryHook | undefined;
+  /** The setup error of the last Operator run that could not start, until an Operator run starts again. */
+  #setupFailure: string | null = null;
+  /** How many setup failures were seen; a run that began before the latest one must not clear it. */
+  #setupFailures = 0;
 
   constructor(deps: SteeringDeps) {
     this.#deps = deps;
@@ -164,8 +170,9 @@ export class Steering {
     this.#active.set(input.runId, controller);
     // The recovery window bounds the invocation: a run still going at its end is interrupted.
     const timer = this.#deps.clock.setTimeout(() => controller.abort(), Math.max(0, input.deadline - this.#deps.clock.now()));
+    let setup = false;
     try {
-      await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, "recovery");
+      setup = await this.#execute(input.runId, input.prompt, input.agentId, { ...agent, tasks: [...input.tools] }, runner, config.web!.steering!.workspace, controller.signal, "recovery");
     } finally {
       this.#deps.clock.clearTimeout(timer);
       this.#active.delete(input.runId);
@@ -173,19 +180,43 @@ export class Steering {
     const run = store.getRun(input.runId);
     if (run?.status !== "succeeded") {
       const reason = (run?.result as { reason?: string } | null)?.reason ?? `the recovery run ${run?.status ?? "ended"}`;
-      throw new Error(reason);
+      // The recovery hands the stop over at once for a container that cannot be set up: trying again changes nothing.
+      throw setup ? new ContainerSetupError(reason) : new Error(reason);
     }
   }
 
   /** Whether the agent can run recovery: it exists and its harness can run the Operator. */
   agentUsable(agentId: string): boolean {
-    return this.operatorProblem(agentId) === null;
+    return this.#configurationProblem(agentId) === null;
   }
 
-  /** Why the agent cannot run the Operator, or null when it can. */
+  /** Why the agent cannot run the Operator (its configuration, or the setup error of the last Operator run that could not start), or null when it can. */
   operatorProblem(agentId: string): { reason: string; runnerType: string | null } | null {
+    return this.#configurationProblem(agentId) ?? (this.#setupFailure === null ? null : { reason: this.#setupFailure, runnerType: null });
+  }
+
+  #configurationProblem(agentId: string): { reason: string; runnerType: string | null } | null {
     if (this.#deps.runSteering) return this.#deps.config.agents[agentId] ? null : operatorProblem(this.#deps.config, this.#deps.harnesses, agentId);
     return operatorProblem(this.#deps.config, this.#deps.harnesses, agentId);
+  }
+
+  /**
+   * Records how an Operator run ended. A container that could not be set up is the state "the Operator cannot work" (told to the
+   * owner once, when it begins); any other end means the run started, which ends the state.
+   */
+  #noteOperatorRun(error: unknown, began: number): boolean {
+    if (error === null || !isContainerSetupFailure(error)) {
+      // A run that began before the latest setup failure is not a run that started after it.
+      if (this.#setupFailures === began) this.#setupFailure = null;
+      return false;
+    }
+    this.#setupFailures += 1;
+    const reason = error instanceof Error ? error.message : String(error);
+    if (this.#setupFailure === null) {
+      try { this.#deps.store.reportOperatorSetupFailure(reason); } catch (failure) { log.warn("Could not report that the Operator cannot work", {}, failure); }
+    }
+    this.#setupFailure = reason;
+    return true;
   }
 
   /** How many steering runs (a person's or a scheduled check) are running. */
@@ -295,7 +326,7 @@ export class Steering {
       "You may answer only an open target question when its answer is unambiguous and you quote the current issue, acceptance criteria, or recorded conversation evidence.",
       "For every inspected target you cannot safely retry or answer, use the outcome-reporting tool to record why it remains stopped. Do not move backlog items, inspect or act on unrelated items, or make up owner preferences.",
     ].join("\n");
-    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, "scheduled")
+    const completion = this.#execute(runId, prompt, steering.agent, { ...agent, tasks: allowed }, runner, steering.workspace, controller.signal, "scheduled").then(() => undefined)
       .finally(() => {
         const check = this.#scheduledChecks.get(runId);
         const run = store.getRun(runId);
@@ -359,7 +390,7 @@ export class Steering {
     store.appendRunEvent(runId, "user", { text: request });
     const controller = new AbortController();
     this.#active.set(runId, controller);
-    const completion = this.#execute(runId, request, steering.agent, agent, runner, steering.workspace, controller.signal)
+    const completion = this.#execute(runId, request, steering.agent, agent, runner, steering.workspace, controller.signal).then(() => undefined)
       .finally(() => {
         this.#active.delete(runId);
         this.#completions.delete(runId);
@@ -407,6 +438,7 @@ export class Steering {
     const { config, store } = this.#deps;
     const timeoutMs = this.#deps.stopSummaryTimeoutMs;
     const started = performance.now();
+    const began = this.#setupFailures;
     store.createRun({
       id: runId, issueId, stageId: "steering", attempt: 1, kind: "steering", status: "running",
       configHash: config.hash, startedAt: new Date().toISOString(),
@@ -455,6 +487,7 @@ export class Steering {
         signal: controller.signal,
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
       });
+      this.#noteOperatorRun(null, began);
       sessionId = result.sessionId;
       usage = result.usage;
       if (result.stageResult.outcome === "failure") {
@@ -463,6 +496,7 @@ export class Steering {
         failure = { kind: "failed", reason: "The run finished without recording an explanation for the stop." };
       }
     } catch (error) {
+      this.#noteOperatorRun(error, began);
       const message = error instanceof Error ? error.message : String(error);
       failure = timedOut || /timed out/i.test(message)
         ? { kind: "timeout", reason: `The stop-summary run timed out after ${timeoutMs}ms.` }
@@ -532,10 +566,12 @@ export class Steering {
     workspace: string,
     signal: AbortSignal,
     role: "chat" | "scheduled" | "recovery" = "chat",
-  ): Promise<void> {
+  ): Promise<boolean> {
     const { config, store } = this.#deps;
     const started = performance.now();
+    const began = this.#setupFailures;
     let lease: ScopedMcpLease | null = null;
+    let setup = false;
     try {
       const steer = this.#runner(runner.type);
       // A service given its own Operator runner may have no harness for the type; its guidance is then the neutral one.
@@ -569,6 +605,7 @@ export class Steering {
         interruptGraceMs: config.settings.interruptGraceMs,
         signal,
       });
+      this.#noteOperatorRun(null, began);
       store.appendRunEvent(runId, "report", { text: result.summary });
       store.finishRun(runId, {
         status: "succeeded",
@@ -584,6 +621,7 @@ export class Steering {
         },
       });
     } catch (error) {
+      setup = this.#noteOperatorRun(error, began);
       const message = error instanceof Error ? error.message : String(error);
       store.appendRunEvent(runId, "error", { text: message });
       store.finishRun(runId, {
@@ -604,6 +642,7 @@ export class Steering {
     } finally {
       await lease?.close();
     }
+    return setup;
   }
 
   async #scheduledAnswerQuestion(runId: string, questionId: string, answer: string, evidence: string): Promise<void> {
