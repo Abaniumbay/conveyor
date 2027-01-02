@@ -109,7 +109,31 @@ const reportFigures = (row: { delivered: number; inputTokens: number; outputToke
 
 describe("the 30-day repository figures", () => {
   const compare = (store: ConveyorStore, now: Date) => {
-    const summaries = buildRepositorySummaries({ store, config, now }).repositories;
+    const since = at(now.getTime() - 30 * DAY);
+    const queries = store.reports() as unknown as Record<string, (...args: unknown[]) => unknown>;
+    const originals = new Map<string, (...args: unknown[]) => unknown>();
+    const older: string[] = [];
+    for (const name of Object.getOwnPropertyNames(Object.getPrototypeOf(queries)).filter((key) => key !== "constructor")) {
+      const original = queries[name]!;
+      originals.set(name, original);
+      queries[name] = (...args: unknown[]) => {
+        const rows = original.apply(queries, args);
+        for (const row of Array.isArray(rows) ? (rows as Array<Record<string, string | null | undefined>>) : []) {
+          const stamp = row.started_at ?? row.created_at ?? row.pending_since;
+          // A run counts wholly before the window when it also finished before it; a transition or wait by its own stamp.
+          if (stamp && stamp < since && (row.started_at === undefined || (row.finished_at ?? "9") < since)) older.push(`${name}:${stamp}`);
+        }
+        return rows;
+      };
+    }
+    let summaries;
+    try {
+      summaries = buildRepositorySummaries({ store, config, now }).repositories;
+    } finally {
+      for (const [name, original] of originals) queries[name] = original;
+    }
+    // The build reads no run, transition or wait that lies wholly before the window.
+    expect(older).toEqual([]);
     const report = buildReport({ store, config, period: "30d", repository: null, now });
     for (const summary of summaries) expect(figures(summary)).toEqual(reportFigures(report.byRepository.find((row) => row.id === summary.id)));
     return Object.fromEntries(summaries.map((summary) => [summary.id, summary.report30d]));
