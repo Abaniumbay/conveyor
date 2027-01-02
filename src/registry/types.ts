@@ -31,6 +31,8 @@ export interface PackageRegistry {
    * prereleases only when asked for. Reads the registry afresh; throws when it could not be asked.
    */
   latestVersions(input: { name: string; includePrereleases: boolean; count: number }): Promise<PackageVersionsResult>;
+  /** When one published version of a package was published, as the registry dates it; null when the registry has no such version or gives no date. Throws when it could not be asked. */
+  publishedAt(input: { name: string; version: string }): Promise<string | null>;
 }
 
 /** A tag of a public image, as the registry that holds it names both. */

@@ -61,6 +61,13 @@ function registry<V>({ url, answer: schema, order, page }: RegistryDefinition<V>
         .map(({ version, published }): PackageVersion => ({ version, url: page(name, encodeURIComponent(version)), ...publishDate(published) }));
       return { found: true, versions };
     },
+    async publishedAt({ name, version }) {
+      const answer = await getJson(request, url(name));
+      if (answer.kind !== "json") return null;
+      const listed = schema.safeParse(answer.body);
+      const entry = listed.success ? listed.data.find((candidate) => candidate.version === version) : undefined;
+      return entry === undefined ? null : publishDate(entry.published).publishedAt ?? null;
+    },
   };
 }
 

@@ -259,6 +259,23 @@ describe("run, conversation and review events", () => {
     expect(types(() => gates.setBoardApprovalRequirement({ issueId: ISSUE, stageId: "review", changedAt: "2026-10-17T00:00:00Z", required: true }))).toEqual(["gate.boardApprovalChanged"]);
     expect(types(() => gates.approveBoard({ issueId: ISSUE, stageId: "review", stageEpoch: 1, attempt: 1, accountId: "a", accountName: "A", approvedAt: "2026-10-17T00:00:00Z" }))).toEqual(["gate.boardApproved"]);
   });
+  test("an Operator decision is recorded once, corrected once, and a handover once", async () => {
+    const { store, during, types } = await world();
+    const decisions = store.operatorDecisions();
+    const input = { key: "answer:q1", issueId: ISSUE, kind: "answer" as const, ref: "q1", stageId: "review", subject: "Which track?", choice: "beta", reason: "The plan says beta", createdAt: "2026-10-17T00:00:00Z" };
+    const recorded = during(() => { expect(decisions.record(input)).toBe(true); });
+    expect(recorded.map((event) => event.type)).toEqual(["operator.decisionRecorded"]);
+    expect(JSON.stringify(recorded[0]!.payload)).not.toContain("beta");
+    expect(types(() => { expect(decisions.record(input)).toBe(false); })).toEqual([]);
+    expect(decisions.list()).toHaveLength(1);
+    const id = decisions.list()[0]!.id;
+    expect(types(() => { decisions.markCorrected(id, "changed", "2026-10-17T00:01:00Z"); })).toEqual(["operator.decisionCorrected"]);
+    expect(types(() => { decisions.markCorrected(id, "changed", "2026-10-17T00:02:00Z"); })).toEqual([]);
+    const question = store.openQuestion({ issueId: ISSUE, runId: null, prompt: "Which track?", reason: "r", options: ["stable", "beta"] });
+    const handover = { issueId: ISSUE, questionId: question.id, category: "deleting data", recommended: "stable", reason: "r", createdAt: "2026-10-17T00:00:00Z" };
+    expect(types(() => { decisions.recordHandover(handover); })).toEqual(["operator.questionHandedOver"]);
+    expect(types(() => { decisions.recordHandover(handover); })).toEqual([]);
+  });
   test("an unchanged board approval requirement records nothing", async () => {
     const { store, types } = await world();
     const gates = new ManualGateApprovals(store.sqlite());
