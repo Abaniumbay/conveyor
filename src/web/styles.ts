@@ -285,6 +285,7 @@ html[data-filters=closed] [data-board-filters] .fold-body{grid-template-rows:0fr
 .needs-you-card--running{--tone:var(--run)}
 .needs-you-kind--running,.header-popover .needs-you-kind--running{border-color:var(--run);background:color-mix(in srgb,var(--run) 14%,var(--panel));color:var(--run-text)}
 .needs-you-reason strong{color:var(--ink);font-weight:500}
+.group-items{display:grid;gap:.45rem;margin:.6rem 0;padding:0;list-style:none}.group-item{display:grid;gap:.15rem;min-width:0;padding:.45rem .6rem;border:1px solid var(--line);border-left:4px solid var(--signal);border-radius:8px;font-size:var(--text-sm)}.group-item-title{font-weight:600;overflow-wrap:anywhere}.group-item-detail,.group-item-result{color:var(--steel);overflow-wrap:anywhere}.group-results{display:grid;gap:.2rem;margin:.6rem 0 0;padding:0;list-style:none;font-size:var(--text-sm)}.group-results:empty{display:none}.needs-you-group .needs-you-answer-form{margin-top:.6rem}.needs-you-group .needs-you-answer-form textarea{width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;padding:.4rem .6rem;font:inherit}
 .account-menu{position:relative;flex:none;font-size:var(--text-sm)}
 .account-menu>summary{display:flex;align-items:center;justify-content:center;width:2.25rem;height:2.25rem;border-radius:50%;list-style:none;cursor:pointer}
 .account-menu>summary::-webkit-details-marker{display:none}

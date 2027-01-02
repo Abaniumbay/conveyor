@@ -29,7 +29,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { itemDescription, testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, OperatorDecisionViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, GroupViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, OperatorDecisionViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -663,7 +663,7 @@ export class DashboardViews {
       issue.labels.includes(this.#config.labels.enrollment) &&
       (issue.sourceState !== "closed" ||
         (remainsInWorkflow(issue) && this.#store.hasMergedPullRequest(issue.id)));
-    const questions: QuestionViewModel[] = openQuestions.flatMap((question) => {
+    const allQuestions: QuestionViewModel[] = openQuestions.flatMap((question) => {
       const issue = byId.get(question.issueId);
       if (!issue || !awaitsOwner(issue)) return [];
       const options = questionOptions(question.options);
@@ -683,6 +683,24 @@ export class DashboardViews {
         ...(handover ? { handover: { category: handover.category, recommended: handover.recommended, reason: handover.reason } } : {}),
       }];
     });
+    // Questions and stops the Operator grouped under one cause are one entry; their items have none of their own in Needs you.
+    const groups: GroupViewModel[] = this.#store.operatorGroups().list().flatMap((group) => {
+      const items = group.members.flatMap((member): GroupViewModel["items"] => {
+        const issue = byId.get(member.issueId);
+        if (!issue || !awaitsOwner(issue)) return [];
+        const question = member.kind === "question" ? allQuestions.find((candidate) => candidate.id === member.ref) : undefined;
+        return [{
+          issueId: issue.id, repository: issue.repositoryId, repositoryColor: repositoryColors.get(issue.repositoryId) ?? 1, number: issue.sourceNumber, title: issue.title,
+          kind: member.kind, detail: question ? question.prompt : this.#sources.latestStopReason(issue.id), result: member.lastResult,
+        }];
+      });
+      if (items.length === 0) return [];
+      const grouped = group.members.flatMap((member) => allQuestions.filter((question) => member.kind === "question" && question.id === member.ref));
+      const options = [...new Map(grouped.flatMap((question) => question.options).map((option) => [option.id, option])).values()];
+      return [{ id: group.id, cause: group.cause, items, options, allowFreeText: grouped.some((question) => question.allowFreeText), hasQuestions: items.some((item) => item.kind === "question"), hasStops: items.some((item) => item.kind === "stop") }];
+    });
+    const groupedIssues = new Set(groups.flatMap((group) => group.items.map((item) => item.issueId)));
+    const questions = allQuestions.filter((question) => !groupedIssues.has(question.issueId));
     const total = this.#store.costSummary();
     const stageCosts = this.#store.costSummaryByStage();
     const steering = this.steeringView(pagination.runId);
@@ -765,13 +783,15 @@ export class DashboardViews {
         (issue) => card(issue, { reason: labelProblem(issue) }),
       ),
       questions,
+      groups,
       needsYou: workflowIssues
         .filter((issue) => ["blocked", "error", "needs-input", "needs-intervention", "rejected"].includes(issue.projectedState ?? "") ||
           this.#sources.manualGateViews(issue).some((gate) => gate.waiting) ||
           longSourceWait(issue, stageStateFor(issue.id), renderedAt) !== null)
         .filter(awaitsOwner)
+        .filter((issue) => !groupedIssues.has(issue.id))
         .map((issue) => card(issue))
-        .concat(attentionIssues.filter(awaitsOwner).map((issue) => card(issue, { reason: labelProblem(issue) }))),
+        .concat(attentionIssues.filter(awaitsOwner).filter((issue) => !groupedIssues.has(issue.id)).map((issue) => card(issue, { reason: labelProblem(issue) }))),
       systemWarnings: [
         ...(outage ? [githubOutageLine({ since: outage.since, waiting: outage.waitingItems.length })] : []),
         ...this.#sources.harnessLogins().map(harnessLoginLine),

@@ -21,7 +21,7 @@ export type DashboardStore =
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"
     | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listHarnessRunEvents">
-  & Pick<ConversationStore, "listOpenQuestions" | "getQuestion" | "listConversationMessages" | "latestConversationMessageIds">
+  & Pick<ConversationStore, "listOpenQuestions" | "operatorGroups" | "getQuestion" | "listConversationMessages" | "latestConversationMessageIds">
   & Pick<AccountStore, "dashboardAccountByUsername">
   & WorkerStore
   & Pick<DatabaseStore, "dashboardRevision">;

@@ -647,6 +647,32 @@ export interface QuestionViewModel {
   handover?: { category: string; recommended: string; reason: string };
 }
 
+/** One item of a group of questions and stops with one cause. */
+export interface GroupItemViewModel {
+  issueId: string;
+  repository: string;
+  repositoryColor: number;
+  number: number;
+  title: string;
+  kind: "question" | "stop";
+  /** The question's prompt, or the stop's reason. */
+  detail: string | null;
+  /** What the owner's last answer or retry of the group did for this item. */
+  result: string | null;
+}
+
+/** Questions and stops the Operator found to share one cause: one Needs you entry the owner answers or retries once. */
+export interface GroupViewModel {
+  id: string;
+  cause: string;
+  items: readonly GroupItemViewModel[];
+  /** The options of the group's questions (each once), and whether any of them takes free text. */
+  options: readonly { id: string; label: string; description?: string }[];
+  allowFreeText: boolean;
+  hasQuestions: boolean;
+  hasStops: boolean;
+}
+
 export interface DashboardViewModel {
   title: string;
   project: string;
@@ -683,6 +709,8 @@ export interface DashboardViewModel {
   done: StageColumnViewModel;
   attention: StageColumnViewModel;
   questions: readonly QuestionViewModel[];
+  /** Groups of questions and stops with one cause; their items are not in `questions` or `needsYou`. */
+  groups?: readonly GroupViewModel[];
   needsYou: readonly IssueCardViewModel[];
   systemWarnings: readonly string[];
   /** Durable, provider-free repository summaries used by Board and repository views. */
