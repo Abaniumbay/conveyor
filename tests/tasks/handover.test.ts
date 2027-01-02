@@ -127,6 +127,17 @@ describe("handover", () => {
     expect(await plain.build()).not.toHaveProperty("noSplit");
   });
 
+  test("AC-4.3: a finding closed as won't fix is not an open finding of the handover", async () => {
+    const w = await setup({ changeHead: "head-2" });
+    const findings = new ReviewFindings(w.store.sqlite());
+    const open = findings.create({ issueId: "i1", runId: null, author: "reviewer", headSha: "head-1", body: "Open one" });
+    const advisory = findings.create({ issueId: "i1", runId: null, author: "reviewer", headSha: "head-1", body: "Advisory", priority: "P3" });
+    findings.wontFix("i1", advisory.id, "conveyor");
+    expect((await w.build()).openFindings).toMatchObject({ count: 1, items: [{ id: open.id }] });
+    findings.resolve("i1", open.id, "kaveh");
+    expect((await w.build()).openFindings).toMatchObject({ count: 0, items: [], note: "There are no open review findings." });
+  });
+
   test("shows todos, only open findings, the change and CI for the current head", async () => {
     const w = await setup({ changeHead: "head-2" });
     new ItemTodos(w.store.sqlite()).set("i1", [

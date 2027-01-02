@@ -224,8 +224,8 @@ export interface CodeHost extends Partial<DeployReads> {
     message: string;
   }): Promise<void>;
   /**
-   * Shows a finding that did not block the review as not fixed, and settles its thread: `message` as a reply on an inline
-   * comment (whose thread is then resolved) or as the heading of a managed comment. The finding itself stays open in Conveyor.
+   * Shows a finding that did not block the review as won't fix, and settles its thread: `message` as a reply on an inline
+   * comment (whose thread is then resolved) or as the heading of a managed comment. The finding is already closed as won't fix in Conveyor.
    * Safe to repeat: a reply already there is not posted again, a resolved thread is not resolved again. A thread with a counted reply nobody answered is left as it is and the call throws, so that reply still blocks.
    */
   projectAdvisoryFinding(input: {

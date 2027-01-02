@@ -44,13 +44,16 @@ export const threadIsOpen = (thread: ReviewThreadEvidence): boolean => thread.co
  * Applying it again, or to a context saved before the bound existed, changes nothing but the counts.
  */
 export function boundReviewHistory<T extends Pick<ChangeContext, "findings" | "closedFindings" | "reviewThreads">>(change: T): T & { closedFindings: NonNullable<ChangeContext["closedFindings"]> } {
-  const closedFindings = { resolved: 0, dismissed: 0, withdrawn: 0, ...change.closedFindings };
+  const closedFindings = { resolved: 0, dismissed: 0, withdrawn: 0, wontfix: 0, ...change.closedFindings };
   const findings = change.findings.filter((finding) => {
     if (finding.state === "open") return true;
     closedFindings[finding.state] += 1;
     return false;
   });
-  const threads = change.reviewThreads.threads.filter(threadIsOpen);
+  // The thread of a finding closed as won't fix waits for its reply's retry without blocking; a person's new comment keeps it.
+  const wontFix = new Set(change.findings.filter((finding) => finding.state === "wontfix").map((finding) => finding.id));
+  const threads = change.reviewThreads.threads.filter((thread) => threadIsOpen(thread)
+    && !(thread.findingId !== undefined && wontFix.has(thread.findingId) && !thread.unanswered && !thread.newComment));
   const settledThreads = (change.reviewThreads.settledThreads ?? 0) + change.reviewThreads.threads.length - threads.length;
   return { ...change, findings, closedFindings, reviewThreads: { ...change.reviewThreads, threads, settledThreads } };
 }

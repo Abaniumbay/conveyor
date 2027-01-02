@@ -172,18 +172,20 @@ describe("review rounds and the priority policy through a whole delivery", () =>
     expect(w.host.merges).toHaveLength(0);
   });
 
-  test("AC-23.1: a lone P2 no longer blocks from round 4, and stays open", async () => {
+  test("AC-23.1: a lone P2 no longer blocks from round 4, and is closed as won't fix", async () => {
     const w = await start({ rounds: [[P1], [P1], [P1], [P2]] });
     await driveReviews(w, 4);
     expect(outcomes(w).at(-1)).toBe("merge");
-    expect(open(w).map((finding) => [finding.priority, finding.state])).toEqual([["P2", "open"]]);
+    expect(open(w)).toEqual([]);
+    expect(findingsOf(w).filter((finding) => finding.priority === "P2").map((finding) => finding.state)).toEqual(["wontfix"]);
   });
 
   test("AC-24.1: a lone P3 never blocks, even in round 1", async () => {
     const w = await start({ rounds: [[P3]] });
     await driveReviews(w, 1);
     expect(outcomes(w)).toEqual(["merge"]);
-    expect(open(w).map((finding) => finding.priority)).toEqual(["P3"]);
+    expect(open(w)).toEqual([]);
+    expect(findingsOf(w).map((finding) => [finding.priority, finding.state])).toEqual([["P3", "wontfix"]]);
   });
 
   test("AC-33.1: an open finding imported from a trusted person blocks regardless of round", async () => {
@@ -211,18 +213,23 @@ describe("advisory findings and the review thread gate", () => {
     expect(sent).toContain("https://example.test/thread/h1");
   });
 
-  test("AC-45.3: on advance Conveyor shows each open advisory finding as not fixed exactly once, and none for a resolved one", async () => {
+  test("AC-1.1: on advance Conveyor closes each advisory finding as won't fix exactly once, and leaves a fixed one as it is", async () => {
     const w = await start({ rounds: [[inline(P1)], [inline(P3), inline(P2)]], settings: POLICY({ earlyRounds: 1 }) });
     await w.drive(300, () => w.host.merges.length > 0);
-    const advisory = open(w);
-    expect(advisory.map((finding) => finding.priority).sort()).toEqual(["P2", "P3"]);
+    const advisory = findingsOf(w).filter((finding) => finding.state === "wontfix");
+    expect(open(w)).toEqual([]);
+    expect(advisory.map((finding) => [finding.priority, finding.state]).sort()).toEqual([["P2", "wontfix"], ["P3", "wontfix"]]);
+    expect(findingsOf(w).filter((finding) => finding.priority === "P1").map((finding) => finding.state)).toEqual(["resolved"]);
     expect(w.host.advisory.map((entry) => entry.findingId).sort()).toEqual(advisory.map((finding) => finding.id).sort());
     // A second run of the same act, as a replay of the exit would be, repeats nothing.
     await runTask(registry.require("change.projectAdvisoryFindings"), {
       config: {}, deps: deps(w) as never, issueId: "issue", context: {}, instance: { id: "advisoryFindings", stage: "merge", idempotencyKey: "k", resumed: true },
     } as never);
     expect(w.host.advisory).toHaveLength(2);
-    for (const finding of advisory) expect(w.store.getSourceMutationByKey(`finding-advisory:${finding.id}`)).toMatchObject({ status: "succeeded" });
+    for (const finding of advisory) {
+      expect(w.store.getSourceMutationByKey(`finding-advisory:${finding.id}`)).toMatchObject({ status: "succeeded" });
+      expect(w.store.findings().events(finding.id).filter((event) => event.kind === "wontfix")).toHaveLength(1);
+    }
   });
 });
 

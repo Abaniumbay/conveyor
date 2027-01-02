@@ -182,7 +182,7 @@ describe("change.load", () => {
     const result = await run("change.load", { context: {}, deps: w.deps }) as Pass;
     expect(result.output).toEqual({
       ref: { provider: "github", id: ID, number: 5 }, url: "https://x/pull/5", state: "open", draft: false,
-      headSha: "h9", baseBranch: "main", mergeable: "unknown", mergeCommitSha: "mc", criteria: [], projectedCriterionIds: [], projectionError: null, findings: [], closedFindings: { resolved: 0, dismissed: 0, withdrawn: 0 }, reviewThreads: { importedHeadSha: "h9", threads: [], settledThreads: 0 },
+      headSha: "h9", baseBranch: "main", mergeable: "unknown", mergeCommitSha: "mc", criteria: [], projectedCriterionIds: [], projectionError: null, findings: [], closedFindings: { resolved: 0, dismissed: 0, withdrawn: 0, wontfix: 0 }, reviewThreads: { importedHeadSha: "h9", threads: [], settledThreads: 0 },
       reviewRound: 1, reviewDecidedRound: 0, reviewPolicy: { earlyRounds: 3, early: ["P1", "P2"], later: ["P1"] },
     });
   });
@@ -2133,6 +2133,18 @@ describe("findings", () => {
     expect(findings(w).list("i1")[0]).toMatchObject({ state: "withdrawn", withdrawal: { reason: "provider-artifact-untrusted" } });
   });
 
+  test("AC-4.2: change.load counts a won't-fix finding under its own key, leaves it out of the open findings and the gate ignores it", async () => {
+    const w = await world();
+    const make = (body: string, priority?: "P1") => findings(w).create({ issueId: "i1", runId: null, author: "reviewer", headSha: "head1", body, ...(priority ? { priority } : {}) }).id;
+    findings(w).resolve("i1", make("X"), "kaveh");
+    findings(w).dismiss("i1", make("Y"), { actor: "human:amir", reason: "ok", at: "t1" });
+    findings(w).wontFix("i1", make("Z", "P1"), "conveyor");
+    const context = (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
+    expect(context.findings).toEqual([]);
+    expect(context.closedFindings).toEqual({ resolved: 1, dismissed: 1, withdrawn: 0, wontfix: 1 });
+    expect((await run("change.findingsResolved", { context: { change: context }, deps: w.deps })).status).toBe("pass");
+  });
+
   test("change.load counts dismissed and withdrawn findings in the context and keeps their audit in the database", async () => {
     const state: Parameters<typeof hostFake>[0] = { artifacts: [artifact(), artifact({ providerKey: "thread:T2" })] };
     const w = await world(state);
@@ -2142,7 +2154,7 @@ describe("findings", () => {
     state.artifacts = [artifact({ providerKey: "thread:T1" })];
     const context = (await run("change.load", { context: {}, deps: w.deps }) as Pass).output as ChangeContext;
     expect(context.findings).toEqual([]);
-    expect(context.closedFindings).toEqual({ resolved: 0, dismissed: 1, withdrawn: 1 });
+    expect(context.closedFindings).toEqual({ resolved: 0, dismissed: 1, withdrawn: 1, wontfix: 0 });
     const byKey = Object.fromEntries(findings(w).list("i1").map((f) => [f.providerKey, f]));
     expect(byKey["thread:T1"]).toMatchObject({ state: "dismissed", dismissal: { actor: "human:amir", reason: "ok", at: "t1" } });
     expect(byKey["thread:T2"]).toMatchObject({ state: "withdrawn", withdrawal: { actor: "provider", reason: "provider-artifact-deleted" } });
@@ -2241,6 +2253,35 @@ describe("review thread gate", () => {
     expect((await gate(w)).status).toBe("pass");
     host.threadStates = [thread({ resolved: false })];
     expect((await gate(w)).status).toBe("fail");
+  });
+
+  describe("threads of findings closed as won't fix", () => {
+    const wontfix = (id: string) => ({ id, providerKey: null, author: "reviewer", source: "agent" as const, headSha: "head1", state: "wontfix" as const, path: null, line: null, url: "", type: "general" as const, priority: "P3" as const, criterionIds: [] });
+    const withThreads = (threads: ReviewThreadState[]) => {
+      const list = threads.map((t, index) => ({ ...t, findingId: `F${index + 1}` }));
+      return change({ findings: list.map((t) => wontfix(t.findingId!)), reviewThreads: { importedHeadSha: "head1", threads: list as never } });
+    };
+    const gateOf = (c: ChangeContext, round?: "decided") => run("change.reviewThreadsResolved", { context: { change: c }, config: round ? { round } : {}, deps: {} });
+
+    test("AC-6.1: a settled thread or one awaiting its reply retry does not fail the gate", async () => {
+      const c = withThreads([thread({ resolved: true }), thread({ providerKey: "thread:T2", url: "https://example.com/t2" })]);
+      expect((await gateOf(c)).status).toBe("pass");
+      expect((await gateOf(c, "decided")).status).toBe("pass");
+    });
+
+    test("AC-6.2: a person's new comment on the thread still blocks and is listed", async () => {
+      const c = withThreads([
+        thread({ providerKey: "thread:T1", resolved: true, url: "https://example.com/t1", newComment: true } as never),
+        thread({ providerKey: "thread:T2", url: "https://example.com/t2", unanswered: true } as never),
+        thread({ providerKey: "thread:T3", url: "https://example.com/t3" }),
+      ]);
+      const result = await gateOf(c) as Fail;
+      expect(result.status).toBe("fail");
+      expect(result.message).toContain("2 review threads are still open");
+      expect(result.message).toContain("https://example.com/t1 by alice (new comment on a resolved thread)");
+      expect(result.message).toContain("https://example.com/t2");
+      expect(result.message).not.toContain("https://example.com/t3");
+    });
   });
 
   test("fails again when a counted comment arrives on a resolved thread, until Conveyor answers it", async () => {
@@ -2499,7 +2540,7 @@ describe("bounded review history in the stage context", () => {
     return closedCounts(w);
   }
   const closedCounts = (w: World) => {
-    const counts = { resolved: 0, dismissed: 0, withdrawn: 0 };
+    const counts = { resolved: 0, dismissed: 0, withdrawn: 0, wontfix: 0 };
     for (const finding of store(w).list("i1")) if (finding.state !== "open") counts[finding.state] += 1;
     return counts;
   };
@@ -2534,7 +2575,7 @@ describe("bounded review history in the stage context", () => {
   test("closed findings and settled threads no longer push the context over its limit, and the open ones stay", async () => {
     const w = await world({ artifacts: [], threadStates: [...resolvedThreads(80), thread()] });
     const counts = closedHistory(w, 81);
-    expect(counts).toEqual({ resolved: 27, dismissed: 27, withdrawn: 27 });
+    expect(counts).toEqual({ resolved: 27, dismissed: 27, withdrawn: 27, wontfix: 0 });
     const open = await commentFinding(w);
     const loaded = await load(w);
     const full = bytesOf(unbounded(w, loaded));
@@ -2902,27 +2943,97 @@ describe("finding priorities", () => {
     expect(open.findings.map((finding) => finding.priority)).toEqual(["P1", "P2", "P3"]);
   });
 
-  test("AC-40.1: an implementer can close an advisory finding that stayed open through an advance", async () => {
-    const w = await world();
+  const advisoryRun = (w: World, name = "change.projectAdvisoryFindings") => runTask(registry.require(name), {
+    config: {}, deps: w.deps as never, issueId: "i1", context: {}, instance: { id: "advisoryFindings", stage: "review", idempotencyKey: "k", resumed: false },
+  } as never);
+  const advisoryCalls = (w: World) => w.host.calls.filter(([name]) => name === "projectAdvisory").map(([, input]) => input as { findingId: string; message: string; projection: string });
+  const wontFixEvents = (w: World, id: string) => new ReviewFindings(w.store.sqlite()).events(id).filter((event) => event.kind === "wontfix");
+
+  test("AC-1.2: the finding is closed as won't fix first; a failed reply is retried at the next load and never closes it twice", async () => {
+    const state: Parameters<typeof hostFake>[0] = {};
+    const w = await world(state);
     const advisory = await comment(w, { priority: "P3", path: "a.ts", line: 3 });
-    // The review decided in round 1 without it blocking, and the advance showed it as not fixed and settled its thread on the host.
     w.store.reviewRounds().record("i1", 1, "2026-01-01T00:00:00Z", []);
-    const projected = await runTask(registry.require("change.projectAdvisoryFindings"), {
-      config: {}, deps: w.deps as never, issueId: "i1", context: {}, instance: { id: "advisoryFindings", stage: "review", idempotencyKey: "k", resumed: false },
-    } as never);
-    expect(projected.status).toBe("pass");
-    expect(w.host.calls.filter(([name]) => name === "projectAdvisory").map(([, input]) => (input as { findingId: string }).findingId)).toEqual([advisory.findingId]);
-    expect(new ReviewFindings(w.store.sqlite()).get("i1", advisory.findingId)).toMatchObject({ state: "open" });
-    // Kaveh pushes the fix and closes it.
-    const output = await call(w, "change.resolveFinding", { findingId: advisory.findingId, verdict: "fixed", comment: "Renamed" }, { stage: "implementation", who: kaveh }) as { state: string; verdict: string };
-    expect(output).toMatchObject({ state: "resolved", verdict: "fixed" });
+    state.projectFails = true;
+    expect((await advisoryRun(w)).status).toBe("pass");
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", advisory.findingId)).toMatchObject({ state: "wontfix" });
+    expect(w.store.getSourceMutationByKey(`finding-advisory:${advisory.findingId}`)).toMatchObject({ status: "failed" });
+    state.projectFails = false;
+    const before = advisoryCalls(w).length;
+    await run("change.load", { context: {}, deps: w.deps });
+    expect(advisoryCalls(w).length).toBe(before + 1);
+    expect(w.store.getSourceMutationByKey(`finding-advisory:${advisory.findingId}`)).toMatchObject({ status: "succeeded" });
+    expect(new ReviewFindings(w.store.sqlite()).get("i1", advisory.findingId)).toMatchObject({ state: "wontfix" });
+    expect(wontFixEvents(w, advisory.findingId)).toHaveLength(1);
+  });
+
+  test("AC-2.1: the reply says the finding will not be fixed because its priority does not block in this round, once per finding", async () => {
+    const w = await world();
+    const p3 = await comment(w, { priority: "P3", path: "a.ts", line: 3 });
+    const p2 = await comment(w, { priority: "P2", path: "a.ts", line: 4 });
+    for (const epoch of [1, 2, 3, 4]) w.store.reviewRounds().record("i1", epoch, "2026-01-01T00:00:00Z", []);
+    await advisoryRun(w, "change.advisoryProjected");
+    await advisoryRun(w);
+    const calls = advisoryCalls(w);
+    expect(calls.map((call) => call.findingId).sort()).toEqual([p3.findingId, p2.findingId].sort());
+    const message = (id: string) => calls.find((call) => call.findingId === id)!.message;
+    expect(message(p3.findingId)).toMatch(/will not be fixed/i);
+    expect(message(p3.findingId)).toContain("P3");
+    expect(message(p3.findingId)).toContain("does not block in this review round");
+    expect(message(p2.findingId)).toContain("P2");
+    for (const call of calls) for (const text of ["stays open", "can still be fixed", "Not fixed"]) expect(call.message).not.toContain(text);
+  });
+
+  test("AC-4.1: change.listFindings reports a won't-fix finding with its own state and accepts it as a filter", async () => {
+    const w = await world();
+    const p1 = await comment(w, { priority: "P1", path: "a.ts", line: 2 });
+    const p3 = await comment(w, { priority: "P3", path: "a.ts", line: 3 });
+    w.store.reviewRounds().record("i1", 1, "2026-01-01T00:00:00Z", []);
+    await advisoryRun(w);
+    type Listed = { findings: Array<{ id: string; state: string; blocking?: boolean }> };
+    const list = (input: unknown) => call(w, "change.listFindings", input, { stage: "implementation", who: kaveh }) as Promise<Listed>;
+    const all = await list({});
+    expect(all.findings.find((finding) => finding.id === p3.findingId)).toMatchObject({ state: "wontfix" });
+    expect(all.findings.find((finding) => finding.id === p3.findingId)).not.toHaveProperty("blocking");
+    expect(all.findings.find((finding) => finding.id === p1.findingId)).toMatchObject({ state: "open", blocking: true });
+    expect((await list({ state: "wontfix" })).findings.map((finding) => finding.id)).toEqual([p3.findingId]);
+    expect((await list({ state: "open" })).findings.map((finding) => finding.id)).toEqual([p1.findingId]);
+    expect(registry.require("change.listFindings").description).toContain("won't fix");
+  });
+
+  test("AC-5.1: review passing never closes a finding that blocks, whatever makes it block", async () => {
+    const w = await world();
+    const p1 = await comment(w, { priority: "P1", path: "a.ts", line: 1 });
+    const none = await comment(w, { path: "a.ts", line: 2 }, { stage: "implementation", who: kaveh });
+    const p2 = await comment(w, { priority: "P2", path: "a.ts", line: 3 });
+    const listed = await comment(w, { priority: "P3", path: "a.ts", line: 4 });
+    const control = await comment(w, { priority: "P3", path: "a.ts", line: 5 });
+    w.store.reviewRounds().record("i1", 1, "2026-01-01T00:00:00Z", []);
+    w.store.reviewRounds().record("i1", 2, "2026-01-01T00:00:00Z", [listed.findingId]);
+    await advisoryRun(w, "change.advisoryProjected");
+    await advisoryRun(w);
     const findings = new ReviewFindings(w.store.sqlite());
-    expect(findings.get("i1", advisory.findingId)).toMatchObject({ state: "resolved" });
-    expect(findings.events(advisory.findingId).at(-1)).toMatchObject({ kind: "resolved", actor: "kaveh" });
-    const resolved = w.host.calls.find(([name]) => name === "resolveFinding")![1] as { projection: string; verdict: string; message: string; priority: string; actor: string };
-    expect(resolved).toMatchObject({ projection: "inline:11", verdict: "fixed", priority: "P3", actor: "kaveh" });
-    expect(resolved.message).toContain("Fixed");
-    expect(resolved.message).toContain("Renamed");
+    for (const blocked of [p1, none, p2, listed]) {
+      expect(findings.get("i1", blocked.findingId)).toMatchObject({ state: "open" });
+      expect(wontFixEvents(w, blocked.findingId)).toHaveLength(0);
+    }
+    expect(findings.get("i1", control.findingId)).toMatchObject({ state: "wontfix" });
+    expect(advisoryCalls(w).map((entry) => entry.findingId)).toEqual([control.findingId]);
+  });
+
+  test("AC-5.2: an agent cannot close a blocking finding as won't fix, and can close an advisory one", async () => {
+    const w = await world();
+    const p1 = await comment(w, { priority: "P1", path: "a.ts", line: 2 });
+    const p3 = await comment(w, { priority: "P3", path: "a.ts", line: 3 });
+    w.store.reviewRounds().record("i1", 1, "2026-01-01T00:00:00Z", []);
+    const resolve = (findingId: string) => call(w, "change.resolveFinding", { findingId, verdict: "wontfix", comment: "Not worth it" }, { stage: "implementation", who: kaveh });
+    await expect(resolve(p1.findingId)).rejects.toThrow(/P1.*blocks|blocks.*P1/);
+    const findings = new ReviewFindings(w.store.sqlite());
+    expect(findings.get("i1", p1.findingId)).toMatchObject({ state: "open" });
+    expect(advisoryCalls(w)).toHaveLength(0);
+    expect(await resolve(p3.findingId)).toMatchObject({ state: "wontfix" });
+    expect(findings.get("i1", p3.findingId)).toMatchObject({ state: "wontfix" });
+    expect(advisoryCalls(w).map((entry) => entry.findingId)).toEqual([p3.findingId]);
   });
 
   test("AC-43.2: change.comment hands the priority to the code host", async () => {

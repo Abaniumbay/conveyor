@@ -14,7 +14,7 @@ export { DEFAULT_FINDING_TYPE, FINDING_PRIORITIES, FINDING_TYPES, type FindingPr
 
 type FindingChange = (typeof FINDING_CHANGES)[number];
 
-export type FindingState = "open" | "resolved" | "dismissed" | "withdrawn";
+export type FindingState = "open" | "resolved" | "dismissed" | "withdrawn" | "wontfix";
 
 export interface Finding {
   id: string;
@@ -218,6 +218,11 @@ export class ReviewFindings {
     return this.#transition(issueId, id, "resolved", actor, at);
   }
 
+  /** open -> wontfix (an advisory finding closed when review passes); false, recording nothing, when the finding is not open. */
+  wontFix(issueId: string, id: string, actor: string, at = new Date().toISOString()): boolean {
+    return this.#transition(issueId, id, "wontfix", actor, at);
+  }
+
   /** open -> dismissed with the person's reason; false when the finding is not open. */
   dismiss(issueId: string, id: string, dismissal: { actor: string; reason: string; at: string }): boolean {
     return this.#db.transaction(() => {
@@ -251,7 +256,7 @@ export class ReviewFindings {
     return resolution !== undefined && resolution.actor !== "provider";
   }
 
-  #transition(issueId: string, id: string, state: "resolved" | "dismissed", actor: string, at: string, reason: string | null = null): boolean {
+  #transition(issueId: string, id: string, state: "resolved" | "dismissed" | "wontfix", actor: string, at: string, reason: string | null = null): boolean {
     return this.#db.transaction(() => {
       const changes = this.#db.query("UPDATE findings SET state = ? WHERE issue_id = ? AND id = ? AND state = 'open'").run(state, issueId, id).changes;
       if (changes === 0) return false;
