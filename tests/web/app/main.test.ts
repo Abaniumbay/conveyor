@@ -910,6 +910,58 @@ describe("dashboard application", () => {
       app.stop();
     }
   }, 30_000);
+  // First content below the sticky header: the stage line on the board, otherwise the first visible child of the page section.
+  const measure = () => {
+    const sticky = document.querySelector(".dashboard-sticky") as HTMLElement;
+    const visible = (el: Element) => !el.classList.contains("sr-only") && (el as HTMLElement).offsetParent !== null;
+    const line = document.querySelector("main.dashboard > .line");
+    let section = (document.querySelector("#content") as Element).nextElementSibling;
+    while (section && !visible(section)) section = section.nextElementSibling;
+    const first = line ?? Array.from(section?.children ?? []).find(visible);
+    const stickyBox = sticky.getBoundingClientRect();
+    return {
+      gap: (first as Element).getBoundingClientRect().top - stickyBox.bottom,
+      height: stickyBox.height,
+      custom: parseFloat(getComputedStyle(document.querySelector("main.dashboard") as Element).getPropertyValue("--dashboard-sticky-height")),
+    };
+  };
+  const measurePages = async (viewport: { width: number; height: number }, mobile: boolean, paths: string[]) => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage(mobile ? { viewport, isMobile: true } : { viewport });
+      await signIn(page, app.url);
+      const results: Array<{ path: string; gap: number; height: number; custom: number }> = [];
+      for (const path of paths) {
+        await page.goto(`${app.url}${path}`);
+        await page.locator("main.dashboard").waitFor();
+        if (path === "/activity") await page.locator(".recent-activity").waitFor();
+        if (path === "/reports") await page.locator(".report").first().waitFor();
+        await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+        results.push({ path, ...(await page.evaluate(measure)) });
+      }
+      return results;
+    } finally {
+      app.stop();
+    }
+  };
+  test("keeps the same space below the navigation on every page at 390 px", async () => {
+    const results = await measurePages({ width: 390, height: 844 }, true, ["/", "/activity", "/setup", "/reports", "/status"]);
+    for (const { path, gap, height, custom } of results) {
+      expect({ path, gap }).toEqual({ path, gap: expect.any(Number) });
+      expect(gap).toBeCloseTo(10.5, 1);
+      expect(height).toBeCloseTo(91.875, 1); // 6.125rem at the 15px root size
+      expect({ path, custom }).toEqual({ path, custom: expect.closeTo(height, 1) });
+    }
+  }, 60_000);
+  test("leaves the space below the navigation at 1400 px unchanged", async () => {
+    const results = await measurePages({ width: 1400, height: 900 }, false, ["/setup", "/reports", "/status"]);
+    for (const { gap, height, custom } of results) {
+      expect(gap).toBeCloseTo(12, 1);
+      expect(height).toBeCloseTo(98, 1);
+      expect(custom).toBeCloseTo(height, 1);
+    }
+  }, 60_000);
   const entry = (id: string, over: Partial<IssueActivityViewModel["runs"][number]>): IssueActivityViewModel["runs"][number] => ({
     id, stageId: "implementation", stepId: null, attempt: 1, kind: "producer", status: "succeeded", machine: null, outcome: null,
     startedAt: "2026-10-20T10:00:00Z", finishedAt: "2026-10-20T10:05:00Z", result: null, events: [], nextEventBefore: null, reusedFrom: null, ...over,
