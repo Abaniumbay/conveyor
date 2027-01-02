@@ -1507,7 +1507,7 @@ agents:
 | Harness | Harness keys in `settings` |
 | --- | --- |
 | Codex | Extra Codex settings, passed as `-c key=value` (dotted Codex config keys), such as `model_auto_compact_token_limit` to compact a long session's context before it grows expensive. Keys Conveyor derives from the agent's other fields are refused: `sandbox_mode`, `sandbox_workspace_write.*`, `mcp_servers.*`, `model_reasoning_effort`, `web_search`, `approval_policy`, `approvals_reviewer`. With `automaticApprovals: true` Conveyor sets the approval policy to never ask on every launch, fresh or resumed. |
-| Claude Code | None. |
+| Claude Code | `subagents` (boolean, off by default): can be set on the harness entry or on the agent, and the agent's value wins. When `true`, Claude Code's `Agent` tool is added to `--tools` and `--allowedTools`, so the agent can start subagents. Subagents get only the run's own tools, sandbox, network rules and MCP servers, so a read-only agent's subagents cannot edit. Their tokens count in the run's usage and cost. Any other key, or a non-boolean `subagents`, fails `config check`. |
 | pi | None. |
 
 Deprecated names, which still work with a warning from `config check`, `doctor` and the service log:
@@ -1588,6 +1588,7 @@ A variable in a harness entry's `settings.environment` reaches the harness progr
 
 #### Claude Code
 
+- `settings.subagents: true` lets the agent start Claude Code subagents (off by default). Nothing else about the launch changes: no repository or user subagent definitions are loaded, and a subagent has no access the run lacks.
 - With `access: workspace-write` the agent gets writable binds for its worktree, the worktree's git metadata and its `writableRoots`, plus the Edit and Write tools in `acceptEdits` mode, which accepts edits inside the worktree and refuses the rest.
 - A `workspace-write` Claude Code agent needs `network: true`: without `agentEgress` the Claude CLI's own API calls need the network, so its commands cannot be kept off it.
 - `network: true` also gives it WebFetch and WebSearch. Under `agentEgress` those tools stay off unless `network: true`, and then reach only the runner's `controlPlaneHosts`.

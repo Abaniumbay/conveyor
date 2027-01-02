@@ -822,8 +822,8 @@ describe("harness runners", () => {
     await expect(loadWith(agentOn("claude", "workspaceAccess: workspace-write"))).rejects.toThrow("agents.worker runs on Claude Code with access: workspace-write, which needs network: true (its commands cannot be kept off the network yet)");
     await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "writableRoots: [/tmp/cache]"))).rejects.toThrow("agents.worker is read-only, so writableRoots does not apply");
     await expect(loadWith(agentOn("codex", "shell: false"))).rejects.toThrow('agents.worker sets shell: false, but Codex reaches files only through its shell, so agent "worker" cannot run without one');
-    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "codexConfig: { model_auto_compact_token_limit: 1 }"))).rejects.toThrow("agents.worker runs on Claude Code, which does not take codexConfig");
-    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "harnessSettings: { effort: 1 }"))).rejects.toThrow("agents.worker runs on Claude Code, which does not take harnessSettings");
+    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "codexConfig: { model_auto_compact_token_limit: 1 }"))).rejects.toThrow("agents.worker.codexConfig.model_auto_compact_token_limit");
+    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "harnessSettings: { effort: 1 }"))).rejects.toThrow("agents.worker.harnessSettings.effort");
   });
 
   test("an agent its runner's harness can run is accepted", async () => {
@@ -844,8 +844,14 @@ describe("harness runners", () => {
     expect(config.agents.worker?.harnessSettings).toEqual({ model_auto_compact_token_limit: 2, model_verbosity: "high" });
     await expect(loadWith(withCodex("settings: { sandbox_mode: danger-full-access }"))).rejects.toThrow(/runners\.codex\.settings\.sandbox_mode.*is set by Conveyor/s);
     await expect(loadWith(agentOn("codex", "settings: { sandbox_mode: danger-full-access }"))).rejects.toThrow("agents.worker.settings.sandbox_mode: is set by Conveyor");
-    await expect(loadWith(RUNNERS.replace("claude: { type: claude-code }", "claude: { type: claude-code, settings: { effort: 1 } }"))).rejects.toThrow(/runners\.claude\.settings.*Claude Code does not take settings besides environment/s);
-    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "settings: { effort: 1 }"))).rejects.toThrow("agents.worker runs on Claude Code, which does not take settings besides environment");
+    const withClaude = (runner: string, ...agent: string[]) => agentOn("claude", "workspaceAccess: read-only", ...agent).replace("claude: { type: claude-code }", `claude: { type: claude-code, ${runner} }`);
+    expect((await loadWith(withClaude("settings: { subagents: true }"))).agents.worker?.harnessSettings).toEqual({ subagents: true });
+    expect((await loadWith(withClaude("settings: { subagents: true }", "settings: { subagents: false }"))).agents.worker?.harnessSettings).toEqual({ subagents: false });
+    expect((await loadWith(withClaude("settings: { environment: { X: } }", "settings: { subagents: true }"))).agents.worker?.harnessSettings).toEqual({ subagents: true });
+    await expect(loadWith(withClaude("settings: { subagents: 'yes' }"))).rejects.toThrow("runners.claude.settings.subagents");
+    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "settings: { subagents: 1 }"))).rejects.toThrow("agents.worker.settings.subagents");
+    await expect(loadWith(agentOn("claude", "workspaceAccess: read-only", "settings: { effort: 1 }"))).rejects.toThrow("agents.worker.settings.effort");
+    await expect(loadWith(RUNNERS.replace("claude: { type: claude-code }", "claude: { type: claude-code, settings: { effort: 1 } }"))).rejects.toThrow("runners.claude.settings.effort");
     expect((await loadWith(RUNNERS.replace("claude: { type: claude-code }", "claude: { type: claude-code, settings: { environment: { ANTHROPIC_API_KEY: } } }"))).runners.claude).toMatchObject({ environment: { ANTHROPIC_API_KEY: null } });
   });
 

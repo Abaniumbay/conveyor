@@ -11,6 +11,17 @@ describe("docs/configuration.md", () => {
   });
 });
 
+describe("docs/configuration.md Claude Code subagents", () => {
+  test("documents the subagents key in the harness keys table", async () => {
+    const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");
+    const row = text.split("\n").find((line) => line.startsWith("| Claude Code |"))!;
+    expect(row).not.toContain("None.");
+    for (const phrase of ["`subagents`", "`Agent`", "off by default", "harness entry or on the agent", "agent's value wins", "read-only agent's subagents cannot edit", "run's usage and cost", "tools, sandbox, network rules and MCP servers"]) {
+      expect(row).toContain(phrase);
+    }
+  });
+});
+
 describe("docs/configuration.md MCP servers", () => {
   test("AC-11.1: documents settings.mcpServers, the merge order, last level wins and agent after a repository's false", async () => {
     const text = await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8");

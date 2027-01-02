@@ -85,6 +85,8 @@ interface ClaudeEvent {
   structured_output?: unknown;
   message?: { id?: string; content?: unknown; usage?: ClaudeUsage };
   usage?: ClaudeUsage;
+  /** Set on the messages of a subagent: the tool call of the parent that started it. */
+  parent_tool_use_id?: string | null;
   total_cost_usd?: number;
 }
 
@@ -102,6 +104,7 @@ class MessageUsage {
   private input = 0;
   private cached = 0;
   private output = 0;
+  private subagent = 0;
 
   add(event: ClaudeEvent): void {
     const id = event.message?.id;
@@ -113,6 +116,12 @@ class MessageUsage {
     this.cached += cacheRead;
     this.input += (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + cacheRead;
     this.output += reported.output_tokens ?? 0;
+    if (event.parent_tool_use_id) this.subagent += reported.output_tokens ?? 0;
+  }
+
+  /** Output of subagent messages: the final event's count covers the main thread only. */
+  subagentOutput(): number {
+    return this.subagent;
   }
 
   totals(): { inputTokens: number; cachedTokens: number; outputTokens: number } {
@@ -222,14 +231,16 @@ export function claudeArguments(input: ClaudeCodeRunInput, schema: string, mcpCo
   const web = input.network ? WEB_TOOLS : [];
   const fileTools = input.shell === false ? READ_ONLY_TOOLS.filter((tool) => tool !== "Bash") : READ_ONLY_TOOLS;
   const { servers, serverTools } = mcpServersOf(input);
+  // Opt-in subagents get the run's own tools, sandbox and MCP servers: the Agent tool is the only addition.
+  const subagents = input.config?.subagents === true ? ["Agent"] : [];
   const args = [
     "-p", "--output-format", "stream-json", "--verbose",
     // No user, project or local settings: no personal hooks, plugins or permission rules leak in.
     "--setting-sources", "",
     "--strict-mcp-config",
     "--mcp-config", mcpConfigFile ?? JSON.stringify({ mcpServers: servers }),
-    "--tools", [...fileTools, ...(writes ? EDIT_TOOLS : []), ...web].join(","),
-    "--allowedTools", [...fileTools, ...web, "mcp__conveyor", ...serverTools].join(","),
+    "--tools", [...fileTools, ...(writes ? EDIT_TOOLS : []), ...web, ...subagents].join(","),
+    "--allowedTools", [...fileTools, ...web, ...subagents, "mcp__conveyor", ...serverTools].join(","),
     // acceptEdits accepts edits inside the working directory only; anything else would need a prompt, so it is refused.
     "--permission-mode", writes ? "acceptEdits" : "dontAsk",
     ...(input.report ? [] : ["--json-schema", schema]),
@@ -313,7 +324,7 @@ function runUsage(final: ClaudeEvent | null, messageUsage: MessageUsage): RunEnv
   const reported = final?.usage ?? {};
   usage.cachedTokens = reported.cache_read_input_tokens ?? 0;
   usage.inputTokens = (reported.input_tokens ?? 0) + (reported.cache_creation_input_tokens ?? 0) + usage.cachedTokens;
-  usage.outputTokens = reported.output_tokens ?? 0;
+  usage.outputTokens = (reported.output_tokens ?? 0) + (final === null ? 0 : messageUsage.subagentOutput());
   if (messageUsage.seen) {
     const { outputTokens, ...sums } = messageUsage.totals();
     Object.assign(usage, sums);
