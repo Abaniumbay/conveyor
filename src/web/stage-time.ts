@@ -29,10 +29,22 @@ export function stageTimes(transitions: readonly TimedTransition[], now: { state
     const next = entries[index + 1];
     const end = next ? Date.parse(next.createdAt) : finished ? start : nowMs;
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return;
+    if (entry.kind === "paused") return;
     if (entry.kind !== "stopped") { seconds.set(entry.toStage!, (seconds.get(entry.toStage!) ?? 0) + (end - start) / 1000); return; }
     if (!next && !finished) waited = { stage: entry.toStage!, seconds: (end - start) / 1000 };
   });
   return { seconds, waited };
+}
+
+/** A finished item's whole time in seconds: from its first entry into a stage to the move that reached Done, waits included; null while unfinished. */
+export function wholeTime(transitions: readonly TimedTransition[], now: { state: string }): number | null {
+  if (now.state !== "done" && now.state !== "completed") return null;
+  const sorted = [...transitions].sort((left, right) => left.createdAt.localeCompare(right.createdAt));
+  const first = sorted.find((transition) => transition.toStage);
+  const last = sorted.at(-1);
+  if (!first || !last) return null;
+  const seconds = (Date.parse(last.createdAt) - Date.parse(first.createdAt)) / 1000;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
 }
 
 /** What sent the item back into a stage it had been in before. */
@@ -59,7 +71,7 @@ export interface RoundTransition extends TimedTransition {
 }
 
 /** Moves that continue the stay in a stage instead of starting a new one. */
-const CONTINUES_ROUND = new Set(["stopped", "resumed", "restarted"]);
+const CONTINUES_ROUND = new Set(["stopped", "paused", "resumed", "restarted"]);
 /** The titles of Conveyor's own actors; a return made by anyone else is a person's. */
 const SYSTEM_ACTOR = /·\s*(Orchestrator|Script|AI Agent)$/;
 
@@ -92,7 +104,7 @@ export function stageRounds(transitions: readonly RoundTransition[], now: { stat
     const start = Date.parse(entry.createdAt);
     const next = entries[index + 1];
     const end = next ? Date.parse(next.createdAt) : finished ? start : nowMs;
-    if (entry.kind !== "stopped" && Number.isFinite(start) && Number.isFinite(end) && end > start) open.seconds += (end - start) / 1000;
+    if (entry.kind !== "stopped" && entry.kind !== "paused" && Number.isFinite(start) && Number.isFinite(end) && end > start) open.seconds += (end - start) / 1000;
   });
   return rounds;
 }

@@ -55,6 +55,18 @@ function updateRelativeTimes(root: ParentNode): void {
     const changedAt = new Date(time.getAttribute("datetime") ?? "").getTime();
     if (!Number.isNaN(changedAt)) time.textContent = formatSince((Date.now() - changedAt) / 1000);
   }
+  updateCardTimes(root);
+}
+
+/** A card's time: its stage seconds, plus the time since the moment they count from when the item is active; fixed without one. */
+function updateCardTimes(root: ParentNode): void {
+  for (const time of root.querySelectorAll("time[data-card-time]")) {
+    const seconds = Number(time.getAttribute("data-seconds"));
+    if (!Number.isFinite(seconds)) continue;
+    const since = time.getAttribute("datetime");
+    const startedAt = since === null ? Number.NaN : Date.parse(since);
+    time.textContent = formatSince(Number.isNaN(startedAt) ? seconds : seconds + Math.max(0, (Date.now() - startedAt) / 1000));
+  }
 }
 
 function updateQuotaCountdowns(root: ParentNode): void {

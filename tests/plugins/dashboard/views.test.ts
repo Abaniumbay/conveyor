@@ -17,6 +17,7 @@ import { DashboardFeed } from "../../../src/plugins/dashboard/feed";
 import { DASHBOARD_SNAPSHOT_SELECTION } from "../../../src/plugins/dashboard/views";
 import { applyDashboardPatch, normalizeDashboard } from "../../../src/web/model";
 import { ReviewFindings } from "../../../src/db/review-findings";
+import { stageTimes } from "../../../src/web/stage-time";
 import { ItemTodos } from "../../../src/db/todos";
 import { createTaskRegistry } from "../../../src/tasks/catalogue";
 import { runTask } from "../../../src/tasks/contract";
@@ -724,6 +725,96 @@ describe("ConveyorService dashboard", () => {
     for (const lookups of [calls.getStageState, calls.listChildren]) {
       expect(new Set(lookups).size).toBe(lookups.length);
     }
+  });
+
+  test("a card's time is its current stage's working time, fixed when stopped, the whole time when Done", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-card-time-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = {
+      hash: "config-hash", root,
+      settings: { artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, labelPrefix: "conveyor" },
+      web: { listen: "127.0.0.1:4300" }, sources: { github: { type: "github" } },
+      labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: { done: "conveyor:done" }, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
+      pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: ["refinement", "implementation", "review"].map((id) => ({ id, run: { type: "agent", agent: "implementer" }, concurrency: 1, failurePolicies: {}, afterSuccess: [] })) } },
+      repositories: { repo: { source: "github", address: "owner/repo", folder: root, baseBranch: "main", pipeline: "default", concurrency: 1, systemLabels: [] } },
+      agents: {},
+    } as unknown as ConveyorConfig;
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    const T = Date.parse("2026-10-10T10:00:00.000Z");
+    const at = (seconds: number) => new Date(T + seconds * 1000).toISOString();
+    const add = (id: string, number: number, stage: string | null, state: string, sourceState: "open" | "closed" = "open") => {
+      store.upsertIssue({ id, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://github.com/owner/repo/issues/${number}`, title: id, body: "", sourceState, sourceStateReason: sourceState === "closed" ? "completed" : null, labels: ["conveyor", ...(stage ? [`conveyor:${stage}`] : [])], sourceUpdatedAt: "2026-10-01T00:00:00Z" });
+      store.setQueueRank(id, number);
+      store.setIssueProjection(id, { stage, state, warning: null });
+      if (stage) store.setStageState({ issueId: id, stageId: stage, status: "ready", feedbackCycle: 0, configHash: config.hash });
+    };
+    const moves = new Map<string, number>();
+    const move = (issueId: string, kind: string, from: string | null, to: string | null, seconds: number) => {
+      const id = `${issueId}-${kind}-${moves.size}`;
+      moves.set(id, seconds);
+      store.beginStageTransition({ id, issueId, fromStage: from, toStage: to, kind, sourceMutationId: null, detail: { reason: null, requiredFixes: [], resultStatus: null } });
+      store.completeStageTransition(id);
+      store.sqlite().query("UPDATE stage_transitions SET created_at = ? WHERE id = ?").run(at(seconds), id);
+    };
+    add("working", 1, "implementation", "active");
+    move("working", "advance", null, "refinement", 0);
+    move("working", "advance", "refinement", "implementation", 600);
+    move("working", "stopped", "implementation", "implementation", 900);
+    move("working", "resumed", "implementation", "implementation", 4_500);
+    move("working", "correction", "review", "implementation", 4_800);
+    add("stopped", 2, "implementation", "needs-intervention");
+    move("stopped", "advance", null, "implementation", 0);
+    move("stopped", "stopped", "implementation", "implementation", 100);
+    add("paused", 3, "implementation", "paused");
+    move("paused", "advance", null, "implementation", 0);
+    move("paused", "paused", "implementation", "implementation", 200);
+    add("done", 4, "review", "done");
+    move("done", "advance", null, "refinement", 0);
+    move("done", "advance", "refinement", "implementation", 600);
+    move("done", "stopped", "implementation", "implementation", 900);
+    move("done", "resumed", "implementation", "implementation", 4_500);
+    move("done", "advance", "implementation", "review", 5_000);
+    move("done", "advance", "review", null, 6_000);
+
+    const views = dashboardViews(new ConveyorService(config, store, {} as never));
+    const clock = spyOn(Date, "now");
+    const read = (nowSeconds: number) => {
+      clock.mockReturnValue(T + nowSeconds * 1000);
+      const cards = views.dashboard("csrf").stages.flatMap((stage) => stage.issues);
+      return (id: string) => ({ board: cards.find((card) => card.id === id)?.stageTime, details: views.issueDetails("csrf", id)?.stageTime });
+    };
+    const journey = (id: string, state: string, nowSeconds: number) => {
+      const transitions = store.listStageTransitions(id);
+      return stageTimes(transitions, { state }, T + nowSeconds * 1000).seconds.get("implementation");
+    };
+
+    // Working: the Journey's figure for the stage (the stop left out), counting from the moment it was built.
+    const card = read(5_000);
+    expect(journey("working", "active", 5_000)).toBe(800);
+    expect(card("working").board).toEqual({ seconds: 800, since: at(5_000) });
+    expect(card("working").details).toEqual(card("working").board);
+
+    // Stopped and paused: fixed at the stop, the same at two instants and without a moment to count from.
+    for (const id of ["stopped", "paused"]) {
+      const fixed = id === "stopped" ? 100 : 200;
+      expect(read(1_000)(id).board).toEqual({ seconds: fixed });
+      expect(read(90_000)(id).board).toEqual({ seconds: fixed });
+      expect(read(90_000)(id).details).toEqual({ seconds: fixed });
+    }
+
+    // Resumed: it counts again from the figure it stopped at.
+    move("stopped", "resumed", "implementation", "implementation", 400);
+    store.setIssueProjection("stopped", { stage: "implementation", state: "active", warning: null });
+    expect(read(500)("stopped").board).toEqual({ seconds: 200, since: at(500) });
+
+    // Done: the whole time from the first stage entry to Done, fixed.
+    expect(read(7_000)("done").details).toEqual({ seconds: 6_000 });
+    expect(read(99_000)("done").details).toEqual({ seconds: 6_000 });
+    const onBoard = views.dashboard("csrf").stages.flatMap((stage) => stage.issues).find((item) => item.id === "done");
+    expect(onBoard?.stageTime).toEqual({ seconds: 6_000 });
+    clock.mockRestore();
+    store.close();
   });
 
   test("a card carries the item's todo list with done/total progress and the current item", async () => {
