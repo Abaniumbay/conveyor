@@ -5,6 +5,10 @@ import type { Database } from "bun:sqlite";
 
 export interface ReportIssueRow { id: string; repository_id: string; source_number: number; title: string; source_state: string; projected_state: string | null }
 export interface ReportRunRow { issue_id: string; stage_id: string; status: string; started_at: string; finished_at: string | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; agent_id: string | null }
+/** A run started inside a window; `imported` is 1 for an item done that was never delivered, whose runs no figure counts. */
+export interface ReportWindowRunRow { issue_id: string; repository_id: string; stage_id: string; status: string; started_at: string; finished_at: string | null; input_tokens: number | null; output_tokens: number | null; cached_tokens: number | null; imported: number }
+/** An item whose last delivery lies inside a window, and when. */
+export interface ReportWindowDeliveryRow { issue_id: string; repository_id: string; delivered_at: string }
 export interface ReportTransitionRow { issue_id: string; kind: string; from_stage: string | null; to_stage: string | null; status: string; created_at: string }
 export interface ReportWaitRow { issue_id: string; stage: string; task_instance_id: string; pending_since: string; updated_at: string }
 export interface ReportQuestionRow { issue_id: string; created_at: string; answered_at: string | null; status: string }
@@ -48,6 +52,31 @@ export class ReportQueries {
       FROM runs r LEFT JOIN usage_cost_entries u ON u.run_id = r.id
       WHERE r.kind <> 'steering'
       GROUP BY r.id ORDER BY r.started_at`).all() as ReportRunRow[];
+  }
+
+  /**
+   * The runs that started at or after `since` with their summed token usage, each marked when its item was
+   * imported as done (projected done, never delivered). Older runs are not read.
+   */
+  runsSince(since: string): ReportWindowRunRow[] {
+    return this.#db.query(`
+      SELECT r.issue_id, i.repository_id, r.stage_id, r.status, r.started_at, r.finished_at,
+             SUM(u.input_tokens) AS input_tokens, SUM(u.output_tokens) AS output_tokens, SUM(u.cached_tokens) AS cached_tokens,
+             (i.projected_state = 'done' AND NOT EXISTS (
+                SELECT 1 FROM stage_transitions d
+                 WHERE d.issue_id = r.issue_id AND d.status = 'completed' AND d.kind = 'advance' AND d.from_stage IS NOT NULL AND d.from_stage = d.to_stage)) AS imported
+      FROM runs r JOIN issues i ON i.id = r.issue_id LEFT JOIN usage_cost_entries u ON u.run_id = r.id
+      WHERE r.kind <> 'steering' AND r.started_at >= ?1
+      GROUP BY r.id ORDER BY r.started_at`).all(since) as ReportWindowRunRow[];
+  }
+
+  /** The items whose last delivery (an advance from a stage to itself) is at or after `since`, with when it was. */
+  deliveredSince(since: string): ReportWindowDeliveryRow[] {
+    return this.#db.query(`
+      SELECT st.issue_id, i.repository_id, MAX(st.created_at) AS delivered_at
+      FROM stage_transitions st JOIN issues i ON i.id = st.issue_id
+      WHERE st.status = 'completed' AND st.kind = 'advance' AND st.from_stage IS NOT NULL AND st.from_stage = st.to_stage AND st.created_at >= ?1
+      GROUP BY st.issue_id`).all(since) as ReportWindowDeliveryRow[];
   }
 
   transitions(): ReportTransitionRow[] {

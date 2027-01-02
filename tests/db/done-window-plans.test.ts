@@ -59,7 +59,7 @@ const plan = (w: Awaited<ReturnType<typeof history>>, statement: Statement): str
  */
 const EXCLUDED: Array<{ name: string; pattern: RegExp }> = [
   { name: "Workers and System (#924, #919)", pattern: /\b(workers?|worker_load|worker_leases|step_worker_waits|step_executions|harness_quota_events)\b/i },
-  { name: "Reports (#921)", pattern: /pending_since IS NOT NULL|FROM findings f JOIN issues i|r\.kind <> 'steering' AND r\.stage_id|FROM issues\s*$/ },
+  { name: "Reports (#921)", pattern: /pending_since IS NOT NULL|FROM findings f JOIN issues i|r\.kind <> 'steering' AND r\.(stage_id|started_at)|FROM issues\s*$/ },
   { name: "SQLite internals", pattern: /sqlite_master|pragma/i },
 ];
 const bareScan = (detail: string) => /^SCAN (?!CONSTANT)(\w+)( AS \w+)?$/i.test(detail.trim()) || /^SCAN (?!CONSTANT)\w+ AS \w+$/i.test(detail.trim());

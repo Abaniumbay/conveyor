@@ -403,7 +403,7 @@ describe("reference configuration", () => {
     const agents = parse(await readFile(agentsFile, "utf8"), { maxAliasCount: -1 }) as Record<string, Record<string, unknown>>;
     agents.shaghayegh!.harnessSettings = { model_auto_compact_token_limit: 1 };
     await writeFile(agentsFile, stringify(agents));
-    await expect(loadConfig(entrypoint, undefined, { plugins: PLUGINS })).rejects.toThrow("defaults/agents.yaml: shaghayegh runs on Claude Code, which does not take harnessSettings");
+    await expect(loadConfig(entrypoint, undefined, { plugins: PLUGINS })).rejects.toThrow("defaults/agents.yaml: shaghayegh.harnessSettings.model_auto_compact_token_limit");
   });
 
   test("implementation falls back from Kaveh on Codex to Jamshid on Claude Code (Haiku), with the same tools and worktree access", async () => {

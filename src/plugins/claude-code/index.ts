@@ -1,6 +1,6 @@
 import type { HarnessPlugin } from "../../core/plugins";
 import { installedCommandCheck } from "../../harness/doctor";
-import { claudeCodeRunnerSchema } from "./config";
+import { claudeAgentSettingsSchema, claudeCodeRunnerSchema } from "./config";
 import { claudeCodeHarness } from "./harness";
 import { claudeCodeProfile } from "./profile";
 
@@ -10,6 +10,7 @@ export const claudeCodePlugin: HarnessPlugin = {
   type: "claude-code",
   executable: "claude",
   configSchema: claudeCodeRunnerSchema,
+  agentSettingsSchema: claudeAgentSettingsSchema,
   profile: claudeCodeProfile,
   doctor: installedCommandCheck,
   create: () => claudeCodeHarness,
