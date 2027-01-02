@@ -99,6 +99,22 @@ describe("docs/tasks.md", () => {
     expect(tasks).toContain("dependencyChain");
   });
 
+  test("AC-7.1: the documents describe closing advisory findings as won't fix", async () => {
+    const collapse = (text: string) => text.replaceAll(/\s+/g, " ");
+    const configuration = collapse(await readFile(path.join(import.meta.dir, "../../docs/configuration.md"), "utf8"));
+    const section = configuration.slice(configuration.indexOf("### Review finding priorities"), configuration.indexOf("### Legacy configuration"));
+    const rows = (await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8")).split("\n").map(collapse);
+    const row = (name: string) => rows.find((line) => line.startsWith(`| \`${name}\``))!;
+    expect(section).toContain("won't fix");
+    expect(section).toContain("Won't fix");
+    expect(section).toContain("new comment");
+    for (const name of ["change.advisoryProjected", "change.projectAdvisoryFindings", "change.listFindings"]) expect(row(name), name).toContain("won't fix");
+    expect(row("change.comment")).toContain("won't fix");
+    for (const text of [section, row("change.advisoryProjected"), row("change.projectAdvisoryFindings"), row("change.comment"), row("change.listFindings")]) {
+      for (const stale of ["stays open", "stay open", "can still be fixed", "**Not fixed**"]) expect(text).not.toContain(stale);
+    }
+  });
+
   test("AC-D.1: docs freshness", async () => {
     const tasks = await readFile(path.join(import.meta.dir, "../../docs/tasks.md"), "utf8");
     expect(tasks).toContain("A sandboxed step goes to a connected worker");

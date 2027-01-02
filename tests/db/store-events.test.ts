@@ -308,6 +308,24 @@ describe("run, conversation and review events", () => {
     expect(dismissed).toEqual([{ findingId, type: "security", change: "dismissed" }]);
     expect(JSON.stringify([...created, ...dismissed])).not.toContain(body);
   });
+  test("AC-1.3: an open finding is closed as won't fix once; a closed one is left alone and nothing is recorded", async () => {
+    const { store, during } = await world();
+    const findings = new ReviewFindings(store.sqlite());
+    const make = (body: string) => findings.create({ issueId: ISSUE, runId: null, author: "reviewer", headSha: "abc", body, priority: "P3" }).id;
+    const [a, b, c] = [make("A"), make("B"), make("C")] as [string, string, string];
+    findings.resolve(ISSUE, b, "kaveh");
+    findings.dismiss(ISSUE, c, { actor: "a", reason: "fine", at: "2026-10-17T00:00:00Z" });
+    let first = false;
+    const closed = during(() => { first = findings.wontFix(ISSUE, a, "conveyor", "2026-10-17T00:00:00Z"); }).map((event) => event.payload);
+    expect(first).toBe(true);
+    expect(closed).toEqual([{ findingId: a, type: "general", change: "wontfix" }]);
+    expect(findings.get(ISSUE, a)?.state).toBe("wontfix");
+    expect(findings.events(a).at(-1)?.kind).toBe("wontfix");
+    const again = during(() => { expect([a, b, c].map((id) => findings.wontFix(ISSUE, id, "conveyor"))).toEqual([false, false, false]); });
+    expect(again).toEqual([]);
+    expect([b, c].map((id) => findings.get(ISSUE, id)?.state)).toEqual(["resolved", "dismissed"]);
+    expect(findings.events(a).filter((event) => event.kind === "wontfix")).toHaveLength(1);
+  });
   test("a finding is reclassified once and a repeated type records nothing", async () => {
     const { store, during } = await world();
     const findings = new ReviewFindings(store.sqlite());

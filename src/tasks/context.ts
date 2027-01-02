@@ -201,7 +201,7 @@ export interface ChangeContext {
     author: string;
     source: "agent" | "human";
     headSha: string;
-    state: "open" | "resolved" | "dismissed" | "withdrawn";
+    state: "open" | "resolved" | "dismissed" | "withdrawn" | "wontfix";
     path: string | null;
     line: number | null;
     url: string;
@@ -216,7 +216,7 @@ export interface ChangeContext {
    * Counts of the closed findings left out of `findings`, which lists only the open ones; the full list
    * stays in the database and `change.listFindings` returns it.
    */
-  closedFindings?: { resolved: number; dismissed: number; withdrawn: number };
+  closedFindings?: { resolved: number; dismissed: number; withdrawn: number; wontfix: number };
   /** The review round the finding gate decides now, and which priorities block in it. Absent in a snapshot saved before priorities: the default policy applies. */
   reviewRound?: number;
   /** The round of the last review that reached a decision; 0 before any. */

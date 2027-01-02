@@ -53,7 +53,7 @@ const deliveredActorsSchema = z.object({
 }).strict();
 
 /** The changes a review finding goes through, as its own history records them. */
-export const FINDING_CHANGES = ["created", "resolved", "dismissed", "withdrawn", "edited", "reopened", "reclassified"] as const;
+export const FINDING_CHANGES = ["created", "resolved", "dismissed", "withdrawn", "wontfix", "edited", "reopened", "reclassified"] as const;
 
 export const EVENT_CATALOGUE = {
   // Items

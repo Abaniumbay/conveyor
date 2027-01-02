@@ -195,7 +195,7 @@ function FindingRow({ issueId, finding, csrfToken, canReclassify, onDismissed }:
       <header>
         <strong class="finding-type" data-finding-type>{humanize(type)}</strong>
         {finding.priority && <span class="journey-kind" data-finding-priority>{finding.priority}</span>}
-        <span class="journey-kind" data-finding-status>{finding.advisory ? "Not fixed" : humanize(finding.state)}</span>
+        <span class="journey-kind" data-finding-status>{finding.state === "wontfix" ? "Won't fix" : finding.advisory ? "Not fixed" : humanize(finding.state)}</span>
       </header>
       <p class="journey-meta">{finding.author}{finding.location && ` · ${finding.location}`}</p>
       {finding.summary && <p class="journey-reason">{finding.summary}</p>}

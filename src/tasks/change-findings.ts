@@ -50,14 +50,14 @@ type CommentInput = z.output<typeof commentInput>;
 
 const resolveInput = z.object({
   findingId: z.string().min(1),
-  /** fixed: the problem is fixed at the current head. invalid: the finding is wrong, not applicable or already satisfied. */
-  verdict: z.enum(["fixed", "invalid"]),
+  /** fixed: the problem is fixed at the current head. invalid: the finding is wrong, not applicable or already satisfied. wontfix: an advisory finding that will not be fixed; refused for a finding that blocks. */
+  verdict: z.enum(["fixed", "invalid", "wontfix"]),
   /** What changed (fixed) or why nothing changed (invalid); posted as the reply on the finding. */
   comment: z.string().trim().min(1).max(2000),
   /** Release lookups recorded on the item that back the answer; the reply names each one. */
   lookups: lookupIds.default([]),
 }).strict();
-const listInput = z.object({ state: z.enum(["open", "resolved", "dismissed", "withdrawn"]).optional() }).strict();
+const listInput = z.object({ state: z.enum(["open", "resolved", "dismissed", "withdrawn", "wontfix"]).optional() }).strict();
 const dismissInput = z.object({ findingId: z.string().min(1), reason: z.string().trim().min(1).max(2000) }).strict();
 
 const findingsOf = (deps: Deps) => deps.store.findings();
@@ -144,13 +144,23 @@ async function retryThreadResolutions(deps: Deps): Promise<void> {
 const advisoryKey = (findingId: string) => `finding-advisory:${findingId}`;
 
 const advisoryMessage = (priority: string) =>
-  `Not fixed: this ${priority} finding does not block the review, so review went on without it. It stays open and can still be fixed.`;
+  `Won't fix: this ${priority} finding will not be fixed because its priority (${priority}) does not block in this review round, so review went on without it.`;
+
+/** Whether a finding blocks the review: it blocked the last decision (recorded with it) or the policy makes it block in that round; before any decision, the policy says for the current round. */
+function blocksReview(deps: Deps, finding: Pick<Finding, "id" | "priority">): boolean {
+  const rounds = deps.store.reviewRounds();
+  const latest = rounds.latest(deps.issueId);
+  const policy = policyOf(deps);
+  return latest
+    ? latest.blockers.includes(finding.id) || findingBlocks(finding.priority, latest.round, policy)
+    : findingBlocks(finding.priority, rounds.current(deps.issueId), policy);
+}
 
 interface AdvisoryRequest {
   changeId: string; findingId: string; projection: string; body: string; type: Finding["type"]; priority: NonNullable<Finding["priority"]>;
 }
 
-/** Projects an advisory finding as "Not fixed" on the code host and settles its thread, as a recorded source mutation. */
+/** Projects an advisory finding as won't fix on the code host and settles its thread, as a recorded source mutation. */
 async function projectAdvisory(deps: Deps, request: AdvisoryRequest): Promise<void> {
   const mutation = deps.store.beginSourceMutation({
     idempotencyKey: advisoryKey(request.findingId), source: deps.config.repositories[deps.repository.id]?.source ?? "github", operation: "finding.projectAdvisory", request,
@@ -185,7 +195,7 @@ async function ensureProjected(deps: Deps, changeId: string, finding: Finding): 
 /** Repeats the advisory projections that did not succeed (a code host outage); one that fails again stays recorded and is tried again. */
 async function retryAdvisoryProjections(deps: Deps): Promise<void> {
   for (const finding of findingsOf(deps).list(deps.issueId)) {
-    if (finding.state !== "open") continue;
+    if (finding.state !== "wontfix") continue;
     const mutation = deps.store.getSourceMutationByKey(advisoryKey(finding.id));
     if (!mutation || mutation.status === "succeeded") continue;
     try {
@@ -206,6 +216,8 @@ async function projectAdvisoryFindingsOf(deps: Deps): Promise<void> {
   for (const finding of findingsOf(deps).list(deps.issueId)) {
     if (finding.state !== "open" || finding.source !== "agent" || !finding.priority) continue;
     if (latest.blockers.includes(finding.id) || findingBlocks(finding.priority, latest.round, policy)) continue;
+    // The store closes the finding first and once; a failed reply is retried from the recorded mutation and never reopens it.
+    findingsOf(deps).wontFix(deps.issueId, finding.id, "conveyor");
     try {
       const projection = await ensureProjected(deps, stored.id, finding);
       if (!projection) continue;
@@ -220,7 +232,7 @@ async function projectAdvisoryFindingsOf(deps: Deps): Promise<void> {
 
 const emptyConfig = z.object({}).strict();
 
-const ADVISORY_DESCRIPTION = "Shows every open advisory finding (one that did not block the review) as \"Not fixed\" on the change and settles its thread on the code host. The findings stay open in Conveyor and can still be closed with change.resolveFinding. Each finding is projected once (a recorded source mutation); a code host failure is retried at the next attempt (this action, the review exit, or a load of the change) and never fails the stage. A thread with a counted reply nobody answered is left open.";
+const ADVISORY_DESCRIPTION = "Closes every open advisory finding (one that did not block the review: a priority that does not block in the decided round, not among its blockers) as won't fix in Conveyor, a result of its own beside fixed and invalid, and shows it as won't fix on the change: the reply says it will not be fixed because its priority does not block in this review round, and its thread is resolved. The dashboard lists the finding as \"Won't fix\"; it no longer counts as open. A finding that blocks is never closed this way, and a person's new comment on the thread still blocks. Each finding is closed and projected once (a recorded source mutation); a code host failure is retried at the next attempt (this action, the review exit, or a load of the change) and never fails the stage or reopens the finding. A thread with a counted reply nobody answered is left open.";
 
 const projectAdvisoryFindings: TaskDefinition<unknown, unknown, Deps> = {
   name: "change.projectAdvisoryFindings",
@@ -234,7 +246,7 @@ const projectAdvisoryFindings: TaskDefinition<unknown, unknown, Deps> = {
   },
 };
 
-/** The last step of the review's exit: once every other gate passed, the advisory findings are shown as not fixed without waiting for the merge. */
+/** The last step of the review's exit: once every other gate passed, the advisory findings are closed as won't fix without waiting for the merge. */
 const advisoryProjected: TaskDefinition<unknown, unknown, Deps> = {
   name: "change.advisoryProjected",
   kind: "check",
@@ -297,7 +309,7 @@ async function projectNewFinding(deps: Deps, changeId: string, finding: Finding,
 const comment: TaskDefinition<unknown, CommentInput, Deps> = {
   name: "change.comment",
   kind: "tool",
-  description: "Record a review finding on the change. In a re-review (the item's earlier review completed) a finding anchored to a line the item did not change since that review is refused, except type security; a finding without a path is never refused for scope. Whether it blocks the review gate depends on its priority (P1 always; P2 in the early review rounds; P3 never) and stays open until it is resolved or dismissed. priority (P1, P2 or P3) is required in a review run; a security finding is always P1; a performance finding is P3 unless escalation explains why it matters more. Give path and line to anchor it to the diff (otherwise, or when the host rejects the position, it becomes a change comment). Optional type classifies it (default general) and criteria lists the acceptance criterion IDs it concerns. headSha must be the current head.",
+  description: "Record a review finding on the change. In a re-review (the item's earlier review completed) a finding anchored to a line the item did not change since that review is refused, except type security; a finding without a path is never refused for scope. Whether it blocks the review gate depends on its priority (P1 always; P2 in the early review rounds; P3 never) and it is open until it is resolved or dismissed; when review passes, an advisory finding is closed as won't fix instead. priority (P1, P2 or P3) is required in a review run; a security finding is always P1; a performance finding is P3 unless escalation explains why it matters more. Give path and line to anchor it to the diff (otherwise, or when the host rejects the position, it becomes a change comment). Optional type classifies it (default general) and criteria lists the acceptance criterion IDs it concerns. headSha must be the current head.",
   reads: [], writes: [], invalidates: ["change"],
   mutating: true,
   input: commentInput,
@@ -351,7 +363,7 @@ async function resolveImported(
 const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Deps> = {
   name: "change.resolveFinding",
   kind: "tool",
-  description: "Close an open review finding, whoever wrote it (a reviewer agent, a person or a review bot): verdict fixed when the problem is fixed and pushed, invalid when the finding is wrong, not applicable or already satisfied. The comment says what changed or why nothing did; it is posted as a reply naming the current head commit and you, with a thumbs up (fixed) or down (invalid), and the thread is resolved. Optional lookups are the ids of release lookups (release.latest) that back the answer: each id must be a lookup recorded on the item, and the reply names its source, version, lookup time and URL. A resolved finding stays so; dismissed and withdrawn findings cannot be resolved.",
+  description: "Close an open review finding, whoever wrote it (a reviewer agent, a person or a review bot): verdict wontfix closes an advisory finding of an agent as won't fix (refused for a finding that blocks: a P1, one without a priority, a blocker of the last decision, or one whose priority blocks in the round); verdict fixed when the problem is fixed and pushed, invalid when the finding is wrong, not applicable or already satisfied. The comment says what changed or why nothing did; it is posted as a reply naming the current head commit and you, with a thumbs up (fixed) or down (invalid), and the thread is resolved. Optional lookups are the ids of release lookups (release.latest) that back the answer: each id must be a lookup recorded on the item, and the reply names its source, version, lookup time and URL. A resolved finding stays so; dismissed and withdrawn findings cannot be resolved.",
   reads: [], writes: [], invalidates: ["change"],
   mutating: true,
   // A state change that is idempotent by itself: replaying a journaled response is never needed.
@@ -365,26 +377,43 @@ const resolveFinding: TaskDefinition<unknown, z.output<typeof resolveInput>, Dep
     const unknown = unknownLookups(deps.store, deps.issueId, input!.lookups);
     if (unknown) return fail(`${unknown}; finding ${finding.id} was not resolved`);
     if (finding.state === "resolved") return pass({ findingId: finding.id, state: "resolved" });
+    if (finding.state === "wontfix" && input!.verdict === "wontfix") return pass({ findingId: finding.id, state: "wontfix", verdict: "wontfix" });
     if (finding.state !== "open") return fail(`Finding ${finding.id} is ${finding.state}, not open`);
     const actor = actorOf("change.resolveFinding", args);
     const stored = deps.store.getCurrentPullRequest(deps.issueId);
+    if (input!.verdict === "wontfix") {
+      if (finding.source !== "agent" || !finding.priority || blocksReview(deps, finding)) {
+        return fail(`Finding ${finding.id}${finding.priority ? ` (${finding.priority})` : ""} blocks the review, so it cannot be closed as won't fix; fix it or close it as invalid with evidence`);
+      }
+      findings.wontFix(deps.issueId, finding.id, actor);
+      if (stored) {
+        try {
+          const projection = await ensureProjected(deps, stored.id, finding);
+          if (projection) await projectAdvisory(deps, { changeId: stored.id, findingId: finding.id, projection, body: finding.body, type: finding.type, priority: finding.priority });
+        } catch {
+          // The record is the authority and stays won't fix; the failed mutation is retried on the next load.
+        }
+      }
+      return pass({ findingId: finding.id, state: "wontfix", verdict: "wontfix" });
+    }
+    const verdict = input!.verdict;
     const host = stored ? codeHostOf(deps) : null;
     const head = stored ? await host!.getChange({ address: deps.repository.address, id: stored.id }).then((change) => change.headSha, () => null) : null;
-    const message = resolutionMessage(input!.verdict, displayNameOf(actor, deps), head, input!.comment)
+    const message = resolutionMessage(verdict, displayNameOf(actor, deps), head, input!.comment)
       + lookupsReply(citedLookups(deps.store, deps.issueId, input!.lookups));
-    if (finding.source === "human") return resolveImported(deps, finding, stored, actor, input!.verdict, message);
+    if (finding.source === "human") return resolveImported(deps, finding, stored, actor, verdict, message);
     findings.resolve(deps.issueId, finding.id, actor);
     if (finding.projection && stored) {
       try {
         await resolveThread(deps, {
           changeId: stored.id, findingId: finding.id, projection: String(finding.projection), body: finding.body, type: finding.type, ...(finding.priority ? { priority: finding.priority } : {}), actor,
-          verdict: input!.verdict, message,
+          verdict, message,
         });
       } catch {
         // The record is the authority and stays resolved; the failed mutation is retried on the next load.
       }
     }
-    return pass({ findingId: finding.id, state: "resolved", verdict: input!.verdict });
+    return pass({ findingId: finding.id, state: "resolved", verdict });
   },
 };
 
@@ -409,7 +438,7 @@ function lookupsReply(lookups: readonly ReleaseLookup[]): string {
 const listFindings: TaskDefinition<unknown, z.output<typeof listInput>, Deps> = {
   name: "change.listFindings",
   kind: "tool",
-  description: "List the review findings of the change (id, author, state, location, URL, text, type, priority), optionally only those in one state, reviewRound, the round the review gate decides next, and blockingPriorities, the priorities that block in that round under the configured policy (P1 always; a finding without a priority always blocks). An open finding has blocking: true when it blocked the last review decision or the configured policy makes it block in that round (a finding without a priority, or a P1, always does), and blocking: false when it is advisory (still open, not fixed).",
+  description: "List the review findings of the change (id, author, state, location, URL, text, type, priority), optionally only those in one state, reviewRound, the round the review gate decides next, and blockingPriorities, the priorities that block in that round under the configured policy (P1 always; a finding without a priority always blocks). An open finding has blocking: true when it blocked the last review decision or the configured policy makes it block in that round (a finding without a priority, or a P1, always does), and blocking: false when it is advisory (still open, not fixed). A finding closed as won't fix when review passed has the state wontfix and no blocking flag.",
   reads: [], writes: [], invalidates: [],
   input: listInput,
   async run({ deps, input }) {
@@ -423,16 +452,12 @@ const listFindings: TaskDefinition<unknown, z.output<typeof listInput>, Deps> = 
     const state = input?.state;
     const rows = findingsOf(deps).listVisible(deps.issueId).filter((finding) => !state || finding.state === state);
     const rounds = deps.store.reviewRounds();
-    const latest = rounds.latest(deps.issueId);
-    const policy = policyOf(deps);
     // A finding blocks when it blocked the last decision (recorded with it) or the policy makes it block in that round (so a finding
     // without a priority, or one raised to P1 since, blocks); before any decision, the policy says. The dashboard follows the same rule.
-    const blocks = (finding: Pick<Finding, "id" | "priority">): boolean => latest
-      ? latest.blockers.includes(finding.id) || findingBlocks(finding.priority, latest.round, policy)
-      : findingBlocks(finding.priority, rounds.current(deps.issueId), policy);
+    const blocks = (finding: Pick<Finding, "id" | "priority">): boolean => blocksReview(deps, finding);
     return pass({
       reviewRound: rounds.current(deps.issueId),
-      blockingPriorities: blockingPriorities(rounds.current(deps.issueId), policy),
+      blockingPriorities: blockingPriorities(rounds.current(deps.issueId), policyOf(deps)),
       findings: rows.map(({ projection: _projection, ...rest }: Finding) => (
         rest.state === "open" ? { ...rest, blocking: blocks(rest) } : rest
       )),
@@ -500,7 +525,7 @@ export const findingsResolved: TaskDefinition<unknown, unknown, Deps> = {
 export const reviewThreadsResolved: TaskDefinition<unknown, unknown, Deps> = {
   name: "change.reviewThreadsResolved",
   kind: "check",
-  description: "Passes when every counted review thread of the change is resolved on the code host (the thread of an open advisory finding does not count until someone else comments on it; `round: decided` judges which findings are advisory by the last decided review round, for stages after the review), from the thread record `change.load` imported for the current head (pending until it exists; no model is called). Counted threads are those whose first comment is from the repository owner or a contributor (permission threshold or `extraTrustedLogins`), from a bot, or Conveyor's own finding threads; threads by other accounts are ignored. A resolved thread with an unanswered counted comment is open again. The message lists each open thread with its author and link.",
+  description: "Passes when every counted review thread of the change is resolved on the code host (the thread of an open advisory finding, or of one closed as won't fix, does not count until someone else comments on it; `round: decided` judges which findings are advisory by the last decided review round, for stages after the review), from the thread record `change.load` imported for the current head (pending until it exists; no model is called). Counted threads are those whose first comment is from the repository owner or a contributor (permission threshold or `extraTrustedLogins`), from a bot, or Conveyor's own finding threads; threads by other accounts are ignored. A resolved thread with an unanswered counted comment is open again. The message lists each open thread with its author and link.",
   reads: ["change"],
   writes: [],
   invalidates: [],
@@ -516,7 +541,7 @@ export const reviewThreadsResolved: TaskDefinition<unknown, unknown, Deps> = {
     const policy = change.reviewPolicy ?? DEFAULT_REVIEW_PRIORITY_POLICY;
     // The thread of an advisory finding is not a reason to return, until someone else comments on it.
     const advisory = new Set(change.findings
-      .filter((finding) => finding.state === "open" && !findingBlocks(finding.priority, round, policy)).map((finding) => finding.id));
+      .filter((finding) => finding.state === "wontfix" || (finding.state === "open" && !findingBlocks(finding.priority, round, policy))).map((finding) => finding.id));
     const open = change.reviewThreads.threads.filter((thread) => threadIsOpen(thread)
       && !(thread.findingId !== undefined && advisory.has(thread.findingId) && !thread.unanswered && !thread.newComment));
     if (open.length === 0) return pass();

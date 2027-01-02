@@ -196,7 +196,7 @@ describe("ExecutionStore context", () => {
     expect(save(journal, legacy)).toBe(1);
     const saved = journal.getContext("issue-1")!.context.change!;
     expect(saved.findings.map((entry) => entry.id)).toEqual(["f0"]);
-    expect(saved.closedFindings).toEqual({ resolved: 40, dismissed: 0, withdrawn: 0 });
+    expect(saved.closedFindings).toEqual({ resolved: 40, dismissed: 0, withdrawn: 0, wontfix: 0 });
     store.close();
   });
 

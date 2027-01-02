@@ -115,7 +115,7 @@
       task: change.mergeable
       wait: { timeout: 30m, poll: 1m }
       onFail: { return: implementation }
-    # Last: once review passes, the findings that did not block are shown as not fixed and their threads settled, without waiting for the merge.
+    # Last: once review passes, the findings that did not block are closed as won't fix and their threads settled, without waiting for the merge.
     - { id: advisoryFindings, task: change.advisoryProjected }
 
 - &merge

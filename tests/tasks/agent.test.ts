@@ -1420,6 +1420,17 @@ describe("agent.run", () => {
     });
   });
 
+  test("AC-4.4: changes-requested is not satisfied by a finding closed as won't fix", async () => {
+    const w = await world();
+    const findings = new ReviewFindings(w.store.sqlite());
+    const finding = findings.create({ issueId: "i1", runId: null, author: "reviewer", headSha: "older-head", body: "Advisory", priority: "P3" });
+    findings.wontFix("i1", finding.id, "conveyor");
+    w.setBehaviour(() => ({ outcome: "failure", status: "changes-requested", summary: "Needs work", reason: "advisory only" }));
+    expect(await w.run(false)).toEqual({
+      status: "fail", message: "Reviewer requested changes without an open finding for this item", route: { stop: "error" },
+    });
+  });
+
   test.each(["resolved", "dismissed", "withdrawn"] as const)("changes-requested cannot reuse a %s finding", async (state) => {
     const w = await world();
     const findings = new ReviewFindings(w.store.sqlite());
