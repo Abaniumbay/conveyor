@@ -210,6 +210,28 @@ describe("when environments are checked", () => {
   });
 });
 
+describe("the engine's message of a failed image or sandbox", () => {
+  test("AC-1.2 a sandbox failure's message is stored redacted with the configured secrets and known patterns, and a missing command has none", async () => {
+    const secret = "hunter2-very-secret";
+    const w = await world({
+      services: { db: { image: { reference: "example.com/db:1" }, ports: [5432], readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { PASSWORD: secret } } },
+      requires: { services: ["db"] },
+    });
+    const { execution } = backend(["w1"], () => answer({ sandbox: { ok: false, message: `cannot start sandbox: password=topsecret1 for ${secret}; weird-failure` } }));
+    await checkerOf(w, execution, () => Date.now()).pass();
+    const problem = w.store.environmentChecks().openProblems("repo").find((open) => open.prerequisite === "script:sandbox")!;
+    expect(problem.detail).toBe("the sandbox cannot start: the engine reported an error that is not listed here; see the worker's log");
+    expect(problem.engineMessage).toBe("cannot start sandbox: password=[redacted] for [redacted]; weird-failure");
+    const stored = JSON.stringify([w.store.environmentChecks().history("repo"), w.store.environmentChecks().openProblems("repo")]);
+    expect(stored).not.toContain(secret);
+    expect(stored).not.toContain("topsecret1");
+
+    const missing = await world({ requires: { commands: { dart: "any" } } });
+    await checkerOf(missing, backend(["w1"], () => answer({ commands: { dart: { found: false } } })).execution, () => Date.now()).pass();
+    expect(missing.store.environmentChecks().openProblems("repo").find((open) => open.prerequisite === "command:dart")!.engineMessage).toBeNull();
+  });
+});
+
 describe("a job that is first to use an environment", () => {
   test("AC-30.1 AC-30.2 jobs wait for the one bounded check of an unchecked environment and later ones do not wait", async () => {
     const w = await world();

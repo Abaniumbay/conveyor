@@ -449,7 +449,7 @@ describe("renderDashboard environment checks", () => {
       trust: { visibility: "unknown" as const, checkedAt: null, warning: null, permissionThreshold: "write, maintain, or admin", extraTrustedLogins: [], ignoredInputCategories: [] },
       report30d: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
     });
-    const failing = { ...base("failing"), environment: { status: "failed" as const, checkedAt: "2026-10-01T00:00:00.000Z", problems: [{ prerequisite: "command:versioned<b>", detail: "versioned<b> is 1.2.3, required >=2.0.0", workerId: "w1", openedAt: "2026-10-01T00:00:00.000Z" }] } };
+    const failing = { ...base("failing"), environment: { status: "failed" as const, checkedAt: "2026-10-01T00:00:00.000Z", problems: [{ prerequisite: "command:versioned<b>", detail: "versioned<b> is 1.2.3, required >=2.0.0", workerId: "w1", openedAt: "2026-10-01T00:00:00.000Z" }, { prerequisite: "script:sandbox", detail: "the sandbox cannot start: the engine reported an error that is not listed here; see the worker's log", engineMessage: "engine said <b>boom</b> [redacted]", workerId: "w1", openedAt: "2026-10-01T00:00:00.000Z" }] } };
     const repositories = [
       { ...base("fine"), environment: { status: "healthy" as const, problems: [], checkedAt: "2026-10-01T00:00:00.000Z" } },
       failing,
@@ -462,6 +462,8 @@ describe("renderDashboard environment checks", () => {
     const details = renderDashboard({ ...dashboard, view: "setup", repositoryDialog: "failing", repositories });
     expect(details).toContain("versioned&lt;b> is 1.2.3, required >=2.0.0");
     expect(details).toContain("command:versioned&lt;b>");
+    expect(details).toContain("the sandbox cannot start: the engine reported an error that is not listed here; see the worker's log <span class=\"repository-environment-engine-message\">Engine message: engine said &lt;b>boom&lt;/b> [redacted]</span>");
+    expect(details.split("repository-environment-engine-message").length - 1).toBe(1);
     expect(details).not.toContain("<b>");
   });
 });

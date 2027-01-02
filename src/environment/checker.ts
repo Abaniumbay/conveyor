@@ -175,7 +175,7 @@ export class EnvironmentChecker {
         if (index === 0) imageId = answer.imageId ?? "";
         if (!answer.image.ok && answer.image.unbuilt) execution.markUnbuilt?.(worker.id, probe.spec.image.reference);
         const login = probe.harness && answer.harness?.startable ? await this.#login(probe.harness, abort.signal) : "unknown";
-        found.push(...outcomesOf(target, answer, worker, login, probe.harness).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets) })));
+        found.push(...outcomesOf(target, answer, worker, login, probe.harness).map((outcome) => ({ ...outcome, detail: redact(outcome.detail, target.secrets), ...(outcome.engineMessage === undefined ? {} : { engineMessage: redact(outcome.engineMessage, target.secrets) }) })));
         if (!answer.image.ok || !answer.sandbox.ok) break;
       }
       prerequisites = merged(found);
