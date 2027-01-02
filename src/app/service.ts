@@ -29,7 +29,8 @@ import type { ChangeDelivery, CodeHost } from "../codehost/types";
 import { changeAction, pushAndEnsureChange, recoverClosedChange } from "../codehost/actions";
 import { dispatchTool } from "../tasks/dispatch";
 import { WorkspaceManager } from "../workspace/manager";
-import { displayName, formatDuration } from "../web/format";
+import { formatDuration } from "../web/format";
+import { stageName } from "../config/stage-name";
 import type { IssueJourneyViewModel, IssueWaitingViewModel } from "../web/types";
 import { ConfiguredStageRuntime, ensureRuntimeDirectories, type RuntimeIssueContext, type ScopedMcpFactory, type ScopedMcpLease, type SourceActionHandler } from "./runtime";
 import { IssueExecutor } from "./issue-executor";
@@ -1773,14 +1774,14 @@ export class ConveyorService {
       // The same context is rebuilt on every retry, so retrying only delays the stop.
       this.releaseOutageItem(issue.id);
       log.error("Stage context is over its byte limit; stopping as error", { ...this.itemFields(issue.id), stage: stageId }, error);
-      await this.stopAfterContextSize(issue.id, stageId, `${displayName(stageId)} stopped: ${message}`, 0);
+      await this.stopAfterContextSize(issue.id, stageId, `${stageName(this.config, issue.repositoryId, stageId)} stopped: ${message}`, 0);
       return true;
     }
     const script = scriptFailureCause(error);
     if (!script) return false;
     this.releaseOutageItem(issue.id);
     log.error("A stage script failed; stopping", { ...this.itemFields(issue.id), stage: stageId }, error);
-    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped: ${script.message}`, causeOfFailure(error), { kind: "script-failed", output: script.message });
+    await this.stopStage(issue, stageId, "error", `${stageName(this.config, issue.repositoryId, stageId)} stopped: ${script.message}`, causeOfFailure(error), { kind: "script-failed", output: script.message });
     return true;
   }
 
@@ -1831,7 +1832,7 @@ export class ConveyorService {
       return;
     }
     log.error("Stage stopped as error after repeated failures", { ...this.itemFields(issue.id), stage: stageId, attempts: failures }, error);
-    await this.stopStage(issue, stageId, "error", `${displayName(stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error), { kind: "repeated-failures", attempts: failures, lastError: message });
+    await this.stopStage(issue, stageId, "error", `${stageName(this.config, issue.repositoryId, stageId)} stopped after ${failures} failed attempts: ${message}`, causeOfFailure(error), { kind: "repeated-failures", attempts: failures, lastError: message });
   }
 
   /** The running GitHub outage, for the status and dashboard views. */

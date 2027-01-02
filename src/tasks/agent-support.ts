@@ -4,9 +4,11 @@
 import type { ConveyorConfig } from "../config/load";
 import type { ConversationStore, RunLogStore } from "../db/ports";
 import { EMPTY_USAGE, UNAVAILABLE_COST, type RunEnvelope } from "../runner/result";
+import { displayName } from "../config/stage-name";
 import { conveyorToolGuidance, type ToolNameGuidance } from "../mcp/guidance";
 
 export { conveyorToolGuidance } from "../mcp/guidance";
+export { displayName, stageName } from "../config/stage-name";
 /** Status an implementer returns when a planned test case is wrong or impossible; the item goes back to planning. */
 export const RETURN_TO_PLANNING = "return-to-planning";
 /** Status a planning agent returns when a criterion must change; the item goes back to refinement. */
@@ -49,14 +51,6 @@ export function prompt(
   ].join("\n");
 }
 
-export function displayName(id: string): string {
-  return id
-    .split(/[-_]/)
-    .filter(Boolean)
-    .map((part) => `${part[0]?.toUpperCase() ?? ""}${part.slice(1)}`)
-    .join(" ");
-}
-
 export function concise(value: unknown, maximum = 500): string {
   const text = String(value ?? "").replace(/\s+/g, " ").trim();
   return text.length <= maximum ? text : `${text.slice(0, maximum - 1)}…`;
@@ -67,14 +61,33 @@ export function sentence(value: unknown, maximum = 500): string {
   return /[.!?…]$/.test(text) ? text : `${text}.`;
 }
 
-export function producerConversationMessage(stageId: string, result: RunEnvelope): string {
+/**
+ * Text for people that keeps its line breaks. One that does not fit is shortened after a complete sentence,
+ * never inside one: when the first sentence alone is too long, it is shown whole.
+ */
+export function readable(value: unknown, maximum = 500): string {
+  const text = String(value ?? "").replace(/\r\n?/g, "\n").trim();
+  if (text.length <= maximum) return text;
+  const ends = (limit: number) => [...text.slice(0, limit).matchAll(/[.!?](?=\s|$)/g)].map((match) => match.index! + 1);
+  const within = ends(maximum).at(-1);
+  if (within) return text.slice(0, within);
+  const first = ends(text.length)[0];
+  return first ? text.slice(0, first) : text;
+}
+
+function readableSentence(value: unknown): string {
+  const text = readable(value);
+  return /[.!?…]$/.test(text) ? text : `${text}.`;
+}
+
+/** The conversation message of a finished agent run; `stageName` is the name the board shows. */
+export function producerConversationMessage(stageName: string, result: RunEnvelope): string {
   const stage = result.stageResult;
-  const stageName = displayName(stageId);
   if (stage.outcome === "success") {
-    return `${stageName} completed: ${sentence(stage.summary)}`;
+    return `${stageName} completed: ${readableSentence(stage.summary)}`;
   }
-  const reason = stage.reason ? sentence(stage.reason) : "No blocking reason was recorded.";
-  return `${stageName} stopped as ${concise(stage.status, 80)}.\n\n**Why:** ${reason}\n\n**Summary:** ${sentence(stage.summary)}`;
+  const reason = stage.reason ? readableSentence(stage.reason) : "No blocking reason was recorded.";
+  return `${stageName} stopped as ${concise(stage.status, 80)}.\n\n**Why:** ${reason}\n\n**Summary:** ${readableSentence(stage.summary)}`;
 }
 
 export function failedEnvelope(error: unknown, durationMs: number): RunEnvelope {
