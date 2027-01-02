@@ -19,7 +19,8 @@ import { hostContainerBackend } from "./host-container-backend";
 import { CodeHostRegistry } from "../../src/codehost/registry";
 import type { ChangeDelivery, ChangeRequest, CodeHost, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { loadConfig } from "../../src/config/load";
-import { DEFAULT_CI_TYPE } from "../../src/core/plugins";
+import { DEFAULT_CI_TYPE, type LoginState, type Plugin } from "../../src/core/plugins";
+import { PLUGINS } from "../../src/plugins";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
 import { CriterionApprovals, criterionTextHash } from "../../src/db/review-records";
 import type { Harness, HarnessRunInput } from "../../src/harness/types";
@@ -507,6 +508,8 @@ export interface DeliveryWorldOptions {
   codeGuardStages?: boolean;
   /** Every agent invocation fails with this error before doing any work, as a crashed runner does. */
   agentFailure?: Error;
+  /** What Codex's login check answers, in place of the real one. */
+  loginState?: () => Promise<LoginState>;
   /** Fails the agent run that starts as `stage` for the `count`th time, as a crashed runner does. */
   failAgent?: (event: { stage: string; count: number }) => Error | undefined;
   /** What the `count`th review run does (default: it approves). */
@@ -866,9 +869,11 @@ export async function deliveryWorld(options: DeliveryWorldOptions = {}): Promise
     })
     : github;
   // The public lifecycle reads CI from the simulated GitHub; otherwise the fake CI provider answers.
+  const codexPlugin = PLUGINS.find((plugin) => plugin.role === "harness" && plugin.type === "codex");
+  const loginOverride: Plugin[] = options.loginState && codexPlugin ? [{ ...codexPlugin, loginState: options.loginState } as Plugin] : [];
   const plugins = options.publicLifecycle
-    ? githubPlugins(config, observed as never)
-    : githubPlugins(config, observed as never, undefined, [{ role: "ci", configSchema: anyProvider, type: DEFAULT_CI_TYPE, create: () => provider }]);
+    ? githubPlugins(config, observed as never, undefined, loginOverride)
+    : githubPlugins(config, observed as never, undefined, [{ role: "ci", configSchema: anyProvider, type: DEFAULT_CI_TYPE, create: () => provider }, ...loginOverride]);
   const buildService = (forStore: ConveyorStore) => {
     const built = new ConveyorService(config, forStore, observed as never, {
       plugins,

@@ -284,6 +284,16 @@ A confirmed failure is one problem of the repository. Items that need the failed
 
 The Repositories page shows each repository's check status and, for an open problem, the failed prerequisite and what was observed. `conveyor doctor` lists the state of every repository while the service runs, also one that was never checked.
 
+## Harness logins
+
+A harness login that expired or was refused is recognised from the harness's own output, not guessed: a Codex run whose output contains `Failed to refresh token status=401`, and a Claude Code run whose output contains `OAuth session expired and could not be refreshed` (or whose host-side login refresh was refused), fails as a login failure, not as an ordinary process failure. A usage-limit message beside the same noise stays a usage limit. The failure message names only the harness, never a token or the output's credential text.
+
+Conveyor then marks that harness as unavailable for every item, and no run starts on it. An item whose agent list has another agent on a working harness falls back to that agent and says so in its conversation. An item with no such agent waits with the reason `Waiting for the codex login` (or the harness's name): it is no error and no stop, it uses none of the `settings.retries` attempts, and it counts in no stop report. This differs from the environment checks above, which look at one repository's worker; a harness login is one state for the whole service and is kept in memory, so a restart starts clean and the next failing run marks the harness again.
+
+Conveyor checks the login every 5 minutes. A Codex login is asked of its endpoint; a harness that cannot be asked (Claude Code) is let through for one trial run after the interval, and a trial that fails again makes the harness unavailable for another interval. Once a check finds the login working, or the trial run works, every item waiting for the harness continues by itself, with no retry or resume from a person. Renewing the login (for example `codex login` or `claude login` on the host) is all the owner has to do.
+
+The owner gets one notification for each time a harness's login starts failing, as a web push notification (category `environment`) naming the harness, however many items wait; it is not sent again while the login keeps failing, and not per item. The dashboard's **System attention** list shows the harness, since when and how many items wait, and the line disappears when the login works (see [the dashboard](dashboard.md)).
+
 ## Closed items and recovery
 
 When GitHub closes an enrolled or paused item, Conveyor resolves it from the closure delivery. If its current Conveyor change is confirmed merged, including a merge performed by a person, Conveyor records that merge and continues at the configured post-merge stage. If no current merged change exists, Conveyor removes only its own enrollment and control labels, preserves unrelated labels, records `closed without a merged change` in the item's Journey, and removes the item from the Board.

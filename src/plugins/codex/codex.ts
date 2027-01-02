@@ -92,6 +92,7 @@ export { CODEX_CONTROL_PLANE_HOSTS };
 
 export type CodexErrorKind =
   | "usage-limit"
+  | "login"
   | "sandbox"
   | "process"
   | "protocol"
@@ -215,6 +216,8 @@ interface CodexEvent {
   item?: { type?: string; aggregated_output?: unknown; exit_code?: number | null; status?: string };
 }
 
+/** Codex's own words when its login could not be renewed; matched on the raw output, which a routed run strips from its text. */
+const LOGIN_FAILURE_PATTERN = /Failed to refresh token\b[^\n]*\bstatus=401/i;
 const USAGE_LIMIT_PATTERN = /usage limit|rate limit|too many requests|\b429\b|quota/i;
 function tomlString(value: string): string {
   return JSON.stringify(value);
@@ -491,9 +494,14 @@ export async function runCodex(input: CodexRunInput): Promise<RunEnvelope> {
   if (exitCode !== 0) {
     const kind = USAGE_LIMIT_PATTERN.test(`${failureDetail}\n${raw}`)
       ? "usage-limit"
-      : "process";
+      : LOGIN_FAILURE_PATTERN.test(`${stderr}\n${raw}`)
+        ? "login"
+        : "process";
+    // The login failure's own text is left out of the reason: it names only the Codex login.
     throw withCleanupError(new CodexRunnerError(
-      `Codex exited with code ${exitCode}${processLimitCause(child.processLimit)}${failureDetail ? `: ${failureDetail}` : ""}`,
+      kind === "login"
+        ? `Codex login expired or was refused (exit code ${exitCode})`
+        : `Codex exited with code ${exitCode}${processLimitCause(child.processLimit)}${failureDetail ? `: ${failureDetail}` : ""}`,
       kind,
       exitCode,
       stderr,

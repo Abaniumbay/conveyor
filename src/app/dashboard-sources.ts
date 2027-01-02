@@ -62,6 +62,8 @@ export interface DashboardSources {
   drain(): DrainState | null;
   /** The running GitHub outage and the items waiting on it, or null. */
   githubOutage(): { since: string; waitingItems: string[] } | null;
+  /** The harnesses whose login fails, since when, and how many items wait for each. */
+  harnessLogins(): Array<{ harness: string; since: string; waiting: number }>;
   /** What an item waits for after an infrastructure failure, or null. */
   retryWaiting(issueId: string): IssueWaitingViewModel | null;
   /**

@@ -40,6 +40,20 @@ describe("the owner's report of an environment problem", () => {
     store.close();
   });
 
+  test("a harness login failure reaches a subscriber once and links to the dashboard, not a repository page", async () => {
+    const { store } = await open();
+    const account = store.createDashboardUser("owner", "hash");
+    store.putPushSubscription(account.id, "https://push.example/a", { p256dh: "k", auth: "s" });
+    store.setPushPreferences(account.id, { questions: false, stopped: false, done: true });
+    store.reportHarnessLoginFailure("codex");
+    const sent: string[] = [];
+    const sender = async (_: unknown, payload: string) => { sent.push(payload); };
+    await deliverPushEvents(store, () => null, configuration, sender);
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!)).toMatchObject({ category: "environment", url: "/" });
+    store.close();
+  });
+
   test("AC-48.1: the same prerequisite failing again after resolution is reported anew", async () => {
     const { store } = await open();
     const account = store.createDashboardUser("owner", "hash");

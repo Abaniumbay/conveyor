@@ -39,7 +39,7 @@ const envelope = (over: ReturnType<Behaviour>): RunEnvelope => ({
   usage: { ...usage }, cost: { ...UNAVAILABLE_COST }, durationMs: 5, exitCode: 0, artifacts: [], stderr: "",
 });
 
-async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; createFails?: Error } = {}) {
+async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; createFails?: Error; otherHarness?: boolean; unavailable?: string[]; working?: string[] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-agent-"));
   directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
@@ -88,8 +88,15 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
       kaveh: { runner: "codex", instructions, tasks: ["agent.reportProgress"], name: "Kaveh", title: "Implementer", workspaceAccess: "write" },
       shirin: { runner: "codex", instructions, tasks: ["agent.reportProgress"], name: "Shirin", title: "Reviewer", workspaceAccess: "read-only" },
     },
-    runners: { codex: { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true } },
+    runners: {
+      codex: { type: "codex", command: "codex", sandbox: "workspace-write", automaticApprovals: true },
+      claude: { type: "claude-code", command: "claude", sandbox: "workspace-write" },
+    },
   } as unknown as ConveyorConfig;
+  // Shirin runs on a harness of another type, with calls of its own.
+  if (options.otherHarness) config.agents.shirin!.runner = "claude";
+  const otherCalls: Call[] = [];
+  const logins = { failed: [] as Array<[string, string | null]>, recovered: [] as string[], released: [] as string[], unavailable: new Set(options.unavailable ?? []), working: new Set(options.working ?? []) };
 
   const calls: Call[] = [];
   const leases: Array<{ runId: string; allowedTools: readonly string[]; toolNameGuidance: unknown; closed: boolean }> = [];
@@ -108,7 +115,17 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
     store, config, items: {} as never, git: {} as never, workspaces,
     repository: { id: "repo", address: "o/r", folder: "/f", baseBranch: "main" },
     issueId: "i1", sourceGuidance: "GUIDE", signal: controller.signal,
-    harnesses: { codex: harness },
+    harnesses: {
+      codex: harness,
+      "claude-code": { ...harness, async run(input: HarnessRunInput) { otherCalls.push(input as Call); return envelope(behaviour(input as Call, leases.at(-1)!.runId, store)); } },
+    },
+    harnessLogin: {
+      unavailable: (type: string) => logins.unavailable.has(type),
+      confirmed: async (type: string) => !logins.working.has(type),
+      failed: (type: string, waiting: string | null) => { logins.failed.push([type, waiting]); },
+      recovered: (type: string) => { logins.recovered.push(type); },
+      release: (itemId: string) => { logins.released.push(itemId); },
+    },
     delivery: async () => ({ pullRequest: null, checks: [] }),
     mcp: {
       create: async (input: { runId: string; allowedTools: readonly string[]; toolNameGuidance?: unknown }) => {
@@ -124,7 +141,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
       context, deps, config,
       instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
     });
-  return { store, run, context, deps, config, calls, leases, controller, managerCalls, root, setBehaviour: (b: Behaviour) => { behaviour = b; } };
+  return { store, run, context, deps, config, calls, otherCalls, logins, leases, controller, managerCalls, root, setBehaviour: (b: Behaviour) => { behaviour = b; } };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -159,6 +176,51 @@ describe("agent.run", () => {
     expect(w.leases[1]!.allowedTools).toEqual(["conversation.get"]);
     const notes = w.store.listConversationMessages("i1", 100).filter((message) => message.actorName === "Conveyor").map((message) => message.message);
     expect(notes).toEqual(["Kaveh could not run (Claude usage limit reached); Shirin takes this implementation instead."]);
+  });
+
+  const loginError = () => Object.assign(new Error("OAuth session expired and could not be refreshed"), { kind: "login" });
+
+  test("a login failure runs the next agent on a working harness, reports the harness once and is no infrastructure failure", async () => {
+    const w = await world({ otherHarness: true });
+    let calls = 0;
+    w.setBehaviour(() => { if (++calls === 1) throw loginError(); return {}; });
+    const result = await w.run(false, { agents: ["kaveh", "shirin"] });
+    expect(outcome(result)).toMatchObject({ agentId: "shirin", status: "done" });
+    expect(w.logins.failed).toEqual([["codex", null]]);
+    expect(w.otherCalls).toHaveLength(1);
+    const messages = w.store.listConversationMessages("i1", 100).filter((m) => m.actorName === "Conveyor").map((m) => m.message);
+    expect(messages).toEqual(["Kaveh could not run (the codex login expired or was refused); Shirin takes this implementation instead."]);
+  });
+
+  test("with no agent left on a working harness a login failure waits, naming the harness, and never tries the same harness twice", async () => {
+    const w = await world();
+    w.setBehaviour(() => { throw loginError(); });
+    const result = await w.run(false, { agents: ["kaveh", "shirin"] });
+    expect(result).toMatchObject({ status: "pending", unlimited: true, message: expect.stringMatching(/codex login/) });
+    expect(w.calls).toHaveLength(1);
+    expect(w.logins.failed).toEqual([["codex", "i1"]]);
+  });
+
+  test("a login error while the login check says it works is an ordinary failure: no harness is marked and the item does not wait", async () => {
+    const w = await world({ working: ["codex"] });
+    w.setBehaviour(() => { throw loginError(); });
+    const error = await w.run(false, { agent: "kaveh" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(w.logins.failed).toEqual([]);
+  });
+
+  test("a harness known to fail is never started: the next agent runs, or the item waits with no call at all", async () => {
+    const w = await world({ otherHarness: true, unavailable: ["codex"] });
+    const result = await w.run(false, { agents: ["kaveh", "shirin"] });
+    expect(result.status).toBe("pass");
+    expect(w.calls).toHaveLength(0);
+    expect(w.otherCalls).toHaveLength(1);
+    expect(w.logins.failed).toEqual([]);
+    const only = await world({ unavailable: ["codex"] });
+    const waiting = await only.run(false, { agent: "kaveh" });
+    expect(waiting).toMatchObject({ status: "pending", unlimited: true, message: expect.stringContaining("codex login") });
+    expect(only.calls).toHaveLength(0);
+    expect(only.logins.failed).toEqual([["codex", "i1"]]);
   });
 
   const invalid = (sessionId: string | null = "sess-1") => Object.assign(

@@ -42,7 +42,7 @@ export interface ClaudeCodeRunInput extends HarnessRunInput {
   confined?: boolean;
 }
 
-export type ClaudeCodeErrorKind = "usage-limit" | "sandbox" | "process" | "protocol" | "invalid-result" | "timeout" | "interrupted";
+export type ClaudeCodeErrorKind = "usage-limit" | "login" | "sandbox" | "process" | "protocol" | "invalid-result" | "timeout" | "interrupted";
 
 export class ClaudeCodeRunnerError extends Error {
   override readonly name = "ClaudeCodeRunnerError";
@@ -120,6 +120,8 @@ class MessageUsage {
   }
 }
 
+/** Claude Code's own words when its login session ended and could not be renewed. */
+const LOGIN_FAILURE_PATTERN = /OAuth session expired and could not be refreshed/i;
 const USAGE_LIMIT_PATTERN = /usage limit|rate limit|limit reached|too many requests|\b429\b|quota|overloaded/i;
 /** The built-in tools a read-only agent gets; edits and writes are not among them. */
 const READ_ONLY_TOOLS = ["Read", "Grep", "Glob", "Bash"];
@@ -463,9 +465,13 @@ export async function runClaudeCode(input: ClaudeCodeRunInput): Promise<RunEnvel
     if (exitCode !== 0 || final?.is_error) {
       // A login the host could not refresh is the failure's cause; the sandbox saw only a generic bad gateway.
       const loginFailure = credentials.loginFailure();
-      if (loginFailure === "renew") throw new ClaudeCodeRunnerError("the Claude Code login has expired and cannot be refreshed: renew it with `claude login`", "process", exitCode, stderr);
+      if (loginFailure === "renew") throw new ClaudeCodeRunnerError("the Claude Code login has expired and cannot be refreshed: renew it with `claude login`", "login", exitCode, stderr);
       if (loginFailure === "unavailable") throw new ClaudeCodeRunnerError("Claude Code could not start: the login refresh endpoint was unreachable or failed; the run is retried", "protocol", exitCode, stderr);
-      const kind = USAGE_LIMIT_PATTERN.test(`${detail}\n${raw.slice(-4_000)}`) ? "usage-limit" : "process";
+      const output = `${detail}\n${raw.slice(-4_000)}`;
+      if (!USAGE_LIMIT_PATTERN.test(output) && LOGIN_FAILURE_PATTERN.test(output)) {
+        throw new ClaudeCodeRunnerError("the Claude Code login has expired or was refused: renew it with `claude login`", "login", exitCode, stderr);
+      }
+      const kind = USAGE_LIMIT_PATTERN.test(output) ? "usage-limit" : "process";
       throw new ClaudeCodeRunnerError(`Claude Code exited with code ${exitCode}${processLimitCause(child.processLimit)}${detail ? `: ${detail}` : ""}`, kind, exitCode, stderr);
     }
     if (invalidLine) throw new ClaudeCodeRunnerError(`Claude Code emitted invalid JSONL: ${invalidLine}`, "protocol", exitCode, stderr);

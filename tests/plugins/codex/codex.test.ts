@@ -438,9 +438,11 @@ describe("runCodex", () => {
     }
   });
 
-  test("the 401 and the approval warning alone are a process failure, not a usage limit", async () => {
+  test("the 401 and the approval warning alone are a login failure, not a usage limit or a process failure", async () => {
     const files = await fixture(failing("", `${REFRESH_NOISE}\n${APPROVAL_WARNING}`));
-    await expect(runCodex(runInput(files))).rejects.toMatchObject({ kind: "process" });
+    await expect(runCodex(runInput(files))).rejects.toMatchObject({ kind: "login", exitCode: 1 });
+    const other = await fixture(failing("", "something else broke"));
+    await expect(runCodex(runInput(other))).rejects.toMatchObject({ kind: "process" });
   });
 
   const runInput = (files: Awaited<ReturnType<typeof fixture>>) => ({
