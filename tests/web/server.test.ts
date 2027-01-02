@@ -1593,8 +1593,8 @@ describe("dashboard commands", () => {
     }));
     const routes: Array<[string, () => Promise<Response>]> = [
       ["question.answer", () => form("/questions/q-1/answer", { answer: "yes" })],
-      ["operatorDecision.change", () => form("/operator-decisions/7/change", { answer: "stable" })],
-      ["operatorDecision.withdraw", () => form("/operator-decisions/8/withdraw", {})],
+      ["decision.change", () => form("/operator-decisions/7/change", { answer: "stable" })],
+      ["decision.withdraw", () => form("/operator-decisions/8/withdraw", {})],
       ["gate.setItemApproval", () => form("/manual-gates/requirement", { issueId: "i-1", stageId: "review", required: "true" })],
       ["gate.approve", () => form("/manual-gates/approve", { issueId: "i-1", stageId: "review", gateId: "gate" })],
       ["backlog.reorder", () => form("/backlog/reorder", { issueId: "i-1", direction: "up" })],

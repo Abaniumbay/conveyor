@@ -534,6 +534,10 @@ config web.steering.agent
 config web.steering.periodic
 config web.steering.periodic.interval
 config web.steering.recovery
+config web.steering.recovery.decide
+config web.steering.recovery.decide.dependencyUpdates
+config web.steering.recovery.decide.minPackageAge
+config web.steering.recovery.decide.questions
 config web.steering.recovery.enabled
 config web.steering.recovery.fallbackAgent
 config web.steering.recovery.trackingRepository
@@ -612,6 +616,9 @@ event message.posted
 event notifications.settingsChanged
 event notifications.subscribed
 event notifications.unsubscribed
+event operator.decisionCorrected
+event operator.decisionRecorded
+event operator.questionHandedOver
 event operatorMcpToken.created
 event operatorMcpToken.revoked
 event question.asked
@@ -800,6 +807,13 @@ event-field message.posted role
 event-field notifications.settingsChanged accountId
 event-field notifications.subscribed accountId
 event-field notifications.unsubscribed accountId
+event-field operator.decisionCorrected kind
+event-field operator.decisionCorrected ref
+event-field operator.decisionCorrected state
+event-field operator.decisionRecorded kind
+event-field operator.decisionRecorded ref
+event-field operator.questionHandedOver category
+event-field operator.questionHandedOver questionId
 event-field operatorMcpToken.created tokenId
 event-field operatorMcpToken.revoked tokenId
 event-field question.asked questionId
@@ -992,12 +1006,14 @@ task legacy.exitCheck
 task legacy.produce
 task legacy.succeeded
 task operator.answerItemQuestion
+task operator.approveDependencyUpdate
 task operator.correctStopCause
 task operator.findItem
 task operator.getBoard
 task operator.getFailureLog
 task operator.getItemHistory
 task operator.handOver
+task operator.handQuestionToOwner
 task operator.moveBacklogItem
 task operator.recordStopExplanation
 task operator.reportStoppedItemOutcome
@@ -1202,6 +1218,10 @@ task-input item.setType type
 task-input operator.answerItemQuestion answer
 task-input operator.answerItemQuestion evidence
 task-input operator.answerItemQuestion questionId
+task-input operator.answerItemQuestion reason
+task-input operator.approveDependencyUpdate headSha
+task-input operator.approveDependencyUpdate itemId
+task-input operator.approveDependencyUpdate reason
 task-input operator.correctStopCause cause
 task-input operator.correctStopCause itemId
 task-input operator.correctStopCause stopId
@@ -1222,6 +1242,10 @@ task-input operator.getItemHistory runLimit
 task-input operator.handOver choices
 task-input operator.handOver itemId
 task-input operator.handOver reason
+task-input operator.handQuestionToOwner category
+task-input operator.handQuestionToOwner questionId
+task-input operator.handQuestionToOwner reason
+task-input operator.handQuestionToOwner recommended
 task-input operator.moveBacklogItem beforeItemId
 task-input operator.moveBacklogItem itemId
 task-input operator.moveBacklogItem position

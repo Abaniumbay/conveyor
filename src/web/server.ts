@@ -1661,8 +1661,8 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       if (decisionRoute[2] === "change" && (answer === null || answer.trim().length === 0 || answer.length > 4_000)) return text("An answer is required", 400);
       try {
         const { correlationId } = decisionRoute[2] === "change"
-          ? await dependencies.dispatch("operatorDecision.change", { decisionId, answer: answer! }, actorOf(currentSession))
-          : await dependencies.dispatch("operatorDecision.withdraw", { decisionId }, actorOf(currentSession));
+          ? await dependencies.dispatch("decision.change", { decisionId, answer: answer! }, actorOf(currentSession))
+          : await dependencies.dispatch("decision.withdraw", { decisionId }, actorOf(currentSession));
         if (wantsJson(request)) return json({ ok: true, correlationId });
         return redirect("/board");
       } catch (error) {

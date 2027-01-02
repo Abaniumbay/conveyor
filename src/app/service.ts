@@ -1129,8 +1129,8 @@ export class ConveyorService {
     commands.handle("finding.reclassify", (input, actor) => this.reclassifyFinding(input.issueId, input.findingId, input.type, actor.name));
     commands.handle("backlog.reorder", (input) => this.reorderBacklog(input.issueId, input.direction));
     commands.handle("backlog.move", (input) => this.moveBacklogIssue(input.issueId, input.beforeIssueId));
-    commands.handle("operatorDecision.change", (input, actor) => this.#decisionChanges.changeAnswer(input.decisionId, input.answer, actor));
-    commands.handle("operatorDecision.withdraw", (input, actor) => this.#decisionChanges.withdrawApproval(input.decisionId, actor));
+    commands.handle("decision.change", (input, actor) => this.#decisionChanges.changeAnswer(input.decisionId, input.answer, actor));
+    commands.handle("decision.withdraw", (input, actor) => this.#decisionChanges.withdrawApproval(input.decisionId, actor));
     commands.handle("steering.start", (input) => this.startSteering(input.prompt));
     commands.handle("account.create", (input) => {
       const created = this.store.createDashboardUser(input.username, input.passwordHash);

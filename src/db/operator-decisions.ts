@@ -84,7 +84,7 @@ export class OperatorDecisions {
 
   /** Every decision, newest first. */
   list(): OperatorDecision[] {
-    return (this.database.query(`SELECT ${COLUMNS} FROM operator_decisions ORDER BY id DESC`).all() as DecisionRow[]).map(decisionOf);
+    return (this.database.query(`SELECT ${COLUMNS} FROM operator_decisions WHERE id > 0 ORDER BY id DESC LIMIT 200`).all() as DecisionRow[]).map(decisionOf);
   }
 
   get(id: number): OperatorDecision | null {

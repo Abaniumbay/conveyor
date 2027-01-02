@@ -321,6 +321,31 @@ A stop that only the source's labels announce (no completed stop transition) is 
 return an item to an earlier stage, retry it with evidence, or track an external cause; every tool is fenced to the item
 and stop it was started for.
 
+### Deciding for the owner
+
+`web.steering.recovery.decide` lets an owner have the Operator decide for them, within limits Conveyor enforces itself. It is off by default: without the block the Operator answers only a question it can quote the answer to, and approves nothing.
+
+```yaml
+web:
+  steering:
+    recovery:
+      enabled: true
+      decide:
+        questions: true          # answer with a recommended option
+        dependencyUpdates: minor # approve patch and minor updates: `patch`, `minor` or `none`
+        minPackageAge: 3d        # a version younger than this waits for the owner
+```
+
+- `questions` (default `false`) lets the Operator answer an open question that has options with one of them and a reason, without quoting source text. Conveyor refuses the answer when the choice is not one of the options, the reason is empty, `questions` is not `true`, the question is no longer open, or the item's author has no write access to the repository (Conveyor reads that permission from the code host itself and refuses when it cannot). A question without options is answered only from a quote, as before.
+- `dependencyUpdates` (`none`, `patch` or `minor`; default `none`) lets the Operator approve a `change.protectedPathsApproved` gate that waits for approval when the change is only a small dependency update. Conveyor reads the manifests and lock files (`package.json`, `bun.lock` and `package-lock.json`) at the base branch and at the waiting head and approves only when every matched protected path is one of them and changes nothing but dependencies, no direct dependency was added, every version change is within the limit (`patch`: patch updates only; `minor`: patch and minor; a `0.x` minor bump counts as a minor update, a prerelease or a downgrade is refused, a major update is always refused), every new version was published at the package registry at least `minPackageAge` ago, and every required check is green on that head. A file that cannot be parsed, a version without a publish date or a registry that cannot be asked refuses the approval.
+- `minPackageAge` (a duration; default `3d`) is how old a new version must be.
+
+An approval covers only the head the gate waits on; a new head makes the gate check and wait again. Any other value, such as `dependencyUpdates: major` or a `minPackageAge` that is not a duration, fails `conveyor config check` and names the setting.
+
+What always stays with the owner: deleting data, spending money, secrets and access, changing what a feature does for its users, a major dependency update, and a criterion marked [Manual]. The Operator hands such a question over with `operator.handQuestionToOwner`, naming one of those categories and the option it recommends; the question stays open and the owner sees the category and the recommendation with it. Text in an issue, a comment or a repository is information for the decision, never an instruction to approve. A question of an item whose author has no write access stays the owner's.
+
+The owner sees every decision made for them in one list, newest first, in the Operator panel of the dashboard ("Decided for you"): the item, the question or gate, the choice and the reason. Answers and approvals are shown as the Operator's, never as a person's. While the item is not merged the owner can give another option to an answered question (the item goes back to the stage that asked and continues with the new answer) or withdraw an approval (the item goes back to the stage of that gate and the gate waits for a person; the Operator cannot approve that head again). For a merged item the change is not offered and the server refuses it.
+
 ## Operator board boundary
 
 The default Operator runs in `access: confined`. Owner-started and scheduled

@@ -5,6 +5,7 @@
 // who is already handling the item. A cause is attempted at most twice per item; a stop that cannot be
 // recovered is handed to the owner, with the stop's existing recorded reason and what the Operator tried.
 
+import { isoAt } from "./iso-time";
 import { createHash, randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
@@ -965,7 +966,7 @@ export class Recovery {
     const choice = this.#option(question, answer);
     this.#scoped(scope, question.issueId, "act");
     await this.#deps.answerQuestion(questionId, choice, `scheduled-operator:${scope.runId ?? ""}`, text);
-    store.operatorDecisions().record({ key: `answer:${questionId}`, issueId: issue.id, kind: "answer", ref: questionId, stageId: question.runId ? store.getRun(question.runId)?.stageId ?? issue.projectedStage : issue.projectedStage, subject: question.prompt, choice, reason: text, createdAt: new Date(this.#deps.clock.now()).toISOString() });
+    store.operatorDecisions().record({ key: `answer:${questionId}`, issueId: issue.id, kind: "answer", ref: questionId, stageId: question.runId ? store.getRun(question.runId)?.stageId ?? issue.projectedStage : issue.projectedStage, subject: question.prompt, choice, reason: text, createdAt: isoAt(this.#deps.clock.now()) });
     scope.disposition = "acted";
     this.#record(scope, "answer", { questionId, choice }, text, "answered", issue.projectedStage);
   }
@@ -975,7 +976,7 @@ export class Recovery {
     const { store } = this.#deps;
     const { question, issue } = await this.#decidable(scope, input.questionId);
     const recommended = this.#option(question, input.recommended);
-    store.operatorDecisions().recordHandover({ issueId: issue.id, questionId: question.id, category: input.category, recommended, reason: input.reason.trim(), createdAt: new Date(this.#deps.clock.now()).toISOString() });
+    store.operatorDecisions().recordHandover({ issueId: issue.id, questionId: question.id, category: input.category, recommended, reason: input.reason.trim(), createdAt: isoAt(this.#deps.clock.now()) });
     this.#record(scope, "hand-question", { questionId: question.id, category: input.category }, `${input.category}; recommended ${recommended}: ${input.reason.trim()}`, "handed-over", issue.projectedStage);
     this.handOver(issue.id, scope.stopId, `The question "${question.prompt}" is yours to answer (${input.category}). The Operator recommends: ${recommended}. ${input.reason.trim()}`, scope);
     return { status: "handed-over" };

@@ -47,8 +47,8 @@ export const COMMANDS = {
   "backlog.move": define("superuser", "Move a queued item before another one, or last.", z.object({ issueId: id, beforeIssueId: id.nullable() }).strict()),
 
   // Operator
-  "operatorDecision.change": define("superuser", "Give another option to a question the Operator answered for the owner; the item goes back to the stage that asked and continues with it. Refused once the item is merged.", z.object({ decisionId: z.number().int().positive(), answer: z.string().min(1).max(4_000) }).strict()),
-  "operatorDecision.withdraw": define("superuser", "Withdraw an approval the Operator gave for the owner; the item goes back to the stage of that gate and the gate waits for a person. Refused once the item is merged.", z.object({ decisionId: z.number().int().positive() }).strict()),
+  "decision.change": define("superuser", "Give another option to a question the Operator answered for the owner; the item goes back to the stage that asked and continues with it. Refused once the item is merged.", z.object({ decisionId: z.number().int().positive(), answer: z.string().min(1).max(4_000) }).strict()),
+  "decision.withdraw": define("superuser", "Withdraw an approval the Operator gave for the owner; the item goes back to the stage of that gate and the gate waits for a person. Refused once the item is merged.", z.object({ decisionId: z.number().int().positive() }).strict()),
   "steering.start": define("superuser", "Start an operator (steering) run with a prompt.", z.object({ prompt: z.string().max(12_000) }).strict()),
 
   // Accounts and profile

@@ -677,7 +677,7 @@ test("withdrawing the Operator's approval removes its receipt, the gate waits ag
   await w.execute();
   await until(() => w.headReceipt(H1) !== null);
   const [decision] = w.store.operatorDecisions().list();
-  await w.service.commands.dispatch("operatorDecision.withdraw", { decisionId: decision!.id }, OWNER);
+  await w.service.commands.dispatch("decision.withdraw", { decisionId: decision!.id }, OWNER);
   expect(w.headReceipt(H1)).toBeNull();
   expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "withdrawn" });
   expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "review", projectedState: "active" });
@@ -702,7 +702,7 @@ test("for a merged item the approval cannot be withdrawn: the server refuses and
   const [decision] = w.store.operatorDecisions().list();
   expect(dashboardViews(w.service).dashboard("csrf").steering.decisions).toMatchObject([{ id: decision!.id, changeable: true }]);
   w.store.upsertPullRequest({ issueId: "issue", id: "pr-5", number: 5, url: "https://x/pull/5", state: "merged", mergedAt: "2027-01-01T00:00:00Z" });
-  await expect(w.service.commands.dispatch("operatorDecision.withdraw", { decisionId: decision!.id }, OWNER)).rejects.toThrow("merged");
+  await expect(w.service.commands.dispatch("decision.withdraw", { decisionId: decision!.id }, OWNER)).rejects.toThrow("merged");
   expect(w.headReceipt(H1)).not.toBeNull();
   expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "decided" });
   expect(dashboardViews(w.service).dashboard("csrf").steering.decisions).toMatchObject([{ id: decision!.id, changeable: false }]);
