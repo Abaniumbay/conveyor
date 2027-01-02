@@ -9,7 +9,7 @@ test("the documents explain how questions and stops are grouped, shown, answered
     expect(mcp, text).toContain(text);
   }
   for (const tool of ["operator.getOpenCauses", "operator.groupByCause"]) expect(tasks, tool).toContain(tool);
-  for (const text of ["one card with its cause", "answer of every question in the group", "stays open and the result names it", "retried exactly once", "its result", "not notified again"]) {
-    expect(dashboard, text).toContain(text.replace("its result", "its result"));
+  for (const text of ["one card with its cause", "answer of every question in the group", "stays open and the result names it", "retried exactly once", "each item shows its result", "not notified again"]) {
+    expect(dashboard, text).toContain(text);
   }
 });

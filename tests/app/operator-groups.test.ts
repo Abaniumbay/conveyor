@@ -76,9 +76,9 @@ describe("the Operator groups questions and stops", () => {
     w.store.pauseRepository("tracker", "maintenance", "admin");
     const call = await grant(w, "run-1");
 
-    await expect(call("operator.groupByCause", { cause: CAUSE, itemIds: ["a", "d"] })).rejects.toThrow("d");
+    await expect(call("operator.groupByCause", { cause: CAUSE, itemIds: ["a", "d"] })).rejects.toThrow("Item d has no open question or stop; nothing was grouped.");
     expect(w.store.operatorGroups().list()).toEqual([]);
-    await expect(call("operator.groupByCause", { cause: CAUSE, itemIds: ["a", "p"] })).rejects.toThrow("p");
+    await expect(call("operator.groupByCause", { cause: CAUSE, itemIds: ["a", "p"] })).rejects.toThrow("Item p is in a paused repository; nothing was grouped.");
     expect(w.store.operatorGroups().list()).toEqual([]);
 
     const bound = await grant(w, "run-2", { stopExplanation: { itemId: "a", stopId: "stop-a" } });
