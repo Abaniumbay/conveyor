@@ -35,14 +35,8 @@ const config = {
   },
 } as unknown as ConveyorConfig;
 
-async function world() {
-  const root = await mkdtemp(path.join(tmpdir(), "conveyor-repository-summary-"));
-  directories.push(root);
-  const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
+function seeder(store: ConveyorStore) {
   const db = store.sqlite();
-  for (const id of ["alpha", "empty", "unconfigured"]) {
-    store.upsertRepository({ id, configName: id, source: "github", address: `owner/${id}`, folder: `/work/${id}`, configHash: "h" });
-  }
   const issue = (id: string, repositoryId: string, number: number, state: string, stage: string | null) => {
     store.upsertIssue({
       id, repositoryId, sourceNumber: number, sourceUrl: `https://example.test/${number}`, title: `Item ${number}`,
@@ -50,9 +44,10 @@ async function world() {
     });
     store.setIssueProjection(id, { state, stage, warning: null });
   };
-  const run = (id: string, issueId: string, status: string, startedAt: string, input = 0, output = 0) => {
-    db.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES (?, ?, 'implementation', 1, 'producer', ?, 'h', ?, ?)")
-      .run(id, issueId, status, startedAt, status === "running" ? null : startedAt);
+  const run = (id: string, issueId: string, status: string, startedAt: string, input = 0, output = 0, extra: { finishedAt?: string; kind?: string; usage?: boolean } = {}) => {
+    db.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES (?, ?, 'implementation', 1, ?, ?, 'h', ?, ?)")
+      .run(id, issueId, extra.kind ?? "producer", status, startedAt, status === "running" ? null : extra.finishedAt ?? startedAt);
+    if (extra.usage === false) return;
     db.query("INSERT INTO usage_cost_entries(id, run_id, input_tokens, output_tokens, cached_tokens, source, duration_ms, created_at) VALUES (?, ?, ?, ?, 0, 'unavailable', 0, ?)")
       .run(`usage-${id}`, id, input, output, startedAt);
   };
@@ -60,6 +55,23 @@ async function world() {
     db.query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES (?, ?, 'review', 'review', 'completed', ?, ?, 'advance')")
       .run(id, issueId, at, at);
   };
+  return { issue, run, delivery };
+}
+
+async function emptyWorld() {
+  const root = await mkdtemp(path.join(tmpdir(), "conveyor-repository-summary-"));
+  directories.push(root);
+  const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
+  for (const id of ["alpha", "empty", "unconfigured"]) {
+    store.upsertRepository({ id, configName: id, source: "github", address: `owner/${id}`, folder: `/work/${id}`, configHash: "h" });
+  }
+  return store;
+}
+
+async function world() {
+  const store = await emptyWorld();
+  const { issue, run, delivery } = seeder(store);
+  const db = store.sqlite();
 
   issue("running", "alpha", 1, "active", "implementation");
   run("running-run", "running", "running", "2026-10-19T23:00:00.000Z");
@@ -87,6 +99,95 @@ async function world() {
   delivery("unconfigured-delivery", "unconfigured", "2026-10-19T12:00:00.000Z");
   return store;
 }
+
+const DAY = 86_400_000;
+const at = (ms: number) => new Date(ms).toISOString();
+
+const figures = (summary: { report30d: unknown }) => summary.report30d;
+const reportFigures = (row: { delivered: number; inputTokens: number; outputTokens: number; agentMs: number } | undefined) =>
+  row && { delivered: row.delivered, inputTokens: row.inputTokens, outputTokens: row.outputTokens, agentMs: row.agentMs };
+
+describe("the 30-day repository figures", () => {
+  const compare = (store: ConveyorStore, now: Date) => {
+    const summaries = buildRepositorySummaries({ store, config, now }).repositories;
+    const report = buildReport({ store, config, period: "30d", repository: null, now });
+    for (const summary of summaries) expect(figures(summary)).toEqual(reportFigures(report.byRepository.find((row) => row.id === summary.id)));
+    return Object.fromEntries(summaries.map((summary) => [summary.id, summary.report30d]));
+  };
+
+  test("AC-2.1 equal the Reports 30-day totals over a mixed history", async () => {
+    const store = await emptyWorld();
+    const { issue, run, delivery } = seeder(store);
+    const since = NOW.getTime() - 30 * DAY;
+    // Delivered before the window, with an old run that finished inside it and a later run inside it.
+    issue("old", "alpha", 1, "done", "review");
+    delivery("d-old", "old", at(since - 5 * DAY));
+    run("old-run", "old", "succeeded", at(since - 1000), 7, 3, { finishedAt: at(since + 1000) });
+    run("old-later", "old", "succeeded", at(since + DAY), 20, 10, { finishedAt: at(since + DAY + 60_000) });
+    issue("new", "alpha", 2, "done", "review");
+    delivery("d-new", "new", at(since + 2 * DAY));
+    run("new-run", "new", "succeeded", at(since + 2 * DAY - 3_600_000), 100, 40, { finishedAt: at(since + 2 * DAY) });
+    issue("live", "alpha", 3, "active", "implementation");
+    run("live-run", "live", "running", at(NOW.getTime() - 3_600_000), 5, 1);
+    issue("live-old", "alpha", 4, "active", "implementation");
+    run("live-old-run", "live-old", "running", at(since - DAY), 9, 9);
+    run("steer", "live", "succeeded", at(since + 3 * DAY), 1000, 1000, { kind: "steering" });
+    issue("imported", "alpha", 5, "done", "review");
+    run("imported-run", "imported", "succeeded", at(since + 4 * DAY), 500, 500);
+    run("no-usage", "live", "succeeded", at(since + 5 * DAY), 0, 0, { usage: false, finishedAt: at(since + 5 * DAY + 1000) });
+    issue("other", "unconfigured", 6, "done", "review");
+    delivery("d-other", "other", at(since + DAY));
+    run("other-run", "other", "succeeded", at(since + DAY), 999, 999);
+
+    expect(compare(store, NOW)).toEqual({
+      alpha: { delivered: 1, inputTokens: 125, outputTokens: 51, agentMs: 60_000 + 3_600_000 + 3_600_000 + 1000 },
+      empty: { delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 },
+    });
+  });
+
+  test("AC-2.2 count an old delivery's in-window run, skip an imported item's, and start the window at its first millisecond", async () => {
+    const store = await emptyWorld();
+    const { issue, run, delivery } = seeder(store);
+    const since = NOW.getTime() - 30 * DAY;
+    issue("D", "alpha", 1, "done", "review");
+    delivery("d-D", "D", at(NOW.getTime() - 60 * DAY));
+    run("run-D", "D", "succeeded", at(since + DAY), 70, 30);
+    issue("I", "alpha", 2, "done", "review");
+    run("run-I", "I", "succeeded", at(since + DAY), 500, 0);
+    issue("E", "alpha", 3, "done", "review");
+    delivery("d-E", "E", at(since));
+    run("run-E", "E", "succeeded", at(since), 4, 2);
+    issue("F", "alpha", 4, "done", "review");
+    delivery("d-F", "F", at(since - 1));
+    run("run-F", "F", "succeeded", at(since - 1), 8000, 8000);
+
+    expect(compare(store, NOW).alpha).toEqual({ delivered: 1, inputTokens: 74, outputTokens: 32, agentMs: 0 });
+  });
+
+  test("AC-3.1 follow a finished run, a new delivery and the moving window on every build", async () => {
+    const store = await emptyWorld();
+    const { issue, run, delivery } = seeder(store);
+    const db = store.sqlite();
+    const T0 = new Date("2026-10-20T00:00:00.000Z");
+    issue("X", "alpha", 1, "done", "review");
+    delivery("d-X", "X", "2026-10-15T00:00:00.000Z");
+    run("run-X", "X", "succeeded", "2026-10-15T00:00:00.000Z", 10, 5, { finishedAt: "2026-10-15T00:10:00.000Z" });
+    issue("R", "alpha", 2, "active", "implementation");
+    run("run-R", "R", "running", "2026-10-19T23:00:00.000Z", 0, 0, { usage: false });
+    expect(compare(store, T0).alpha).toEqual({ delivered: 1, inputTokens: 10, outputTokens: 5, agentMs: 600_000 + 3_600_000 });
+
+    db.query("UPDATE runs SET status = 'succeeded', finished_at = ? WHERE id = 'run-R'").run("2026-10-20T00:00:00.000Z");
+    db.query("INSERT INTO usage_cost_entries(id, run_id, input_tokens, output_tokens, cached_tokens, source, duration_ms, created_at) VALUES ('u-R', 'run-R', 40, 20, 0, 'unavailable', 0, ?)").run("2026-10-20T00:00:00.000Z");
+    issue("Y", "alpha", 3, "done", "review");
+    delivery("d-Y", "Y", "2026-10-20T00:30:00.000Z");
+    expect(compare(store, new Date("2026-10-20T01:00:00.000Z")).alpha).toEqual({ delivered: 2, inputTokens: 50, outputTokens: 25, agentMs: 600_000 + 3_600_000 });
+
+    const revision = store.dashboardRevision();
+    expect(compare(store, new Date("2026-11-17T12:00:00.000Z")).alpha).toEqual({ delivered: 1, inputTokens: 40, outputTokens: 20, agentMs: 3_600_000 });
+    expect(compare(store, new Date("2026-11-21T00:00:00.000Z")).alpha).toEqual({ delivered: 0, inputTokens: 0, outputTokens: 0, agentMs: 0 });
+    expect(store.dashboardRevision()).toBe(revision);
+  });
+});
 
 describe("buildRepositorySummaries", () => {
   test("summarizes configured repositories from store facts in pipeline order", async () => {
