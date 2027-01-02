@@ -19,7 +19,7 @@ export const githubReadInput = z.object({
     (value) => value === "" || (!/[\\\0]/.test(value) && !value.startsWith("/") && !value.split("/").some((part) => part === ".." || part === "." || part === "")),
     "the path must be relative to the repository root, stay inside it and use / between names",
   ),
-  ref: z.string().min(1).max(250).refine((value) => !/[\0\s]/.test(value), "the ref must be a branch, tag or commit name"),
+  ref: z.string().min(1).max(250).refine((value) => !/[\0\s?#\\]/.test(value) && !value.includes("..") && !value.split("/").some((part) => part === "." || part === ""), "the ref must be a branch, tag or commit name"),
 }).strict();
 
 type Deps = Pick<TaskDeps, "codeHost" | "repository">;

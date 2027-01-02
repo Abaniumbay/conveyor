@@ -122,6 +122,9 @@ describe("github.read", () => {
     for (const path of ["../secret", "/etc/passwd", "a\\b", "a\0b"]) {
       await expect(run({ repository: "owner/tools", path, ref: "main" })).rejects.toThrow("Invalid input for task github.read");
     }
+    for (const ref of ["../../../other/private/commits/main", "..", ".", "a/../b", "a?b", "a#b"]) {
+      await expect(run({ repository: "owner/tools", path: "README.md", ref })).rejects.toThrow("Invalid input for task github.read");
+    }
     expect(calls).toHaveLength(before);
   });
 });
