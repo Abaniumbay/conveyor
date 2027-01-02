@@ -5,7 +5,7 @@
 
 import type { ConveyorConfig } from "../config/load";
 import type { ReportStore } from "../db/ports";
-import type { ReportMachineStepRow, ReportRunRow } from "../db/reports";
+import type { ReportIssueRow, ReportMachineStepRow, ReportRunRow } from "../db/reports";
 import { buildDelivery } from "./delivery-report";
 import {
   callsOf, granularityOf, inProgress, ms, providers, returnsOf, runMs, stageOrder, stageTime, stepStarts, taskOfInstance, trend, type ItemFacts,
@@ -29,7 +29,7 @@ export function reportSince(period: ReportPeriod, now: Date): string | null {
 }
 
 /** Every item with its runs, transitions, waits and (unless left out) questions. */
-function loadFacts(store: ReportStore, now: number, options: { questions: boolean } = { questions: true }): ItemFacts[] {
+function loadFacts(store: ReportStore, now: number): ItemFacts[] {
   const queries = store.reports();
   const issues = queries.issues();
   const byIssue = <T extends { issue_id: string }>(rows: T[]) => {
@@ -41,7 +41,7 @@ function loadFacts(store: ReportStore, now: number, options: { questions: boolea
   const transitions = byIssue(queries.transitions());
   // A parked task waited on something outside the agent: CI, a deploy, a dependency.
   const waits = byIssue(queries.waits());
-  const questions = byIssue(options.questions ? queries.questions() : []);
+  const questions = byIssue(queries.questions());
   const enrolled = new Map(queries.firstEnrollments().map((row) => [row.issue_id, row.started_at]));
 
   return issues.map((issue) => {
@@ -138,13 +138,35 @@ function machines(store: ReportStore, repository: string | null, since: string |
 
 const imported = (item: ItemFacts) => item.issue.projected_state === "done" && item.finishedAt === null;
 
-/** The last 30 days' totals of each configured repository, for its card: only what those totals need is read. */
-export function repositoryTotals(input: { store: ReportStore; config: ConveyorConfig; now?: Date }): ReportRepositoryRow[] {
+/**
+ * The last 30 days' delivered count, tokens and agent time of each configured repository, for its card. Only the
+ * runs and deliveries inside the window are read, and the same totals() and window as the Reports page count them.
+ */
+export function repositoryTotals(input: { store: ReportStore; config: ConveyorConfig; now?: Date }): Array<Pick<ReportRepositoryRow, "id" | "delivered" | "inputTokens" | "outputTokens" | "agentMs">> {
   const nowDate = input.now ?? new Date();
   const now = nowDate.getTime();
-  const since = reportSince("30d", nowDate);
-  const counted = loadFacts(input.store, now, { questions: false }).filter((item) => !imported(item));
-  return Object.keys(input.config.repositories).map((id) => ({ id, ...totals(counted.filter((item) => item.issue.repository_id === id), since, now) }));
+  const since = reportSince("30d", nowDate)!;
+  const queries = input.store.reports();
+  const items = new Map<string, ItemFacts>();
+  const itemOf = (issueId: string, repositoryId: string) => {
+    let item = items.get(issueId);
+    if (!item) {
+      // Only what totals() reads for these four figures is known; the rest is left empty.
+      item = { issue: { id: issueId, repository_id: repositoryId } as ReportIssueRow, enrolledAt: null, finishedAt: null, runs: [], transitions: [], waits: [], questions: [], agentMs: 0, tokens: 0, checksWaitMs: 0, waitingForYouMs: 0, returns: 0, stops: 0 };
+      items.set(issueId, item);
+    }
+    return item;
+  };
+  for (const delivery of queries.deliveredSince(since)) itemOf(delivery.issue_id, delivery.repository_id).finishedAt = delivery.delivered_at;
+  for (const { imported: skip, ...run } of queries.runsSince(since)) {
+    if (skip) continue;
+    itemOf(run.issue_id, run.repository_id).runs.push({ ...run, agent_id: null });
+  }
+  const counted = [...items.values()];
+  return Object.keys(input.config.repositories).map((id) => {
+    const { delivered, inputTokens, outputTokens, agentMs } = totals(counted.filter((item) => item.issue.repository_id === id), since, now);
+    return { id, delivered, inputTokens, outputTokens, agentMs };
+  });
 }
 
 export function buildReport(input: {

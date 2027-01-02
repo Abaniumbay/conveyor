@@ -2,10 +2,12 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { buildRepositorySummaries } from "../src/app/repository-summary";
 import { buildDelivery } from "../src/app/delivery-report";
 import { buildReport } from "../src/app/reports";
 import { ConveyorService } from "../src/app/service";
 import type { ConveyorConfig } from "../src/config/load";
+import { ReportQueries } from "../src/db/reports";
 import { ConveyorStore } from "../src/db/store";
 import { createDashboard } from "../src/plugins/dashboard";
 import type { DashboardFeedMessage } from "../src/web/model";
@@ -43,6 +45,68 @@ try {
     if (!done) store.setStageState({ issueId: id, stageId: "implementation", status: "ready", feedbackCycle: 0, configHash: config.hash });
   }
 
+  // A history of runs, transitions and waits: a few inside the last 30 days and 40 times more before them.
+  // Building the live model may read the first but none of the second.
+  const DAY = 86_400_000;
+  const OLD_PER_RECENT = 40;
+  const sqlite = store.sqlite();
+  const seededAt = Date.now();
+  const ago = (days: number) => new Date(seededAt - days * DAY).toISOString();
+  const recent = { runs: 0, transitions: 0, waits: 0 };
+  const old = { runs: 0, transitions: 0, waits: 0 };
+  const seedRun = (id: string, issueId: string, status: string, startedAt: string, finishedAt: string | null, tokens: number) => {
+    sqlite.query("INSERT INTO runs(id, issue_id, stage_id, attempt, kind, status, config_hash, started_at, finished_at) VALUES (?, ?, 'implementation', 1, 'producer', ?, 'benchmark-config', ?, ?)").run(id, issueId, status, startedAt, finishedAt);
+    sqlite.query("INSERT INTO usage_cost_entries(id, run_id, input_tokens, output_tokens, cached_tokens, source, duration_ms, created_at) VALUES (?, ?, ?, ?, 0, 'unavailable', 0, ?)").run(`usage-${id}`, id, tokens, tokens / 2, startedAt);
+  };
+  const seedDelivery = (id: string, issueId: string, createdAt: string) => {
+    sqlite.query("INSERT INTO stage_transitions(id, issue_id, from_stage, to_stage, status, created_at, completed_at, kind) VALUES (?, ?, 'implementation', 'implementation', 'completed', ?, ?, 'advance')").run(id, issueId, createdAt, createdAt);
+  };
+  const seedWait = (id: string, issueId: string, at: string) => {
+    sqlite.query("INSERT INTO task_executions(id, issue_id, stage, stage_epoch, attempt, list, task_instance_id, idempotency_key, state, recovery_state, started_at, pending_since, updated_at) VALUES (?, ?, 'implementation', 1, 1, 'exit-gate', 'ciGate', ?, 'completed', 'not-needed', ?, ?, ?)").run(id, issueId, id, at, at, at);
+  };
+  sqlite.transaction(() => {
+    // Ten delivered items with a run, a delivery and a wait inside the window, and one run still going.
+    for (let number = 1; number <= 10; number += 1) {
+      const issueId = `benchmark-${number}`;
+      seedRun(`recent-run-${number}`, issueId, "succeeded", ago(number), ago(number - 0.01), 1000);
+      seedDelivery(`recent-delivery-${number}`, issueId, ago(number - 0.01));
+      seedWait(`recent-wait-${number}`, issueId, ago(number));
+    }
+    seedRun("recent-run-live", "benchmark-360", "running", ago(0.05), null, 0);
+    recent.runs = 11; recent.transitions = 10; recent.waits = 10;
+    // Older than the window: the delivered items' earlier deliveries and runs, and the runs of items done without a delivery.
+    for (let index = 0; index < recent.runs * OLD_PER_RECENT; index += 1) {
+      const issueId = `benchmark-${1 + (index % 350)}`;
+      seedRun(`old-run-${index}`, issueId, "succeeded", ago(60 + index / 100), ago(59.9 + index / 100), 1000);
+    }
+    for (let index = 0; index < recent.transitions * OLD_PER_RECENT; index += 1) seedDelivery(`old-delivery-${index}`, `benchmark-${1 + (index % 350)}`, ago(60 + index / 100));
+    for (let index = 0; index < recent.waits * OLD_PER_RECENT; index += 1) seedWait(`old-wait-${index}`, `benchmark-${1 + (index % 350)}`, ago(60 + index / 100));
+    old.runs = recent.runs * OLD_PER_RECENT; old.transitions = recent.transitions * OLD_PER_RECENT; old.waits = recent.waits * OLD_PER_RECENT;
+  })();
+  // Count the rows of every store.reports() query that lie wholly before the 30-day window, told apart by their columns.
+  const reads = { runs: 0, transitions: 0, waits: 0 };
+  const queries = store.reports();
+  for (const name of Object.getOwnPropertyNames(ReportQueries.prototype)) {
+    if (name === "constructor") continue;
+    const read = (queries[name as keyof ReportQueries] as (...args: never[]) => unknown).bind(queries);
+    (queries as unknown as Record<string, unknown>)[name] = (...args: never[]) => {
+      const result = read(...args);
+      const since = new Date(Date.now() - 30 * DAY).toISOString();
+      for (const row of Array.isArray(result) ? result as Array<Record<string, string | null>> : []) {
+        if ("stage_id" in row && "started_at" in row && "finished_at" in row && row.started_at! < since && (row.finished_at ?? row.started_at!) < since) reads.runs += 1;
+        else if ("from_stage" in row && "to_stage" in row && "created_at" in row && row.created_at! < since) reads.transitions += 1;
+        else if ("pending_since" in row && "updated_at" in row && row.updated_at! < since) reads.waits += 1;
+      }
+      return result;
+    };
+  }
+  const testName = "benchmark: no older runs, transitions or waits read";
+  const assertNoOldRows = (step: string) => {
+    if (reads.runs + reads.transitions + reads.waits !== 0) {
+      throw new Error(`${testName}: ${step} read history older than 30 days: ${reads.runs} runs, ${reads.transitions} transitions and ${reads.waits} waits of ${old.runs}, ${old.transitions} and ${old.waits}`);
+    }
+  };
+
   const service = new ConveyorService(config, store, {} as never);
   const dashboard = createDashboard({ events: service.events, sources: service.dashboardSources() });
   const web = dashboard.reads;
@@ -62,6 +126,7 @@ try {
   const started = performance.now();
   const { model } = web.getDashboardSnapshot!();
   const buildMs = performance.now() - started;
+  assertNoOldRows("the model build");
   const bytes = new TextEncoder().encode(JSON.stringify(model)).byteLength;
   const items = Object.values(model.items);
   const done = items.filter((item) => item.placement === "done").length;
@@ -82,9 +147,17 @@ try {
   });
   store.setIssueProjection("benchmark-400", { stage: "implementation", state: "paused", warning: null });
   await service.eventsSettled();
+  reads.runs = 0; reads.transitions = 0; reads.waits = 0;
   const changeStarted = performance.now();
   web.getDashboardSnapshot!();
   const changeMs = performance.now() - changeStarted;
+  assertNoOldRows("the change rebuild");
+  // The seed means something: much more old history than recent, and the recent rows show in the repository figures.
+  if (old.runs < 10 * recent.runs || old.transitions < 10 * recent.transitions || old.waits < 10 * recent.waits) throw new Error("the older history is not at least 10 times the recent one");
+  const figures = buildRepositorySummaries({ store, config }).repositories[0]!.report30d;
+  if (figures.delivered !== 10 || figures.inputTokens !== 10_000 || figures.outputTokens !== 5_000 || figures.agentMs <= 0) {
+    throw new Error(`the 30-day figures do not show the recent history: ${JSON.stringify(figures)}`);
+  }
   const patches = dashboards.map(({ messages }) => messages.flatMap((message) => message.kind === "patch" ? [message.patch] : []));
   for (const dashboard of dashboards) dashboard.subscription.unsubscribe();
   if (patches[0]!.length === 0 || patches.some((received) => received.length !== patches[0]!.length || received.some((patch, index) => patch !== patches[0]![index]))) {
