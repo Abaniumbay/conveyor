@@ -100,9 +100,10 @@ try {
       return result;
     };
   }
+  const testName = "benchmark: no older runs, transitions or waits read";
   const assertNoOldRows = (step: string) => {
     if (reads.runs + reads.transitions + reads.waits !== 0) {
-      throw new Error(`${step} read history older than 30 days: ${reads.runs} runs, ${reads.transitions} transitions and ${reads.waits} waits of ${old.runs}, ${old.transitions} and ${old.waits}`);
+      throw new Error(`${testName}: ${step} read history older than 30 days: ${reads.runs} runs, ${reads.transitions} transitions and ${reads.waits} waits of ${old.runs}, ${old.transitions} and ${old.waits}`);
     }
   };
 
