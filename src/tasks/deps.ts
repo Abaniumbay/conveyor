@@ -118,6 +118,11 @@ export interface TaskDeps {
       handQuestionToOwner: (input: { questionId: string; category: string; recommended: string; reason: string }) => Promise<{ status: string }>;
       approveDependencyUpdate: (input: { itemId: string; headSha: string; reason: string }) => Promise<{ status: string; reason: string }>;
     };
+    /** Set only for an owner-started or scheduled-check steering run: reading and grouping the open questions and stops that share a cause. */
+    groups?: {
+      openCauses: () => unknown;
+      group: (input: { cause: string; itemIds: string[]; groupId?: string | undefined }) => unknown;
+    };
     scheduledOutcome?: (itemId: string, reason: string) => void;
     moveBacklog: (input: { itemId: string; position: "up" | "down" | "before" | "end"; beforeItemId?: string }) => unknown;
     /** Set only for an autonomous stop-recovery run: its scoped recovery actions. */

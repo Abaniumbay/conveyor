@@ -618,6 +618,8 @@ event notifications.subscribed
 event notifications.unsubscribed
 event operator.decisionCorrected
 event operator.decisionRecorded
+event operator.groupCreated
+event operator.groupMemberAdded
 event operator.questionHandedOver
 event operatorMcpToken.created
 event operatorMcpToken.revoked
@@ -812,6 +814,9 @@ event-field operator.decisionCorrected ref
 event-field operator.decisionCorrected state
 event-field operator.decisionRecorded kind
 event-field operator.decisionRecorded ref
+event-field operator.groupCreated groupId
+event-field operator.groupMemberAdded groupId
+event-field operator.groupMemberAdded kind
 event-field operator.questionHandedOver category
 event-field operator.questionHandedOver questionId
 event-field operatorMcpToken.created tokenId
@@ -1012,6 +1017,8 @@ task operator.findItem
 task operator.getBoard
 task operator.getFailureLog
 task operator.getItemHistory
+task operator.getOpenCauses
+task operator.groupByCause
 task operator.handOver
 task operator.handQuestionToOwner
 task operator.moveBacklogItem
@@ -1239,6 +1246,9 @@ task-input operator.getItemHistory eventLimit
 task-input operator.getItemHistory eventRunId
 task-input operator.getItemHistory itemId
 task-input operator.getItemHistory runLimit
+task-input operator.groupByCause cause
+task-input operator.groupByCause groupId
+task-input operator.groupByCause itemIds
 task-input operator.handOver choices
 task-input operator.handOver itemId
 task-input operator.handOver reason

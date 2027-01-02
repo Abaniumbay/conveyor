@@ -63,6 +63,11 @@ const trackCauseInput = z.object({
   itemId: z.string().min(1), kind: z.string().min(1).max(100), fingerprint: z.string().min(1).max(300),
   evidence: z.string().min(12).max(4_000), observation: observationInput.optional(), title: z.string().min(1).max(200).optional(),
 }).strict();
+const groupByCauseInput = z.object({
+  cause: z.string().min(1).max(300),
+  itemIds: z.array(z.string().min(1)).min(1).max(100),
+  groupId: z.string().min(1).optional(),
+}).strict();
 const handOverInput = z.object({ itemId: z.string().min(1), reason: z.string().min(1).max(4_000), choices: z.string().min(1).max(2_000).optional() }).strict();
 /** The categories that always stay with the owner: the Operator hands such a question over instead of answering it. */
 export const OWNER_CATEGORIES = [
@@ -335,6 +340,34 @@ const trackExternalCause: TaskDefinition<unknown, z.infer<typeof trackCauseInput
   },
 };
 
+function groups(deps: Deps, name: string): NonNullable<NonNullable<Deps["operator"]>["groups"]> {
+  const facade = operator(deps).groups;
+  if (!facade) throw new Error(`${name} needs an owner-started or scheduled steering run`);
+  return facade;
+}
+
+const getOpenCauses: TaskDefinition<unknown, z.infer<typeof emptyInput>, Deps> = {
+  name: "operator.getOpenCauses",
+  kind: "tool",
+  description: "Read the open questions and stops of every configured repository with their causes (a stop's recorded cause and reason, a question's prompt and reason) and the groups that already exist, without changing anything.",
+  reads: [], writes: [], invalidates: [], input: emptyInput,
+  run({ deps }) {
+    return pass(groups(deps, "operator.getOpenCauses").openCauses());
+  },
+};
+
+const groupByCause: TaskDefinition<unknown, z.infer<typeof groupByCauseInput>, Deps> = {
+  name: "operator.groupByCause",
+  kind: "tool",
+  description: "Group open questions and stops that share one cause, across repositories, under a cause you name; the owner then sees them as one entry and answers or retries them once. Pass `groupId` to add items to an existing group. Refused as a whole, naming the item, when an item has no open question or stop, is paused, is in a paused repository or belongs to another group. An item that joins a group sends the owner no notification of its own.",
+  reads: [], writes: [], invalidates: [], input: groupByCauseInput, mutating: true,
+  run({ deps, input }) {
+    const result = groups(deps, "operator.groupByCause").group({ cause: input!.cause, itemIds: input!.itemIds, ...(input!.groupId ? { groupId: input!.groupId } : {}) });
+    audit(deps, "group-by-cause", { itemIds: input!.itemIds }, result);
+    return pass(result);
+  },
+};
+
 const handOver: TaskDefinition<unknown, z.infer<typeof handOverInput>, Deps> = {
   name: "operator.handOver",
   kind: "tool",
@@ -478,6 +511,8 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.trackExternalCause",
   "operator.handOver",
   "operator.correctStopCause",
+  "operator.getOpenCauses",
+  "operator.groupByCause",
 ]);
 
 export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
@@ -502,4 +537,6 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   trackExternalCause,
   handOver,
   correctStopCause,
+  getOpenCauses,
+  groupByCause,
 ]);

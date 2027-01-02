@@ -757,7 +757,7 @@ function formFields(form: HTMLFormElement, csrfToken: string, submitter: HTMLEle
 }
 
 /** The forms the application sends itself; any other form posts to the server as it always did. */
-const HANDLED_FORMS = "[data-answer-form], [data-manual-gate-form], [data-retry-form], [data-choose-form], [data-stop-answer-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
+const HANDLED_FORMS = "[data-group-form], [data-answer-form], [data-manual-gate-form], [data-retry-form], [data-choose-form], [data-stop-answer-form], [data-resume-form], [data-pause-form], [data-promote-form], [data-unpromote-form], [data-resume-rollup-form], [data-conversation-form], [data-repository-sync], [data-account-action-form], [data-profile-avatar-form], [data-account-create-form], form.agent-compose";
 
 /** Shows a form's outcome in its status line. */
 function formStatus(form: HTMLFormElement, message: string, error: boolean): void {
@@ -902,6 +902,45 @@ async function submitRepositorySync(form: HTMLFormElement, csrfToken: string): P
   return true;
 }
 
+/** Answers or retries a group once; the result of every item is listed under the forms, as text. */
+async function submitGroupForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
+  const button = form.querySelector("button[type='submit']");
+  const status = form.querySelector("[data-answer-status]");
+  if (!(button instanceof HTMLButtonElement) || button.disabled) return true;
+  const say = (message: string, error: boolean) => {
+    if (!(status instanceof HTMLElement)) return;
+    status.textContent = message;
+    if (error) status.dataset.error = "true"; else delete status.dataset.error;
+  };
+  if (form.matches("[data-answer-form]") && questionAnswer(form) === null) {
+    say("An answer is required.", true);
+    return true;
+  }
+  button.disabled = true;
+  button.setAttribute("aria-busy", "true");
+  say("", false);
+  try {
+    const { body } = await post(form.action, formFields(form, csrfToken));
+    const list = form.closest("dialog")?.querySelector("[data-group-results]");
+    const results = Array.isArray(body.results) ? body.results : [];
+    if (list instanceof HTMLElement) {
+      list.replaceChildren(...results.map((result: unknown) => {
+        const entry = result && typeof result === "object" ? Object.fromEntries(Object.entries(result)) : {};
+        const item = document.createElement("li");
+        item.textContent = `${String(entry.title ?? entry.itemId ?? "")}: ${String(entry.status ?? "")}. ${String(entry.message ?? "")}`;
+        return item;
+      }));
+    }
+    say(`Done: ${results.length} ${results.length === 1 ? "item" : "items"}.`, false);
+  } catch (error) {
+    say(error instanceof Error ? error.message : "The group could not be updated. Try again.", true);
+  } finally {
+    button.disabled = false;
+    button.removeAttribute("aria-busy");
+  }
+  return true;
+}
+
 async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boolean> {
   if (form.matches("[data-repository-sync]")) return submitRepositorySync(form, csrfToken);
   if (form.matches("[data-worker-drain]")) {
@@ -919,6 +958,7 @@ async function submitForm(form: HTMLFormElement, csrfToken: string): Promise<boo
     }
     return true;
   }
+  if (form.matches("[data-group-form]")) return submitGroupForm(form, csrfToken);
   if (form.matches("[data-answer-form]")) {
     const button = form.querySelector("button[type='submit']");
     const status = form.querySelector("[data-answer-status]");

@@ -293,6 +293,7 @@ export function boardViewModel(input: {
     },
     attention: { id: "attention", name: "Label problems", actors: [], cost: null, totalIssues: attention.length, page: 1, totalPages: 1, issues: attention },
     questions: Object.values(model.questions),
+    ...(model.system.groups ? { groups: model.system.groups } : {}),
     needsYou: cards(items.filter((item) => item.needsYou)),
     systemWarnings: model.system.systemWarnings,
     repositories: Object.values(model.repositories),

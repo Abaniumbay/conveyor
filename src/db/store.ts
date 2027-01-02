@@ -17,6 +17,7 @@ import { eventLog, type EventLog } from "./event-log";
 import { ExecutionStore, type ExecutionStoreOptions } from "./journal";
 import { ManualGateApprovals } from "./manual-gates";
 import { OperatorDecisions } from "./operator-decisions";
+import { OperatorGroups } from "./operator-groups";
 import { applyMigrationSql, migrations, type Migration } from "./migrations";
 import { ReportQueries } from "./reports";
 import { ReviewFindings } from "./review-findings";
@@ -524,6 +525,7 @@ export class ConveyorStore {
   readonly #reviewRounds: ReviewRounds;
   readonly #manualGates: ManualGateApprovals;
   readonly #operatorDecisions: OperatorDecisions;
+  readonly #operatorGroups: OperatorGroups;
   readonly #todos: ItemTodos;
   readonly #notes: ItemNotes;
   readonly #gateEvaluations: GateEvaluations;
@@ -550,6 +552,7 @@ export class ConveyorStore {
     this.#reviewRounds = new ReviewRounds(database);
     this.#manualGates = new ManualGateApprovals(database);
     this.#operatorDecisions = new OperatorDecisions(database);
+    this.#operatorGroups = new OperatorGroups(database, (issueId) => this.openStopId(issueId));
     this.#todos = new ItemTodos(database);
     this.#notes = new ItemNotes(database);
     this.#gateEvaluations = new GateEvaluations(database);
@@ -648,6 +651,11 @@ export class ConveyorStore {
   /** What the Operator decided for the owner, and the questions it handed over. */
   operatorDecisions(): OperatorDecisions {
     return this.#operatorDecisions;
+  }
+
+  /** Open questions and stops the Operator grouped under one cause. */
+  operatorGroups(): OperatorGroups {
+    return this.#operatorGroups;
   }
 
   /** The explanations of items' stops, what Conveyor remembers about stops, and the retries chosen for later. */
