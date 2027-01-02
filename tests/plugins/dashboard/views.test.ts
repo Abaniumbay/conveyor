@@ -1435,7 +1435,7 @@ describe("ConveyorService dashboard", () => {
     expect(store.getStageState("issue")).toMatchObject({ stageId: "implementation", status: "ready", feedbackCycle: 0 });
     expect(store.listConversationMessages("issue").map((message) => ({ actor: message.actorName, message: message.message }))).toEqual([
       { actor: "operator", message: "The API access blocker is resolved; please continue." },
-      { actor: "Conveyor", message: expect.stringContaining("Queued implementation") },
+      { actor: "Conveyor", message: expect.stringContaining("Queued Implementation") },
     ]);
     expect(dashboardViews(service).issueConversation("issue")?.messages[0]).toMatchObject({ actorName: "operator", actorAvatar: "🐼" });
     expect(dashboardViews(service).dashboard("csrf").activeWork.runnerCount).toBe(0);
