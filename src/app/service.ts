@@ -75,7 +75,7 @@ import { Scheduler } from "./scheduler";
 import { Steering, STOP_SUMMARY_TIMEOUT_MS } from "./steering";
 import { StopChoices } from "./stop-choices";
 import { explainStop } from "../core/stop-explanation";
-import { Recovery, type RecoveryDeps } from "./recovery";
+import { OPERATOR_ACCOUNT, Recovery, type RecoveryDeps, type WaitingProtectedGate } from "./recovery";
 import { readStoppedScriptLog, workerFitsStep } from "./recovery-support";
 import { StatusCommentWriter } from "./status-comments";
 import { WaitDispatcher } from "./wait-dispatcher";
@@ -1568,6 +1568,42 @@ export class ConveyorService {
     // The approval event wakes the item.
   }
 
+  /** The protected-paths gate the item's current stage visit waits on for approval of a head, or null when it waits on none. */
+  #waitingProtectedGate(issueId: string): WaitingProtectedGate | null {
+    const issue = this.store.getIssue(issueId);
+    const journal = this.store.executions();
+    const cursor = journal.getCursor(issueId);
+    const stageEpoch = journal.stageEpoch(issueId);
+    if (!issue || !cursor || cursor.list !== "exit-gate" || cursor.state !== "pending" || cursor.wakeAt !== null || cursor.stageEpoch !== stageEpoch) return null;
+    let task: { id: string; task: string } | undefined;
+    try { task = this.manualGatePlan(issue).stages.find((stage) => stage.id === cursor.stage)?.exitGate.find((candidate) => candidate.id === cursor.taskInstanceId); } catch { return null; }
+    if (task?.task !== PROTECTED_PATHS_TASK) return null;
+    const waiting = this.waitingHeadOf({ issueId, stage: cursor.stage, stageEpoch, attempt: cursor.attempt, taskInstanceId: task.id });
+    return waiting === null ? null : { issueId, stageId: cursor.stage, gateId: task.id, stageEpoch, attempt: cursor.attempt, headSha: waiting.headSha, paths: waiting.paths };
+  }
+
+  /** Records the Operator's approval of the head a protected-paths gate waits on, as the Operator's and never as a person's. */
+  #approveAsOperator(gate: WaitingProtectedGate, reason: string): void {
+    const current = this.#waitingProtectedGate(gate.issueId);
+    if (!current || current.gateId !== gate.gateId || current.stageEpoch !== gate.stageEpoch || current.attempt !== gate.attempt || current.headSha !== gate.headSha) {
+      throw new Error("manual gate is not waiting for approval of this head");
+    }
+    const now = new Date().toISOString();
+    const recorded = this.#manualGateApprovals.approveHead({
+      issueId: gate.issueId, stageId: gate.stageId, gateId: gate.gateId, stageEpoch: gate.stageEpoch, attempt: gate.attempt, headSha: gate.headSha,
+      accountId: OPERATOR_ACCOUNT.id, accountName: OPERATOR_ACCOUNT.name, approvedAt: now,
+    });
+    if (!recorded) return;
+    this.store.appendConversationMessage({
+      issueId: gate.issueId, runId: null, stageId: gate.stageId, actorType: "conveyor", actorId: OPERATOR_ACCOUNT.id, actorName: "Operator", actorTitle: "Conveyor Operator",
+      message: `Approved configured manual gate "${gate.gateId}" for change head ${gate.headSha.slice(0, 12)}. ${reason}`,
+    });
+    this.store.operatorDecisions().record({
+      key: ["approval", gate.issueId, gate.stageId, gate.gateId, gate.stageEpoch, gate.attempt, gate.headSha].join(":"), issueId: gate.issueId, kind: "approval", ref: gate.gateId, stageId: gate.stageId,
+      subject: `Protected paths gate "${gate.gateId}"`, choice: `approved head ${gate.headSha}`, reason, headSha: gate.headSha, stageEpoch: gate.stageEpoch, attempt: gate.attempt, createdAt: now,
+    });
+  }
+
   /**
    * A protected-path receipt is for the one head the gate waits on. The submission names the head its
    * form was shown for; a gate that has moved on to another head refuses it rather than approving that one.
@@ -1665,6 +1701,7 @@ export class ConveyorService {
         if (own && own.controller.signal === signal) own.executorDone = true;
       }
       this.logOutcome(issue.id, outcome);
+      if (outcome.kind === "parked") this.#recovery.onGateParked(issue.id);
       if (outcome.kind === "parked") {
         // A transition can reach the repository pause fence after the stage
         // itself has completed. Its pending source mutation is deliberately
@@ -2550,6 +2587,9 @@ export class ConveyorService {
       retry: (itemId, note, returnStage, expectedStopId, feedback) => this.#retries.retry(itemId, note, "Recovery Operator", true, returnStage, { ...(expectedStopId === undefined ? {} : { expectedStopId }), ...(feedback === undefined ? {} : { feedback }) }),
       verifyHumanEvidence: (issueId, evidence) => this.#retries.verifyEvidence(issueId, evidence),
       answerQuestion: (questionId, answer, source, evidence) => this.answerQuestion(questionId, answer, source, evidence),
+      protectedGate: (issueId) => this.#waitingProtectedGate(issueId),
+      approveProtectedGate: (gate, reason) => this.#approveAsOperator(gate, reason),
+      packageRegistry: () => this.#plugins.packageRegistries().npm ?? null,
       authorTrusted: (repositoryId, login) => new RepositoryActorTrust(itemSource).isTrusted({ address: config.repositories[repositoryId]!.address, login, extraTrustedLogins: config.repositories[repositoryId]!.extraTrustedLogins ?? [] }),
       itemHistory: (input) => this.#steering.itemHistory(input),
       createTrackingIssue: async (repositoryId, title, body) => {

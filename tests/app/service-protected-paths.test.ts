@@ -1,9 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { z } from "zod";
+
 import { ConveyorService } from "../../src/app/service";
+import { DEFAULT_CI_TYPE } from "../../src/core/plugins";
+import type { SteeringRunInput } from "../../src/harness/types";
 import type { ChangedPathsResult, CodeHost } from "../../src/codehost/types";
 import { loadConfig } from "../../src/config/load";
 import { ConveyorStore, type StoredIssue } from "../../src/db/store";
@@ -32,6 +36,8 @@ interface Options {
   gate?: string;
   /** Adds the packaged shape of a merge stage after review. */
   merge?: boolean;
+  /** Lets the Operator approve dependency updates up to this size (the Operator's run body is `operator.body`). */
+  operator?: "patch" | "minor";
 }
 
 async function setup(options: Options = {}, existingRoot?: string) {
@@ -43,10 +49,10 @@ async function setup(options: Options = {}, existingRoot?: string) {
   await writeFile(path.join(root, "instructions.md"), "Work.");
   await writeFile(path.join(root, "config.yml"), `
 settings: { database: ${root}/db.sqlite, logs: ${root}/logs, workspaces: ${root}/workspaces, artifacts: ${root}/artifacts, retries: { infrastructureAttempts: 6, usageLimitAttempts: unlimited, minBackoff: 1s, maxBackoff: 4s } }
-web: {}
+web: ${options.operator ? `{ steering: { agent: operator, workspace: ${root}/steering, recovery: { enabled: true, window: 1m, decide: { dependencyUpdates: ${options.operator}, minPackageAge: 3d } } } }` : "{}"}
 sources: { github: { type: github } }
 runners: { codex: { type: codex } }
-agents: { worker: { runner: codex, instructions: ./instructions.md } }
+agents: { worker: { runner: codex, instructions: ./instructions.md }${options.operator ? ", operator: { runner: codex, instructions: ./instructions.md, workspaceAccess: read-only, tasks: [operator.getBoard] }" : ""} }
 checks: {}
 labels:
   enrollment: conveyor
@@ -81,7 +87,7 @@ repositories:
     address: owner/repo
     folder: ${repositoryPath}
     pipeline: default
-    ci: { mode: disabled }
+    ${options.operator ? "ci: { mode: required }" : "ci: { mode: disabled }"}
 ${options.override ? `    overrides: { stages: { review: { exit-gate: { protectedPaths: { with: { paths: ${options.override} } } } } } }\n` : ""}`);
   const config = await loadConfig(path.join(root, "config.yml"));
   const store = await ConveyorStore.open(config.settings.database);
@@ -94,11 +100,11 @@ ${options.override ? `    overrides: { stages: { review: { exit-gate: { protecte
     store.activateEnrollment("issue");
     store.upsertPullRequest({ issueId: "issue", id: "pr-5", number: 5, url: "https://x/pull/5", state: "open" });
   }
-  return { root, config, store, ...wire(config, store) };
+  return { root, config, store, ...wire(config, store, hostState(), options.operator !== undefined) };
 }
 
 /** The fake edges: the code host (head, inventory) and the GitHub issue adapter; everything else is real. */
-function wire(config: Awaited<ReturnType<typeof loadConfig>>, store: ConveyorStore, host = hostState()) {
+function wire(config: Awaited<ReturnType<typeof loadConfig>>, store: ConveyorStore, host = hostState(), withOperator = false) {
   // The issue adapter keeps the labels Conveyor writes, so a stage change shows in the next read of the item.
   let labels = ["conveyor", `conveyor:${store.getIssue("issue")?.projectedStage ?? "review"}`];
   const sourceIssue = () => ({ id: "issue", number: 1, url: "u", title: "F", body: "", state: "open", labels, updatedAt: "2026-01-01T00:00:00Z" });
@@ -112,7 +118,28 @@ function wire(config: Awaited<ReturnType<typeof loadConfig>>, store: ConveyorSto
     async listSubIssues() { return []; },
     async listDependencies() { return []; },
   };
-  const service = new ConveyorService(config, store, github as never, { plugins: githubPlugins(config, github as never) });
+  // The Operator of the tests that let it decide: a scripted run body, a registry that dates versions and a CI provider with the checks of the head.
+  const operator = {
+    body: async (_call: (tool: string, input: Record<string, unknown>) => Promise<unknown>): Promise<void> => undefined,
+    runs: 0,
+    published: {} as Record<string, string | null>,
+    checks: [{ id: "id-build", name: "build", state: "passed", url: "https://ci.example.com/build", canRerun: true, hasLog: true }] as Array<Record<string, unknown>>,
+  };
+  const registry = { role: "packages", type: "npm", create: () => ({
+    async latestVersions() { return { found: false, reason: "no-versions" }; },
+    async publishedAt({ name, version }: { name: string; version: string }) { return operator.published[`${name}@${version}`] ?? null; },
+  }) } as never;
+  const ciProvider = { role: "ci", type: DEFAULT_CI_TYPE, configSchema: z.object({ type: z.string() }).passthrough(), create: () => ({ async list() { return operator.checks; } }) } as never;
+  const service = new ConveyorService(config, store, github as never, {
+    plugins: githubPlugins(config, github as never, undefined, withOperator ? [registry, ciProvider] : []),
+    ...(withOperator ? { steering: async (input: SteeringRunInput) => {
+      const contextFile = input.mcp!.args[input.mcp!.args.indexOf("--context") + 1]!;
+      const context = JSON.parse(await readFile(contextFile, "utf8")) as { control: { token: string } };
+      operator.runs += 1;
+      await operator.body((tool, toolInput) => service.handleMcp({ tool, input: toolInput }, context.control.token));
+      return { summary: "done", sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, durationMs: 1, exitCode: 0, stderr: "" };
+    } } : {}),
+  });
   service.drain("tests: nothing executes");
   const internals = service as unknown as {
     codeHostFor: () => CodeHost;
@@ -141,19 +168,22 @@ function wire(config: Awaited<ReturnType<typeof loadConfig>>, store: ConveyorSto
   };
   const receipts = () => [H1, H2].filter((head) => headReceipt(head) !== null).map((head_sha) => ({ head_sha }));
   const plain = () => ([...Array(epoch() + 1).keys()].filter((visit) => store.manualGates().getApproval("issue", "review", "protectedPaths", visit, 1) !== null).length);
-  return { service, host, execute, cursor, gates, protectedGate, receipts, headReceipt, plain, retries };
+  return { service, host, execute, cursor, gates, protectedGate, receipts, headReceipt, plain, retries, operator, epoch };
 }
 
 function hostState() {
   const state = {
     head: H1, paths: [] as string[], unavailable: null as null | "head-moved" | "incomplete" | "failed", throws: false,
     listed: [] as Array<{ id: string; expectedHeadSha: string }>, merges: 0,
+    /** The repository files a dependency update reads: the base branch's and the head's. */
+    files: {} as Record<string, { base?: string; head?: string }>,
   };
   const codeHost = {
     async getChangeDelivery() {
       return { change: { id: PR, number: 5, url: "https://x/pull/5", state: "open", headSha: state.head, draft: false, mergeable: true, body: "" }, checks: [] };
     },
     async getChange() { return { id: PR, number: 5, url: "https://x/pull/5", state: "open", headSha: state.head, draft: false, mergeable: true }; },
+    async readFileAtRevision(input: { path: string; headSha: string }) { return state.files[input.path]?.[input.headSha === "main" ? "base" : "head"] ?? null; },
     async listReviewArtifacts() { return []; },
     async listReviewThreadStates() { return []; },
     async mergeChange() { state.merges += 1; return { merged: true, sha: "c".repeat(40) }; },
@@ -524,5 +554,109 @@ test("in the documented pipeline a head published after review passed cannot be 
   expect(w.protectedGate()).toMatchObject({ waiting: true, headSha: H2 });
   expect(checkpoint()?.sha).toBe(H1);
   expect(w.host.merges).toBe(0);
+  await w.service.close();
+});
+
+// ---- The Operator approves small dependency updates for the owner -----------------------------------
+
+const DAY = 86_400_000;
+const manifestOf = (version: string, extra: Record<string, string> = {}) => JSON.stringify({ name: "app", dependencies: { "left-pad": `^${version}`, ...extra } });
+const lockOf = (version: string) => `{\n  "lockfileVersion": 1,\n  "packages": {\n    "left-pad": ["left-pad@${version}", "", {}, "sha512-x"],\n  },\n}\n`;
+const DEPENDENCY_PATHS = '["package.json", "bun.lock"]';
+
+/** A gate that waits on a patch bump of left-pad, published five days ago, with every check green. */
+async function dependencyWorld(options: Options = {}) {
+  const w = await setup({ operator: "minor", override: DEPENDENCY_PATHS, ...options });
+  w.host.paths = ["package.json", "bun.lock"];
+  w.host.files = { "package.json": { base: manifestOf("1.3.0"), head: manifestOf("1.3.1") }, "bun.lock": { base: lockOf("1.3.0"), head: lockOf("1.3.1") } };
+  w.operator.published["left-pad@1.3.1"] = new Date(Date.now() - 5 * DAY).toISOString();
+  return w;
+}
+type Call = (tool: string, input: Record<string, unknown>) => Promise<unknown>;
+const attempt = async (call: Call, tool: string, input: Record<string, unknown>): Promise<{ ok: true } | { ok: false; error: string }> => {
+  try { await call(tool, input); return { ok: true }; } catch (error) { return { ok: false, error: error instanceof Error ? error.message : String(error) }; }
+};
+const approvalInput = (headSha: string) => ({ itemId: "issue", headSha, reason: "A patch bump of left-pad" });
+
+test("the Operator approves a small dependency update it verified, as itself, and the item passes the gate", async () => {
+  const w = await dependencyWorld();
+  w.operator.body = async (call) => { expect((await attempt(call, "operator.approveDependencyUpdate", approvalInput(H1))).ok).toBe(true); };
+  await w.execute();
+  expect(w.cursor()).toMatchObject({ taskInstanceId: "protectedPaths", state: "pending" });
+  await w.service.waitForRecoveryRuns();
+  expect(w.operator.runs).toBe(1);
+  const receipt = w.headReceipt(H1);
+  expect(receipt).toMatchObject({ accountId: "conveyor-operator", accountName: "Conveyor Operator" });
+  expect(w.protectedGate()).toMatchObject({ approvedBy: "Conveyor Operator" });
+  const message = w.store.listConversationMessages("issue").find((entry) => entry.message.includes("Approved configured manual gate"))!;
+  expect(message).toMatchObject({ actorType: "conveyor", actorTitle: "Conveyor Operator" });
+  expect(message.message).toContain("left-pad 1.3.0 to 1.3.1");
+  expect(w.store.operatorDecisions().list()).toMatchObject([{ kind: "approval", ref: "protectedPaths", headSha: H1, choice: `approved head ${H1}` }]);
+  await w.execute();
+  expect(w.cursor()).toBeNull();
+  expect(w.store.listStageTransitions("issue")).toContainEqual(expect.objectContaining({ fromStage: "review", kind: "advance", status: "completed" }));
+  await w.service.close();
+});
+
+test("a head that changed, or a change Conveyor cannot verify, is refused with a reason and the gate keeps waiting for the owner", async () => {
+  const w = await dependencyWorld();
+  const results: Array<{ ok: true } | { ok: false; error: string }> = [];
+  w.operator.body = async (call) => {
+    w.host.head = H2;
+    results.push(await attempt(call, "operator.approveDependencyUpdate", approvalInput(H1)));
+    results.push(await attempt(call, "operator.approveDependencyUpdate", approvalInput(H2)));
+  };
+  await w.execute();
+  await w.service.waitForRecoveryRuns();
+  expect(results.map((result) => !result.ok && result.error)).toEqual([expect.stringContaining("the change's head is now"), expect.stringContaining("the gate waits on")]);
+  expect(w.receipts()).toEqual([]);
+  expect(w.cursor()).toMatchObject({ taskInstanceId: "protectedPaths", state: "pending", wakeAt: null });
+  expect(w.protectedGate()).toMatchObject({ waiting: true, approvedBy: null });
+  const refusals = w.store.listConversationMessages("issue").filter((entry) => entry.message.includes("could not approve"));
+  expect(refusals).toHaveLength(2);
+  expect(refusals[0]!.message).toContain("waits for the owner");
+  await w.service.close();
+  // A major update, an added direct dependency and a young version are refused the same way.
+  for (const [files, published] of [
+    [{ "package.json": { base: manifestOf("1.3.0"), head: manifestOf("2.0.0") }, "bun.lock": { base: lockOf("1.3.0"), head: lockOf("2.0.0") } }, null],
+    [{ "package.json": { base: manifestOf("1.3.0"), head: manifestOf("1.3.1", { "new-lib": "^1.0.0" }) }, "bun.lock": { base: lockOf("1.3.0"), head: lockOf("1.3.1") } }, null],
+    [null, new Date(Date.now() - DAY).toISOString()],
+  ] as const) {
+    const other = await dependencyWorld();
+    if (files) other.host.files = { ...files };
+    if (published) other.operator.published["left-pad@1.3.1"] = published;
+    else if (files) other.operator.published["left-pad@2.0.0"] = new Date(Date.now() - 5 * DAY).toISOString();
+    let result: { ok: true } | { ok: false; error: string } | undefined;
+    other.operator.body = async (call) => { result = await attempt(call, "operator.approveDependencyUpdate", approvalInput(H1)); };
+    await other.execute();
+    await other.service.waitForRecoveryRuns();
+    expect(result).toMatchObject({ ok: false });
+    expect(other.receipts()).toEqual([]);
+    await other.service.close();
+  }
+});
+
+test("an approval covers only its head: a new head parks the gate again with no receipt", async () => {
+  const w = await dependencyWorld();
+  w.operator.body = async (call) => { if (w.operator.runs === 1) await call("operator.approveDependencyUpdate", approvalInput(H1)); };
+  await w.execute();
+  await w.service.waitForRecoveryRuns();
+  expect(w.headReceipt(H1)).not.toBeNull();
+  w.host.head = H2;
+  await w.execute();
+  await w.service.waitForRecoveryRuns();
+  expect(w.headReceipt(H2)).toBeNull();
+  expect(w.cursor()).toMatchObject({ taskInstanceId: "protectedPaths", state: "pending", wakeAt: null });
+  expect(w.store.executions().approvalHead({ issueId: "issue", stage: "review", stageEpoch: w.epoch(), attempt: w.cursor()!.attempt, taskInstanceId: "protectedPaths" })).toBe(H2);
+  expect(w.protectedGate()).toMatchObject({ waiting: true, approvedBy: null, headSha: H2 });
+  await w.service.close();
+});
+
+test("without the decide setting the Operator is not asked and the gate waits for the owner", async () => {
+  const w = await setup({ override: DEPENDENCY_PATHS });
+  w.host.paths = ["package.json"];
+  await w.execute();
+  expect(w.cursor()).toMatchObject({ state: "pending" });
+  expect(w.receipts()).toEqual([]);
   await w.service.close();
 });

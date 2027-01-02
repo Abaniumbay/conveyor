@@ -5,7 +5,7 @@ import { recoveryWorld, type RecoveryWorld } from "../support/recovery-world";
 const worlds: RecoveryWorld[] = [];
 afterEach(async () => { await Promise.all(worlds.splice(0).map((world) => world.close())); });
 
-const DECIDE = { questions: true, dependencyUpdates: "none" as const, minPackageAgeMs: 259_200_000 };
+const DECIDE = { questions: true, dependencyUpdates: "none" as "none" | "patch" | "minor", minPackageAgeMs: 259_200_000 };
 async function make(decide: typeof DECIDE | "absent" = DECIDE): Promise<RecoveryWorld> {
   const world = await recoveryWorld({ recovery: { enabled: true, windowMs: 1_500, ...(decide === "absent" ? {} : { decide }) } });
   worlds.push(world);
