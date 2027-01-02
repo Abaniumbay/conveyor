@@ -143,7 +143,7 @@ describe("stop causes", () => {
     store.sqlite().exec("DROP TABLE stage_entry_heads; DELETE FROM schema_migrations WHERE version >= 79;");
     store.close();
     const migrated = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
-    expect(migrated.schemaVersion()).toBe(86);
+    expect(migrated.schemaVersion()).toBe(87);
     expect(STOP_CAUSES).toContain("Deploy");
     expect(migrated.stopCause(stored)).toBe("Deploy");
     expect(migrated.correctStopCause({ issueId: ISSUE, stopId: other, cause: "Deploy" })).toBe(true);
@@ -160,7 +160,7 @@ describe("stop causes", () => {
     store.sqlite().exec("DROP INDEX stage_transitions_kind_idx; ALTER TABLE stage_transitions DROP COLUMN cause; ALTER TABLE stage_transitions DROP COLUMN gate; ALTER TABLE step_executions DROP COLUMN code_ref; DROP TABLE check_executions; DROP TABLE stop_clearances; DELETE FROM schema_migrations WHERE version >= 78;");
     store.close();
     const migrated = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
-    expect(migrated.schemaVersion()).toBe(86);
+    expect(migrated.schemaVersion()).toBe(87);
     const config = { settings: { stopFreeTarget: 90 }, repositories: { repo: { pipeline: "p" } }, pipelines: { p: { stages: [] } } } as unknown as ConveyorConfig;
     const { delivery } = buildReport({ store: migrated, config, period: "30d", repository: null, now: new Date("2026-12-26T00:00:00.000Z") });
     expect(delivery.stopFree).toEqual({ count: 0, of: 1, share: 0 });

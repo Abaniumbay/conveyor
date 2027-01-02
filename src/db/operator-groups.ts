@@ -29,7 +29,7 @@ export class GroupRefusal extends Error {
   }
 }
 
-interface MemberRow { issue_id: string; group_id: string; kind: string; ref: string; last_result: string | null }
+interface MemberRow { issue_id: string; group_id: string; kind: string; ref: string; last_result?: string | null }
 
 const STOPPED = "('blocked', 'error', 'needs-intervention', 'rejected')";
 
@@ -114,7 +114,7 @@ export class OperatorGroups {
   /** Removes members whose question or stop is no longer open, and groups left empty. */
   prune(): void {
     this.database.transaction(() => {
-      const rows = this.database.query("SELECT issue_id, group_id, kind, ref, last_result FROM operator_group_members").all() as MemberRow[];
+      const rows = this.database.query("SELECT issue_id, group_id, kind, ref FROM operator_group_members").all() as MemberRow[];
       for (const row of rows) {
         const open = this.openOf(row.issue_id);
         if (open === null || open.kind !== row.kind || open.ref !== row.ref) this.database.query("DELETE FROM operator_group_members WHERE issue_id = ?").run(row.issue_id);
@@ -135,7 +135,7 @@ export class OperatorGroups {
     const members = this.database.query("SELECT issue_id, group_id, kind, ref, last_result FROM operator_group_members WHERE group_id = ? ORDER BY position").all(id) as MemberRow[];
     return {
       id: group.id, cause: group.cause, createdAt: group.created_at,
-      members: members.map((row) => ({ issueId: row.issue_id, kind: row.kind as GroupMemberKind, ref: row.ref, lastResult: row.last_result })),
+      members: members.map((row) => ({ issueId: row.issue_id, kind: row.kind as GroupMemberKind, ref: row.ref, lastResult: row.last_result ?? null })),
     };
   }
 

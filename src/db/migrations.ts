@@ -1950,6 +1950,9 @@ export const migrations: readonly Migration[] = [
         last_result TEXT
       );
       CREATE INDEX IF NOT EXISTS operator_group_members_group ON operator_group_members(group_id, position);
+      -- The dashboard reads every group on each rebuild: both reads are covered by an index.
+      CREATE INDEX IF NOT EXISTS operator_group_members_open ON operator_group_members(issue_id, group_id, kind, ref);
+      CREATE INDEX IF NOT EXISTS operator_groups_order ON operator_groups(created_at, id);
     `,
   },
 ];
