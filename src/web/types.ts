@@ -375,7 +375,7 @@ export interface FindingViewModel {
   summary: string;
   /** P1-P3; absent for a finding recorded outside review, imported or stored before priorities existed. */
   priority?: string;
-  /** An open finding that does not block the review (still open, not fixed); absent otherwise. */
+  /** An open finding that does not block the review (still open, not fixed); absent otherwise. A finding closed as won't fix has the state `wontfix`. */
   advisory?: true;
   /** Who dismissed the finding and why; absent unless it is dismissed. */
   dismissal?: { actor: string; reason: string };

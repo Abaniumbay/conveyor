@@ -69,10 +69,11 @@ function startApp(options: { role?: "user" | "superuser"; runs?: DashboardViewMo
   const role = options.role ?? "superuser";
   const state = { title: "Before", issue: options.issue, workerJobRuns: true, workerDrained: false, workerId: "w-1", workerStepEnded: false };
   const drains: string[] = [], reclassified: unknown[][] = [], dismissed: unknown[][] = [];
-  const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory"].map((findingState) => ({
+  const findings: Array<{ id: string; type: string; state: string; author: string; location: string | null; url: string; summary: string; priority?: string; advisory?: true; dismissal?: { actor: string; reason: string } }> = ["open", "resolved", "dismissed", "withdrawn", "advisory", "wontfix"].map((findingState) => ({
     id: `finding-${findingState}`, type: "general", state: findingState === "advisory" ? "open" : findingState, author: "reviewer", location: null, url: "https://example.com/reviews/1", summary: `A ${findingState} finding`,
     ...(findingState === "open" ? { priority: "P1" } : {}),
     ...(findingState === "advisory" ? { priority: "P3", advisory: true as const } : {}),
+    ...(findingState === "wontfix" ? { priority: "P3" } : {}),
     ...(findingState === "dismissed" ? { dismissal: { actor: "human:amir", reason: "Known risk" } } : {}),
   }));
   const passwordHash = hashPassword(password, { salt: "0123456789abcdef" }), account = { id: "operator", username: "operator", role, avatar: "🐼", sessionVersion: 1 };
@@ -318,6 +319,23 @@ describe("dashboard application", () => {
       await page.locator('dialog[open] [data-detail-tab="journey"]').click();
       await page.locator("dialog[open] [data-journey-status]").first().waitFor();
       expect(await page.locator("dialog[open] .journey-step-wait").count()).toBe(0);
+    } finally {
+      app.stop();
+    }
+  }, 30_000);
+
+  test("AC-3.1: the journey lists a finding closed as won't fix with its own status", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage();
+      await openDetails(page, app);
+      await page.locator('dialog[open] [data-detail-tab="journey"]').click();
+      const status = (id: string) => page.locator(`dialog[open] li[data-finding-id="finding-${id}"] [data-finding-status]`).innerText();
+      expect(await status("wontfix")).toBe("Won't fix");
+      expect(await status("advisory")).toBe("Not fixed");
+      expect(await status("open")).toBe("Open");
+      expect(await page.locator('dialog[open] li[data-finding-id="finding-wontfix"] [data-finding-dismiss]').count()).toBe(0);
     } finally {
       app.stop();
     }
