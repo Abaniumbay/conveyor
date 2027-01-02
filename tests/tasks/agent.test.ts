@@ -39,7 +39,7 @@ const envelope = (over: ReturnType<Behaviour>): RunEnvelope => ({
   usage: { ...usage }, cost: { ...UNAVAILABLE_COST }, durationMs: 5, exitCode: 0, artifacts: [], stderr: "",
 });
 
-async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; createFails?: Error; otherHarness?: boolean; unavailable?: string[] } = {}) {
+async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; createFails?: Error; otherHarness?: boolean; unavailable?: string[]; working?: string[] } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), "conveyor-agent-"));
   directories.push(root);
   const store = await ConveyorStore.open(path.join(root, "db.sqlite"));
@@ -96,7 +96,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
   // Shirin runs on a harness of another type, with calls of its own.
   if (options.otherHarness) config.agents.shirin!.runner = "claude";
   const otherCalls: Call[] = [];
-  const logins = { failed: [] as Array<[string, string | null]>, recovered: [] as string[], released: [] as string[], unavailable: new Set(options.unavailable ?? []) };
+  const logins = { failed: [] as Array<[string, string | null]>, recovered: [] as string[], released: [] as string[], unavailable: new Set(options.unavailable ?? []), working: new Set(options.working ?? []) };
 
   const calls: Call[] = [];
   const leases: Array<{ runId: string; allowedTools: readonly string[]; toolNameGuidance: unknown; closed: boolean }> = [];
@@ -121,6 +121,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
     },
     harnessLogin: {
       unavailable: (type: string) => logins.unavailable.has(type),
+      confirmed: async (type: string) => !logins.working.has(type),
       failed: (type: string, waiting: string | null) => { logins.failed.push([type, waiting]); },
       recovered: (type: string) => { logins.recovered.push(type); },
       release: (itemId: string) => { logins.released.push(itemId); },
@@ -198,6 +199,14 @@ describe("agent.run", () => {
     expect(result).toMatchObject({ status: "pending", unlimited: true, message: expect.stringMatching(/codex login/) });
     expect(w.calls).toHaveLength(1);
     expect(w.logins.failed).toEqual([["codex", "i1"]]);
+  });
+
+  test("a login error while the login check says it works is an ordinary failure: no harness is marked and the item does not wait", async () => {
+    const w = await world({ working: ["codex"] });
+    w.setBehaviour(() => { throw loginError(); });
+    const error = await w.run(false, { agent: "kaveh" }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect(w.logins.failed).toEqual([]);
   });
 
   test("a harness known to fail is never started: the next agent runs, or the item waits with no call at all", async () => {

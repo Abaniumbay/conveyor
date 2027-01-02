@@ -44,7 +44,7 @@ test("an expired harness login makes the item wait, notifies once, shows on the 
 
     // A check that still says expired neither starts the agent nor notifies again.
     await advance(INTERVAL);
-    expect(checks).toBe(1);
+    expect(checks).toBe(2); // the confirmation of the failure, then the timed recheck
     await world.step();
     expect(world.agentRuns).toHaveLength(runs);
     expect(pushes()).toHaveLength(1);
@@ -52,7 +52,7 @@ test("an expired harness login makes the item wait, notifies once, shows on the 
     // AC-3.4 and AC-5.2: once the check says valid the item continues on its own and the line is gone.
     answer = "valid";
     await advance(INTERVAL);
-    expect(checks).toBe(2);
+    expect(checks).toBe(3);
     await world.step();
     expect(world.agentRuns.length).toBeGreaterThan(runs);
     expect(world.store.getStageState("issue")!.status).not.toBe("error");

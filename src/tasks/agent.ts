@@ -244,7 +244,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
         return result;
       } catch (error) {
         if (error instanceof NoWorkerError) return waitForWorker(error);
-        if (errorKind(error) === "login" && type && !deps.signal?.aborted) {
+        if (errorKind(error) === "login" && type && !deps.signal?.aborted && (await deps.harnessLogin?.confirmed?.(type) ?? true)) {
           blocked.push(type);
           const next = order.slice(index + 1).find(usable);
           deps.harnessLogin?.failed(type, next ? null : deps.issueId);

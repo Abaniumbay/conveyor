@@ -1326,6 +1326,7 @@ export class ConveyorService {
       environment: this.#environment,
       harnessLogin: {
         unavailable: (type) => this.#harnessLogins.unavailable(type),
+        confirmed: async (type) => (await this.#plugins.loginState(type).catch((): "unknown" => "unknown")) !== "valid",
         failed: (type, waitingItem) => this.#harnessLogins.markFailed(type, waitingItem),
         recovered: (type) => this.#harnessLogins.recovered(type),
         release: (itemId) => this.#harnessLogins.release(itemId),

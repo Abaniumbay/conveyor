@@ -71,6 +71,8 @@ export interface TaskDeps {
   harnessLogin?: {
     /** Whether no run may start on this harness type now. */
     unavailable(type: string): boolean;
+    /** Whether the type's login really fails: false when the harness can be asked and answers that it works (the run failed for another reason). */
+    confirmed?(type: string): Promise<boolean>;
     /** A run on the type failed on its login; `waitingItem` is the item that waits for it, null when the item runs elsewhere. */
     failed(type: string, waitingItem: string | null): void;
     /** A run on the type worked. */
