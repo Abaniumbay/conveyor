@@ -45,6 +45,19 @@ describe("the Operator answers questions for the owner", () => {
     expect(w.store.operatorDecisions().list()).toMatchObject([{ kind: "answer", ref: question.id, choice: "beta", reason: "The plan names the beta track", subject: "Which release track?" }]);
   });
 
+  test("an answer whose source mirror is still pending is listed as a decision", async () => {
+    const w = await make();
+    let result: Attempted | undefined;
+    const question = await decide(w, {}, async ({ questionId, attempt }) => {
+      w.service.answerRetryDelayMs = 0;
+      w.github.addComment = async () => { throw new Error("source unavailable"); };
+      result = await attempt("operator.answerItemQuestion", { questionId, answer: "beta", reason: "The plan names the beta track" });
+    });
+    expect(result?.ok).toBe(false);
+    expect(w.store.getQuestion(question.id)).toMatchObject({ answerSource: expect.stringMatching(/^scheduled-operator:/) });
+    expect(w.store.operatorDecisions().list()).toMatchObject([{ kind: "answer", ref: question.id, choice: "beta" }]);
+  });
+
   test("a question without options is answered only from a quote", async () => {
     const w = await make();
     let result: Attempted | undefined;

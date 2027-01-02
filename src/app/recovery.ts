@@ -965,8 +965,13 @@ export class Recovery {
     const { question, issue } = await this.#decidable(scope, questionId);
     const choice = this.#option(question, answer);
     this.#scoped(scope, question.issueId, "act");
-    await this.#deps.answerQuestion(questionId, choice, `scheduled-operator:${scope.runId ?? ""}`, text);
+    const source = `scheduled-operator:${scope.runId ?? ""}`;
+    const failure = await this.#deps.answerQuestion(questionId, choice, source, text).then(() => null, (error: unknown) => ({ error }));
+    // A failed source mirror leaves the answer stored and applied later, so the decision is listed whenever the answer is durable.
+    const stored = store.getQuestion(questionId);
+    if (failure && !((stored?.answer as { answer?: unknown } | null)?.answer === choice && stored?.answerSource === source)) throw failure.error;
     store.operatorDecisions().record({ key: `answer:${questionId}`, issueId: issue.id, kind: "answer", ref: questionId, stageId: question.runId ? store.getRun(question.runId)?.stageId ?? issue.projectedStage : issue.projectedStage, subject: question.prompt, choice, reason: text, createdAt: isoAt(this.#deps.clock.now()) });
+    if (failure) throw failure.error;
     scope.disposition = "acted";
     this.#record(scope, "answer", { questionId, choice }, text, "answered", issue.projectedStage);
   }

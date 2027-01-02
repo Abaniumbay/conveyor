@@ -15,7 +15,6 @@ import { ConsoleSink, log } from "../../src/log/logger";
 import { createWebAuth, hashPassword } from "../../src/web/auth";
 import { createWebHandler } from "../../src/web/server";
 import { githubPlugins } from "../support/plugins";
-import { until } from "../support/wait";
 import { dashboardViews } from "../support/dashboard";
 import { UNDO_HEAD_APPROVALS } from "../support/schema-rollback";
 
@@ -637,6 +636,25 @@ test("a head that changed, or a change Conveyor cannot verify, is refused with a
   }
 });
 
+test("a required check that is failed, running or missing refuses the approval and the gate keeps waiting", async () => {
+  const w = await dependencyWorld();
+  const build = w.operator.checks[0]!;
+  const results: Array<{ ok: true } | { ok: false; error: string }> = [];
+  w.operator.body = async (call) => {
+    for (const checks of [[{ ...build, state: "failed" }], [{ ...build, state: "running" }], []]) {
+      w.operator.checks = checks;
+      results.push(await attempt(call, "operator.approveDependencyUpdate", { ...approvalInput(H1), reason: `Checks ${results.length}` }));
+    }
+  };
+  await w.execute();
+  await w.service.waitForRecoveryRuns();
+  expect(results).toHaveLength(3);
+  expect(results.every((result) => !result.ok)).toBe(true);
+  expect(w.receipts()).toEqual([]);
+  expect(w.protectedGate()).toMatchObject({ waiting: true, approvedBy: null });
+  await w.service.close();
+});
+
 test("an approval covers only its head: a new head parks the gate again with no receipt", async () => {
   const w = await dependencyWorld();
   w.operator.body = async (call) => { if (w.operator.runs === 1) await call("operator.approveDependencyUpdate", approvalInput(H1)); };
@@ -668,14 +686,16 @@ test("withdrawing the Operator's approval removes its receipt, the gate waits ag
   const w = await dependencyWorld();
   const second: Array<{ ok: true } | { ok: false; error: string }> = [];
   const withdrawn = Promise.withResolvers<void>();
+  const approved = Promise.withResolvers<void>();
   w.operator.body = async (call) => {
     expect((await attempt(call, "operator.approveDependencyUpdate", approvalInput(H1))).ok).toBe(true);
+    approved.resolve();
     await withdrawn.promise;
     // A call with the same input as an earlier one returns its recorded result, so the second asks with a new reason.
     second.push(await attempt(call, "operator.approveDependencyUpdate", { ...approvalInput(H1), reason: "Approving again" }));
   };
   await w.execute();
-  await until(() => w.headReceipt(H1) !== null);
+  await approved.promise;
   const [decision] = w.store.operatorDecisions().list();
   await w.service.commands.dispatch("decision.withdraw", { decisionId: decision!.id }, OWNER);
   expect(w.headReceipt(H1)).toBeNull();

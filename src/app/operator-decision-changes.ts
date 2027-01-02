@@ -28,6 +28,8 @@ export class OperatorDecisionChanges {
     if (!decision || decision.kind !== kind) throw new Error("decision not found");
     if (decision.state !== "decided") throw new Error("This decision was already changed.");
     if (store.hasMergedPullRequest(decision.issueId)) throw new Error("The item is merged; the Operator's decision can no longer be changed.");
+    const issue = store.getIssue(decision.issueId);
+    if (issue && store.repositoryPause(issue.repositoryId)) throw new Error("The repository is paused; resume it before changing the Operator's decision.");
     return decision;
   }
 
