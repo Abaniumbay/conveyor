@@ -86,9 +86,9 @@ try {
   // Count the rows of every store.reports() query that lie wholly before the 30-day window, told apart by their columns.
   const reads = { runs: 0, transitions: 0, waits: 0 };
   const queries = store.reports();
-  for (const name of Object.getOwnPropertyNames(ReportQueries.prototype) as Array<keyof ReportQueries>) {
+  for (const name of Object.getOwnPropertyNames(ReportQueries.prototype)) {
     if (name === "constructor") continue;
-    const read = (queries[name] as (...args: never[]) => unknown).bind(queries);
+    const read = (queries[name as keyof ReportQueries] as (...args: never[]) => unknown).bind(queries);
     (queries as unknown as Record<string, unknown>)[name] = (...args: never[]) => {
       const result = read(...args);
       const since = new Date(Date.now() - 30 * DAY).toISOString();
