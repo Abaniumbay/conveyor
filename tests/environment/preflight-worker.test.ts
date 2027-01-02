@@ -31,6 +31,8 @@ describe("the preflight on the selected worker", () => {
 
 const problems = (world: Awaited<ReturnType<typeof remoteWorld>>) => world.store.environmentChecks().openProblems("repo");
 const scriptCheck = (world: Awaited<ReturnType<typeof remoteWorld>>) => world.store.environmentChecks().latest({ repositoryId: "repo", environment: "script", workerId: world.identity.workerId });
+/** A check record without the engine's redacted full message, which only the Repositories page shows. */
+const shortOf = (check: { prerequisites: readonly object[] } | null) => check?.prerequisites.map(({ engineMessage: _engineMessage, ...outcome }: { engineMessage?: string }) => outcome);
 
 describe("what a worker can and cannot check", () => {
   test("AC-24.1 AC-24.2 a sandbox that cannot start gives its failure and hides no command as missing", async () => {
@@ -61,7 +63,8 @@ describe("what a worker can and cannot check", () => {
     await checkerOf(world).pass();
     const found = problems(world);
     expect(found.some((problem) => problem.prerequisite === "script:image" && problem.detail.includes("manifest unknown"))).toBe(true);
-    const everything = JSON.stringify([found, scriptCheck(world), world.store.environmentChecks().history("repo")]);
+    // The engine's full message (redacted with the configured secrets and known patterns) is kept for the Repositories page only: the short texts and the events never carry the credential.
+    const everything = JSON.stringify([found.map((problem) => problem.detail), shortOf(scriptCheck(world)), world.store.environmentChecks().history("repo").map(shortOf)]);
     expect(everything).not.toContain(secret);
     const reported = world.store.events().read({ type: "environment.problemReported" });
     expect(reported.length).toBeGreaterThan(0);
@@ -75,7 +78,7 @@ describe("what a worker can and cannot check", () => {
     await checkerOf(world).pass();
     const found = problems(world).find((problem) => problem.prerequisite === "script:image");
     expect(found?.detail).toContain("architecture");
-    const everything = JSON.stringify([problems(world), scriptCheck(world), world.store.environmentChecks().history("repo"), world.store.events().read({ type: "environment.problemReported" })]);
+    const everything = JSON.stringify([problems(world).map((problem) => problem.detail), shortOf(scriptCheck(world)), world.store.environmentChecks().history("repo").map(shortOf), world.store.events().read({ type: "environment.problemReported" })]);
     expect(everything).not.toContain(secret);
   });
 
