@@ -2200,7 +2200,7 @@ function RepositoryHeader({ repository }: { repository: RepositoryView }) {
 
 function RepositoryEnvironment({ repository }: { repository: RepositoryView }) {
   const environment = repository.environment;
-  return <section><h3>Environment</h3><p>{environmentStatusOf(repository)}{environment?.checkedAt && <> · last checked <RelativeTime value={environment.checkedAt} /></>}</p>{environment && environment.problems.length > 0 && <ul class="repository-environment-problems">{environment.problems.map((problem) => <li key={`${problem.prerequisite}:${problem.workerId}`}><strong>{problem.prerequisite}</strong>: {problem.detail}</li>)}</ul>}</section>;
+  return <section><h3>Environment</h3><p>{environmentStatusOf(repository)}{environment?.checkedAt && <> · last checked <RelativeTime value={environment.checkedAt} /></>}</p>{environment && environment.problems.length > 0 && <ul class="repository-environment-problems">{environment.problems.map((problem) => <li key={`${problem.prerequisite}:${problem.workerId}`}><strong>{problem.prerequisite}</strong>: {problem.detail}{problem.engineMessage !== undefined && <> <span class="repository-environment-engine-message">Engine message: {problem.engineMessage}</span></>}</li>)}</ul>}</section>;
 }
 
 function RepositoryNow({ repository }: { repository: RepositoryView }) {

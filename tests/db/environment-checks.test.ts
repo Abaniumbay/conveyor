@@ -23,6 +23,25 @@ const check = (...failed: string[]): CheckInput => ({
 });
 const reports = (store: ConveyorStore) => store.events().read({ type: "environment.problemReported" });
 
+describe("the engine message of a problem", () => {
+  test("AC-1.3 a confirmation replaces it and one without a message clears it", async () => {
+    const store = await ConveyorStore.open(await file());
+    const record = (engineMessage?: string) => store.environmentChecks().record({ ...STATE, startedAt: new Date().toISOString(), result: "failed", prerequisites: [{ id: "script:image", status: "failed", detail: "the image is unavailable", ...(engineMessage === undefined ? {} : { engineMessage }) }] });
+    const seen: Array<string | null> = [];
+    for (const message of ["first message", "second message", undefined]) {
+      record(message);
+      const [problem] = store.environmentChecks().openProblems("app");
+      expect(store.environmentChecks().problem(problem!.id)!.engineMessage).toBe(problem!.engineMessage);
+      seen.push(problem!.engineMessage);
+    }
+    expect(seen).toEqual(["first message", "second message", null]);
+    const problems = store.environmentChecks().openProblems("app");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toMatchObject({ attempts: 3, detail: "the image is unavailable" });
+    store.close();
+  });
+});
+
 describe("environment problems", () => {
   test("AC-42/AC-43: a confirmed problem is reported once and items waiting on it share one record", async () => {
     const store = await ConveyorStore.open(await file());

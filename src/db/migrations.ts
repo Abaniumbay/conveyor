@@ -1955,4 +1955,13 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX IF NOT EXISTS operator_groups_order ON operator_groups(created_at, id);
     `,
   },
+  {
+    version: 88,
+    addsColumn: { table: "environment_problems", column: "engine_message", definition: "TEXT" },
+    sql: `
+      -- environment_problems.engine_message (added by Conveyor before this SQL): the container engine's message of a failed image or sandbox,
+      -- redacted before it is stored; only the Repositories page shows it. Problems stored before the column have none.
+      SELECT 1;
+    `,
+  },
 ];

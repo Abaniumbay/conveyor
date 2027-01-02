@@ -18,7 +18,7 @@ export interface Observations {
 }
 
 const pass = (id: string, detail: string): PrerequisiteOutcome => ({ id, status: "passed", detail });
-const fail = (id: string, detail: string): PrerequisiteOutcome => ({ id, status: "failed", detail });
+const fail = (id: string, detail: string, engineMessage?: string): PrerequisiteOutcome => ({ id, status: "failed", detail, ...(engineMessage === undefined ? {} : { engineMessage }) });
 
 const gib = (bytes: number) => `${Math.round((bytes / 1024 ** 3) * 100) / 100} GiB`;
 
@@ -105,8 +105,8 @@ export function safeDiagnostic(message: string): string {
 export function evaluateBuiltIns(environment: "agent" | "script", built: BuiltIns): PrerequisiteOutcome[] {
   const outcomes: PrerequisiteOutcome[] = [];
   // The image and the sandbox belong to one environment: another one may use another image.
-  outcomes.push(built.image.ok ? pass(`${environment}:image`, "the image is prepared") : fail(`${environment}:image`, `the image ${built.image.reference} is unavailable: ${safeDiagnostic(built.image.message)}`));
-  outcomes.push(built.sandbox.ok ? pass(`${environment}:sandbox`, "the sandbox started") : fail(`${environment}:sandbox`, `the sandbox cannot start: ${safeDiagnostic(built.sandbox.message)}`));
+  outcomes.push(built.image.ok ? pass(`${environment}:image`, "the image is prepared") : fail(`${environment}:image`, `the image ${built.image.reference} is unavailable: ${safeDiagnostic(built.image.message)}`, built.image.message));
+  outcomes.push(built.sandbox.ok ? pass(`${environment}:sandbox`, "the sandbox started") : fail(`${environment}:sandbox`, `the sandbox cannot start: ${safeDiagnostic(built.sandbox.message)}`, built.sandbox.message));
   outcomes.push(built.git ? pass(`${environment}:git`, "git is available") : fail(`${environment}:git`, "git is unavailable"));
   if (built.harness) {
     const { name, startable, login } = built.harness;

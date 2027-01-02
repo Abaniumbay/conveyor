@@ -16,6 +16,8 @@ export interface PrerequisiteOutcome {
   status: "passed" | "failed";
   /** What was observed, for a person: never a secret. */
   detail: string;
+  /** The container engine's full message of a failed image or sandbox, already redacted; only the dashboard shows it. */
+  engineMessage?: string | undefined;
 }
 
 /** Where a check was made: the same key identifies the environment a later result must still belong to. */
@@ -55,6 +57,8 @@ export interface EnvironmentProblem {
   prerequisite: string;
   workerId: string;
   detail: string;
+  /** The redacted engine message of the failure; null when it has none. */
+  engineMessage: string | null;
   openedAt: string;
   lastConfirmedAt: string;
   attempts: number;
@@ -62,14 +66,14 @@ export interface EnvironmentProblem {
 }
 
 interface CheckRow { id: string; repository_id: string; environment: EnvironmentKind; worker_id: string; image_id: string; fingerprint: string; started_at: string; completed_at: string; result: CheckResult; prerequisites: string }
-interface ProblemRow { id: string; repository_id: string; prerequisite: string; worker_id: string; detail: string; opened_at: string; last_confirmed_at: string; attempts: number; resolved_at: string | null }
+interface ProblemRow { id: string; repository_id: string; prerequisite: string; worker_id: string; detail: string; engine_message: string | null; opened_at: string; last_confirmed_at: string; attempts: number; resolved_at: string | null }
 
 const toCheck = (row: CheckRow): EnvironmentCheckRecord => ({
   id: row.id, repositoryId: row.repository_id, environment: row.environment, workerId: row.worker_id, imageId: row.image_id, fingerprint: row.fingerprint,
   startedAt: row.started_at, completedAt: row.completed_at, result: row.result, prerequisites: JSON.parse(row.prerequisites) as PrerequisiteOutcome[],
 });
 const toProblem = (row: ProblemRow): EnvironmentProblem => ({
-  id: row.id, repositoryId: row.repository_id, prerequisite: row.prerequisite, workerId: row.worker_id, detail: row.detail,
+  id: row.id, repositoryId: row.repository_id, prerequisite: row.prerequisite, workerId: row.worker_id, detail: row.detail, engineMessage: row.engine_message,
   openedAt: row.opened_at, lastConfirmedAt: row.last_confirmed_at, attempts: row.attempts, resolvedAt: row.resolved_at,
 });
 
@@ -113,7 +117,7 @@ export class EnvironmentChecks {
         const open = this.database.query("SELECT * FROM environment_problems WHERE repository_id = ? AND prerequisite = ? AND worker_id = ? AND resolved_at IS NULL")
           .get(input.repositoryId, prerequisite.id, input.workerId) as ProblemRow | null;
         if (prerequisite.status === "failed") {
-          if (open) this.database.query("UPDATE environment_problems SET last_confirmed_at = ?, attempts = attempts + 1, detail = ? WHERE id = ?").run(completedAt, prerequisite.detail, open.id);
+          if (open) this.database.query("UPDATE environment_problems SET last_confirmed_at = ?, attempts = attempts + 1, detail = ?, engine_message = ? WHERE id = ?").run(completedAt, prerequisite.detail, prerequisite.engineMessage ?? null, open.id);
           else opened.push(this.#open(input, prerequisite, completedAt));
         } else if (open && (/^(agent|script):/.test(prerequisite.id) || !this.#failsElsewhere(input, prerequisite.id))) {
           // An environment-neutral prerequisite (a command, a host, a service) stays open while another environment's latest conclusive check on this worker still fails it.
@@ -129,8 +133,8 @@ export class EnvironmentChecks {
   /** Opens the problem of a failed prerequisite and reports it, once per occurrence, in the same transaction. */
   #open(input: CheckInput, prerequisite: PrerequisiteOutcome, completedAt: string): EnvironmentProblem {
     const problemId = randomUUID();
-    this.database.query("INSERT INTO environment_problems(id, repository_id, prerequisite, worker_id, detail, opened_at, last_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, completedAt, completedAt);
+    this.database.query("INSERT INTO environment_problems(id, repository_id, prerequisite, worker_id, detail, engine_message, opened_at, last_confirmed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(problemId, input.repositoryId, prerequisite.id, input.workerId, prerequisite.detail, prerequisite.engineMessage ?? null, completedAt, completedAt);
     eventLog(this.database).append("environment.problemReported", { problemId, prerequisite: prerequisite.id, workerId: input.workerId, detail: prerequisite.detail }, { repositoryId: input.repositoryId });
     // The owner's push report: one event per occurrence (its id is the problem), durable like the problem itself, for every subscription (an account with all categories off has none). The text is built from the stored problem when it is sent.
     const pushId = `environment:${problemId}`;
