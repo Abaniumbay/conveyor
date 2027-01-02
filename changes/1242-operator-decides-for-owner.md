@@ -1,5 +1,0 @@
----
-section: Added
----
-
-An owner can let the Operator decide for them, within limits Conveyor enforces, with `web.steering.recovery.decide` (off by default): `questions: true` lets it answer an open question that has options with one of them and a reason, `dependencyUpdates: patch | minor` lets it approve a waiting protected-paths gate for a small dependency update that Conveyor verified from the manifests and lock files, the package registry and the required checks, and `minPackageAge` (default `3d`) keeps a young version waiting for the owner. Deleting data, spending money, secrets and access, changing what a feature does for its users, major dependency updates and `[Manual]` criteria always stay with the owner: the Operator hands such a question over with a category and a recommended option (`operator.handQuestionToOwner`). Every decision is recorded as the Operator's and listed newest first in the Operator panel of the dashboard, where the owner can change an answer or withdraw an approval until the item is merged.
