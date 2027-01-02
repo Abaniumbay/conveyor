@@ -211,6 +211,7 @@ describe("runCodex through the credential relay", () => {
     const f = await fixture({ login: chatgptRecord("REAL-ACCESS-1") });
     const failWith = {
       stderr: "2026-12-21T07:31:32.590476Z ERROR codex_login::auth::manager: Failed to refresh token status=401 Unauthorized\nWARNING: This thread is configured to ask a human for approval.",
+      message: "The run failed.",
     };
     const error = await run(f, { failWith }, { automaticApprovals: true }).catch((caught) => caught);
     expect(error).toMatchObject({ kind: "login" });

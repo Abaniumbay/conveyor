@@ -59,7 +59,7 @@ import { continuationOf } from "./agent-continuation";
  * reads, the harnesses and the run-scoped MCP endpoint. It never gets git, the CI watch or the operator facade.
  */
 export type AgentTaskDeps = HandoverDeps
-  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution" | "environment">
+  & Pick<TaskDeps, "config" | "repository" | "issueId" | "sourceGuidance" | "workspaces" | "mcp" | "harnesses" | "delivery" | "run" | "signal" | "execution" | "environment" | "harnessLogin">
   & {
     store: ItemStore & RunLogStore & ConversationStore & EnvironmentStore;
     codeHost?: Pick<CodeHost, "findOpenChange" | "getChangeDelivery"> | null;

@@ -106,3 +106,8 @@ export class HarnessLogins {
     this.dependencies.changed?.();
   }
 }
+
+/** The one line the dashboard shows for a harness whose login fails. */
+export function harnessLoginLine(login: { harness: string; since: string; waiting: number }): string {
+  return `${login.harness} login failing since ${login.since}, ${login.waiting} ${login.waiting === 1 ? "item" : "items"} waiting`;
+}

@@ -61,7 +61,7 @@ import { ENVIRONMENT_PASS_MS } from "../environment/schedule";
 import { JsonlEventSink, SinkRunner, type EventSink } from "../events/sinks";
 import { isEventOf, type EventPayload, type EventType, type StoredEvent } from "../events/catalogue";
 import { withEventContext } from "../events/context";
-import type { WaitKind } from "../events/topics";
+import { HARNESS_LOGIN_TOPIC, type WaitKind } from "../events/topics";
 import { metadataLabels, QuestionAnswers } from "./question-answers";
 import { Admission } from "./admission";
 import { latestStopReason } from "./item-history";
@@ -80,6 +80,7 @@ import { OPERATOR_ACCOUNT, Recovery, type RecoveryDeps, type WaitingProtectedGat
 import { readStoppedScriptLog, workerFitsStep } from "./recovery-support";
 import { StatusCommentWriter } from "./status-comments";
 import { WaitDispatcher } from "./wait-dispatcher";
+import { HarnessLogins } from "./harness-login";
 import { waitEventListenerContext } from "./wait-listener";
 import { WebhookSupervisor } from "./webhook-supervisor";
 import type { ActiveWork, ControlSources, GitHubCallReport, StartupStatus } from "./control-sources";
@@ -225,6 +226,13 @@ export class ConveyorService {
   /** Failure records of items waiting on a script's temporary failure: the retry runs the script again, with no probe. */
   #scriptWaitRecords = new WeakSet<object>();
   #githubOutage: { since: string; waitingItems: Set<string> } | null = null;
+  /** The harnesses whose login expired or was refused: no run starts on them until a check finds the login working. */
+  readonly #harnessLogins = new HarnessLogins({
+    check: (harness) => this.#plugins.loginState(harness),
+    notify: (harness) => this.store.reportHarnessLoginFailure(harness),
+    wake: () => this.#waitDispatcher.wakeTopics([HARNESS_LOGIN_TOPIC]),
+    changed: () => this.#liveStateChanged(),
+  });
   /** Delayed infrastructure retries that must not outlive the service store. */
   readonly #retryTimers = new Set<ReturnType<typeof setTimeout>>();
   #timer: ReturnType<typeof setInterval> | null = null;
@@ -756,6 +764,7 @@ export class ConveyorService {
     this.#webhooks.stop();
     this.#waitListener?.close();
     await Promise.all(this.#sinks.map((sink) => sink.stop()));
+    this.#harnessLogins.close();
     for (const timer of this.#retryTimers) clearTimeout(timer);
     this.#retryTimers.clear();
     for (const [issueId, active] of this.#active) {
@@ -1059,6 +1068,7 @@ export class ConveyorService {
       },
       drain: () => this.#admission.current,
       githubOutage: () => this.githubOutage(),
+      harnessLogins: () => this.#harnessLogins.snapshot((issueId) => this.store.getIssue(issueId)?.projectedState === "active"),
       retryWaiting: (issueId) => this.#infrastructureFailures.get(issueId)?.waiting ?? null,
       liveStatusReader: (issues, lookups, options) => this.#scheduler.liveStatusReader(issues, lookups, options),
       itemNow: (issueId, options) => this.itemNow(issueId, options),
@@ -1314,6 +1324,12 @@ export class ConveyorService {
       harnesses: this.#harnesses,
       execution: this.#execution,
       environment: this.#environment,
+      harnessLogin: {
+        unavailable: (type) => this.#harnessLogins.unavailable(type),
+        failed: (type, waitingItem) => this.#harnessLogins.markFailed(type, waitingItem),
+        recovered: (type) => this.#harnessLogins.recovered(type),
+        release: (itemId) => this.#harnessLogins.release(itemId),
+      },
       delivery: () => this.loadDeliveryState(issueId, repository.address),
       forgetChange: () => this.forgetChange(issueId, repository.address),
       codeHost: this.executionCodeHost(issueId, this.codeHostFor(repository.id)),
@@ -1914,6 +1930,7 @@ export class ConveyorService {
     let stopped = true;
     this.#infrastructureFailures.delete(issue.id);
     this.releaseOutageItem(issue.id);
+    this.#harnessLogins.release(issue.id);
     const repository = this.config.repositories[issue.repositoryId]!;
     const pipeline = this.config.pipelines[repository.pipeline]!;
     this.store.appendConversationMessage({

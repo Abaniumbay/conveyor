@@ -901,10 +901,20 @@ export class ConveyorStore {
     })();
   }
 
+  /** Reports that a harness's login expired or was refused to every subscription, once; the event's target is the harness. */
+  reportHarnessLoginFailure(harness: string): void {
+    const id = `harness-login:${randomUUID()}`;
+    this.#database.transaction(() => {
+      this.#database.query("INSERT INTO push_events(id, category, target, created_at) VALUES (?, 'environment', ?, ?)").run(id, harness.slice(0, 250), new Date().toISOString());
+      this.#database.query("INSERT INTO push_event_subscriptions(event_id, subscription_id) SELECT ?, s.id FROM push_subscriptions s").run(id);
+    })();
+  }
+
   /** The text of an environment report, built from its stored problem (or, for the Operator's, its setup error); null for any other event. */
   pushEventText(event: PushEvent): string | null {
     if (event.category !== "environment") return null;
     if (event.id.startsWith("operator:")) return `The Operator cannot work: ${event.target}`;
+    if (event.id.startsWith("harness-login:")) return `The ${event.target} login expired or was refused: items fall back to another agent or wait until it works again.`;
     const problem = this.#environmentChecks.problem(event.id.slice("environment:".length));
     return problem ? `${event.target}: ${problem.detail}`.slice(0, 300) : null;
   }

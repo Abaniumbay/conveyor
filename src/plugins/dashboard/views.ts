@@ -11,6 +11,7 @@ import { awaitsSourceTooLong, longSourceWait } from "../../app/awaiting-source";
 import { workerSteps, workerView } from "../../app/worker-page";
 import { workerProblems } from "../../app/worker-problems";
 import { githubOutageLine } from "../../app/github-outage";
+import { harnessLoginLine } from "../../app/harness-login";
 import { CI_INDICATOR_ID, indicatorView } from "../../app/indicators";
 import { runningMachines } from "../../app/running-machines";
 import { itemGateEvaluations, itemTransitions } from "../../app/item-history";
@@ -773,6 +774,7 @@ export class DashboardViews {
         .concat(attentionIssues.filter(awaitsOwner).map((issue) => card(issue, { reason: labelProblem(issue) }))),
       systemWarnings: [
         ...(outage ? [githubOutageLine({ since: outage.since, waiting: outage.waitingItems.length })] : []),
+        ...this.#sources.harnessLogins().map(harnessLoginLine),
         ...unassociatedWarnings,
       ],
       repositories: repositorySummaries.repositories,

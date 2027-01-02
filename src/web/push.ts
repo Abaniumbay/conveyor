@@ -46,7 +46,7 @@ export async function deliverPushEvents(
   if (!configuration) return;
   for (const event of store.pendingPushEvents()) {
     // An environment report names the repository and its text is built from the stored problem now, so the row carries none.
-    const resolved = event.category === "environment" ? (event.id.startsWith("operator:") ? "/steering" : `/repositories/${encodeURIComponent(event.target)}`) : await resolveTarget(event.target, event.stopId ?? null);
+    const resolved = event.category === "environment" ? (event.id.startsWith("operator:") ? "/steering" : event.id.startsWith("harness-login:") ? "/" : `/repositories/${encodeURIComponent(event.target)}`) : await resolveTarget(event.target, event.stopId ?? null);
     if (!resolved) continue;
     const target = typeof resolved === "string" ? resolved : resolved.url;
     const text = textOf(store, event, resolved);
