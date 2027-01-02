@@ -517,7 +517,8 @@ export const findingsResolved: TaskDefinition<unknown, unknown, Deps> = {
     const policy = change.reviewPolicy ?? DEFAULT_REVIEW_PRIORITY_POLICY;
     const open = change.findings.filter((finding) => finding.state === "open" && findingBlocks(finding.priority, round, policy));
     if (open.length === 0) return pass();
-    const lines = open.map((finding) => `- ${finding.id}${finding.path ? ` (${finding.path}${finding.line ? `:${finding.line}` : ""})` : ""} by ${finding.author}${finding.url ? `: ${finding.url}` : ""}`);
+    // Listed in words: the ids stay in the details and in change.listFindings.
+    const lines = open.map((finding) => `- ${finding.path ? `${finding.path}${finding.line ? `:${finding.line}` : ""}` : "A comment"} by ${finding.author}${finding.url ? `: ${finding.url}` : ""}`);
     return fail(`${open.length} review finding${open.length === 1 ? " is" : "s are"} still open:\n${lines.join("\n")}`, { details: { blockers: open.map((finding) => finding.id) } });
   },
 };

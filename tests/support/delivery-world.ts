@@ -316,7 +316,7 @@ interface RenamableTask { with?: { after?: unknown; [key: string]: unknown }; on
 interface RenamableStage { id: string; actions?: RenamableTask[]; "exit-gate"?: RenamableTask[] }
 
 /** The packaged stage list with the check-only stages a test asks for; the packaged `quality` stage is their model. */
-async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption }): Promise<unknown[]> {
+async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; renameStages?: Record<string, string>; stageDisplayNames?: Record<string, string>; codeGuard?: CodeGuardOption; codeGuardStages?: boolean; preflightBeforeDeploy?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption }): Promise<unknown[]> {
   const packaged = (parse(await readFile(path.join(EXAMPLES, "config/stages.yaml"), "utf8")) as Array<{ id: string; "exit-gate"?: unknown[] }>).map((stage) =>
     // The check goes first in review's exit gate, so a failure of it is the one that decides.
     options.codeGuard && stage.id === "review" ? { ...stage, "exit-gate": [{ id: "codeUnchanged", task: "change.codeUnchanged", onFail: { return: options.codeGuard.return } }, ...stage["exit-gate"]!] } : stage);
@@ -334,7 +334,8 @@ async function stagesWith(options: { checkOnlyStageBefore?: readonly string[]; c
     ? [...(gated ? [gated] : []), ...(options.ciGateStage ? [ciGate] : []), ...(options.codeGuardStages ? [polish, audit] : []), stage]
     : stage.id === "deploy" && options.preflightBeforeDeploy ? [preflight, stage] : [stage]);
   const withChecks = stages.flatMap((stage) => options.checkOnlyStageBefore?.includes(stage.id) ? [{ ...quality, id: `before-${stage.id}` }, stage] : [stage]);
-  return options.renameStages ? renamedStages(withChecks as RenamableStage[], options.renameStages) : withChecks;
+  const named = options.stageDisplayNames ? withChecks.map((stage) => options.stageDisplayNames![(stage as { id: string }).id] ? { ...stage, name: options.stageDisplayNames![(stage as { id: string }).id] } : stage) : withChecks;
+  return options.renameStages ? renamedStages(named as RenamableStage[], options.renameStages) : named;
 }
 
 /** Every call the service makes to the code host is announced to `onCall` before the host answers it. */
@@ -385,9 +386,9 @@ async function writeAliasedProviders(directory: string, aliases: Readonly<Record
 /** Writes the entrypoint: the packaged configuration with one repository and the settings and stages a test asks for. */
 async function writeConfiguration(root: string, directory: string, repository: unknown, options: {
   interruptGrace?: string; approvalAliases?: Readonly<Record<string, string>>; settings?: Record<string, unknown>; managedWebhook?: boolean; steering?: boolean; checkOnlyStageBefore?: readonly string[]; ciGateStage?: boolean; codeGuard?: CodeGuardOption; codeGuardStages?: boolean;
-  renameStages?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption;
+  renameStages?: Record<string, string>; stageDisplayNames?: Record<string, string>; preflightBeforeDeploy?: boolean; legacyPipelines?: boolean; functionGates?: FunctionGateStage; deployCheck?: DeployCheckOption;
 }): Promise<string> {
-  const ownStages = [options.ciGateStage, options.checkOnlyStageBefore, options.codeGuard, options.codeGuardStages, options.renameStages, options.preflightBeforeDeploy, options.functionGates, options.deployCheck].some(Boolean) ? await stagesWith(options) : null;
+  const ownStages = [options.ciGateStage, options.checkOnlyStageBefore, options.codeGuard, options.codeGuardStages, options.renameStages, options.stageDisplayNames, options.preflightBeforeDeploy, options.functionGates, options.deployCheck].some(Boolean) ? await stagesWith(options) : null;
   const entrypoint = path.join(directory, "conveyor.yaml");
   await writeAliasedProviders(directory, options.approvalAliases);
   await writeFile(entrypoint, [
@@ -479,6 +480,8 @@ export interface DeliveryWorldOptions {
    * Hooks, prompts and the executed list carry the new ids.
    */
   renameStages?: Record<string, string>;
+  /** Gives packaged stages a configured `name`, keyed by the packaged id: `{ review: "Code review" }`. */
+  stageDisplayNames?: Record<string, string>;
   /** Automatic reruns of a failed check (`ci.flaky.maxReruns`). Default none, as for a repository. */
   ciReruns?: number;
   /** Leave the deploy and verify steps on the default sandbox instead of `sandbox: false`. */

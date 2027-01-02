@@ -14,7 +14,7 @@ import { CONTEXT_SCHEMA_VERSION, type TaskContext } from "../tasks/context";
 import { createTaskRegistry } from "../tasks/catalogue";
 import type { TaskDeps } from "../tasks/deps";
 import type { LegacyRuntime } from "../tasks/legacy";
-import { displayName } from "../tasks/agent-support";
+import { stageNameOf } from "../config/stage-name";
 import type { StageEntryHeads } from "../db/review-records";
 import { compilePipeline, stagePlanHash, type CompiledPipeline, type CompiledStage } from "../tasks/plan";
 import { createWorkspace } from "../workspace/lifecycle";
@@ -194,6 +194,7 @@ export class IssueExecutor {
         registry: createTaskRegistry(),
         journal,
         clock: () => new Date(),
+        stageName: (id) => stageNameOf(pipeline.stages.find((candidate) => candidate.id === id) ?? { id }),
         // Legacy stages keep the conversation notes ConfiguredStageRuntime already posts.
         notify: (message) => {
           if (stage.legacy) return;
@@ -296,7 +297,7 @@ export class IssueExecutor {
       }
       if (result.kind === "advance") {
         // Successful stages are part of the story too: without this the conversation goes quiet after review.
-        const name = (id: string) => pipeline.stages.find((candidate) => candidate.id === id)?.name ?? displayName(id);
+        const name = (id: string) => stageNameOf(pipeline.stages.find((candidate) => candidate.id === id) ?? { id });
         store.appendConversationMessage({
           issueId: issue.id, runId: null, stageId, actorType: "conveyor", actorId: "conveyor",
           actorName: "Conveyor", actorTitle: "Orchestrator",
@@ -429,5 +430,5 @@ function baseContext(
 
 /** The conversation note for a completed stage: what finished and what comes next, or that the item is done. */
 export function stageAdvanceMessage(stage: string, next: string | null): string {
-  return next ? `✅ ${stage} completed. Next: ${next}.` : `✅ ${stage} completed. The item is done.`;
+  return next ? `${stage} completed. Next: ${next}.` : `${stage} completed. The item is done.`;
 }

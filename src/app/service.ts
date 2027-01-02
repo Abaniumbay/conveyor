@@ -327,7 +327,7 @@ export class ConveyorService {
       refreshChangeHead: (issue) => this.refreshLiveChangeHead(issue),
       criteria: (issue) => this.criterionApprovalStates(issue),
       status: (issue) => this.#scheduler.status(issue),
-      stopReason: (issueId) => latestStopReason(this.store, issueId), stopExplanation: (issueId) => explainStop(this.store, issueId),
+      stageName: (repositoryId, stageId) => stageName(this.config, repositoryId, stageId), stopReason: (issueId) => latestStopReason(this.store, issueId), stopExplanation: (issueId) => explainStop(this.store, issueId),
     });
     this.#answers = new QuestionAnswers({
       config,

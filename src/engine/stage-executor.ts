@@ -22,6 +22,7 @@ import {
   snapshotReads, validAfter,
 } from "./stage-context";
 import { resolveRoute } from "./stage-routing";
+import { displayName } from "../config/stage-name";
 import { ENTRY_APPROVAL_TASK_ID, remainingWorkStartsProcess } from "./remaining-work";
 
 export { ENTRY_APPROVAL_TASK_ID };
@@ -38,6 +39,8 @@ export interface StageExecutorOptions {
   clock: () => Date;
   /** Posts a conversation message. */
   notify: (message: string) => void | Promise<void>;
+  /** The name the board shows for a stage; absent, the id in words. */
+  stageName?: (stageId: string) => string;
   /** Sets (or clears with null) the board status line. */
   setStatus: (message: string | null) => void | Promise<void>;
   /** Reads the human-approval state before native actions and after exit checks. */
@@ -154,7 +157,7 @@ type Step =
   | { kind: "pass"; /** What a passing exit-gate check says about itself, for the stage's history line. */ note?: string }
   | { kind: "aborted" }
   | { kind: "pending"; wakeAt: string | null }
-  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined; facts?: StopFacts | undefined };
+  | { kind: "fail"; message: string; details?: unknown; route?: Route | undefined; cause?: StopCause | undefined; gate?: string | undefined; facts?: StopFacts | undefined; plain?: string | undefined };
 
 interface Run {
   input: ExecuteInput;
@@ -401,7 +404,9 @@ export class StageExecutor {
       .map(({ task, result }) => `${task.id} (${task.gate}) ${result.kind === "error" ? "errored" : "failed"}: ${result.message}`)
       .join("\n");
     const first = unmet[0]!.task;
-    return this.#route(run, first, list, { kind: "fail", message, gate: gateOf(first), ...(errored ? { route: { stop: "blocked" } as Route } : {}) });
+    // The next agent gets the full message; the conversation gets the failures without task and gate ids.
+    const plain = unmet.map(({ result }) => result.kind === "error" ? `The check could not run: ${result.message}` : result.message).join("\n");
+    return this.#route(run, first, list, { kind: "fail", message, plain, gate: gateOf(first), ...(errored ? { route: { stop: "blocked" } as Route } : {}) });
   }
 
   async #waitForApproval(run: Run, list: List, taskId: string, message: string): Promise<StageOutcome> {
@@ -536,7 +541,9 @@ export class StageExecutor {
     const { journal, settings } = this.#o;
     const { stage, cursor } = run;
     const route = resolveRoute(failure.route, task.onFail, list, this.#o.registry.get(task.task)?.defaultOnFail);
-    const where = `${stage.id}: ${task.id} failed`;
+    const name = (id: string) => this.#o.stageName?.(id) ?? displayName(id);
+    const where = `${name(stage.id)} check failed`;
+    const said = failure.plain ?? failure.message;
     const finish = async (outcome: StageOutcome, note: string): Promise<StageOutcome> => {
       journal.clearCursor(run.input.issueId, run.epoch);
       await this.#o.setStatus(null);
@@ -582,12 +589,12 @@ export class StageExecutor {
         };
         journal.saveCursor(run.cursor, run.epoch);
         await this.#o.setStatus(null);
-        await this.#o.notify(`${where} (attempt ${cursor.attempt} of ${stage.retries + 1}), retrying: ${failure.message}`);
+        await this.#o.notify(`${where} (attempt ${cursor.attempt} of ${stage.retries + 1}), retrying: ${said}`);
         return null;
       }
-      return stop("blocked", failure.message, `${where} and retries are exhausted, stopping as blocked: ${failure.message}`);
+      return stop("blocked", failure.message, `${where} and retries are exhausted, stopping as blocked: ${said}`);
     }
-    if ("stop" in route) return stop(route.stop, failure.message, `${where}, stopping as ${route.stop}: ${failure.message}`);
+    if ("stop" in route) return stop(route.stop, failure.message, `${where}, stopping as ${route.stop}: ${said}`);
 
     if (cursor.returns >= settings.maxReturns) {
       const reason = `Return loop guard tripped: ${returnsSummary(engineState(run.context), cursor.returns)} (maxReturns ${settings.maxReturns}); last failure: ${failure.message}`;
@@ -600,7 +607,7 @@ export class StageExecutor {
         kind: "correction", stageId: stage.id, targetStageId: route.return, reason: failure.message,
         requiredFixes, evidence, result, gate: returnGate(failure, task),
       },
-      `${where}, returning to ${route.return}: ${failure.message}`,
+      `${where}, returning to ${name(route.return)}: ${said}`,
     );
   }
 

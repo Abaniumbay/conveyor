@@ -45,9 +45,13 @@ describe("status comment renderer", () => {
       "- Rationale: The credential is needed to verify deployment.",
       "- Blocker: API token unavailable",
       "",
-      "### Acceptance criteria",
+      "<details>",
+      "<summary>Acceptance criteria (1 of 2 met)</summary>",
+      "",
       "- [x] Renderer is deterministic — Evidence: snapshot matches",
       "- [ ] Adapter is wired",
+      "",
+      "</details>",
       "",
       "### Relationships",
       "- Parent: #7 — Release",
@@ -78,6 +82,24 @@ describe("status comment renderer", () => {
     ].join("\n"));
   });
 
+  test("the status comment opens with a summary and collapses the criteria", () => {
+    const criteria = [{ text: "Done one", passed: true, evidence: "tests: a.test.ts" }, { text: "Not yet", passed: false }];
+    const running = renderStatusComment({ issue: { number: 5, title: "T", state: "open" }, stage: "Code review", state: "active", acceptanceCriteria: criteria });
+    const stopped = renderStatusComment({ issue: { number: 5, title: "T", state: "open" }, stage: "Code review", state: "blocked", blocker: "The deploy key is missing.", acceptanceCriteria: criteria });
+    for (const markdown of [running, stopped]) {
+      const open = markdown.indexOf("<details>");
+      const close = markdown.indexOf("</details>");
+      expect(markdown.slice(0, open)).toContain("Stage: Code review");
+      expect(markdown.slice(0, open)).not.toContain("Done one");
+      expect(markdown.slice(open, close)).toContain("<summary>");
+      expect(markdown.slice(open, close)).toContain("- [x] Done one — Evidence: tests: a.test.ts\n- [ ] Not yet");
+      expect(markdown).not.toMatch(/<details[^>]*open/);
+    }
+    expect(running.slice(0, running.indexOf("<details>"))).toContain("State: active");
+    expect(stopped.slice(0, stopped.indexOf("<details>"))).toContain("The deploy key is missing.");
+    expect(renderStatusComment({ issue: { number: 5, title: "T", state: "open" }, stage: "Code review", state: "active", acceptanceCriteria: criteria })).toBe(running);
+  });
+
   test("renders unavailable run measurements explicitly and omits empty sections", () => {
     const markdown = renderStatusComment({
       issue: { number: 1, title: "Minimal", state: "closed" },
@@ -95,7 +117,7 @@ describe("status comment renderer", () => {
     expect(markdown).toContain("- Usage: unavailable");
     expect(markdown).toContain("- Cost: price unknown");
     expect(markdown).not.toContain("$");
-    expect(markdown).not.toContain("### Acceptance criteria");
+    expect(markdown).not.toContain("Acceptance criteria");
     expect(markdown).not.toContain("### Relationships");
     expect(markdown).toContain("Conveyor closes only active completed roll-up parents; other issues remain open.");
   });
