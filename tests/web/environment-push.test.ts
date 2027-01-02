@@ -40,6 +40,26 @@ describe("the owner's report of an environment problem", () => {
     store.close();
   });
 
+  test("AC-2.2: a problem with an engine message reaches push and the event with the short text only", async () => {
+    const { store } = await open();
+    const account = store.createDashboardUser("owner", "hash");
+    store.putPushSubscription(account.id, "https://push.example/a", { p256dh: "k", auth: "s" });
+    store.setPushPreferences(account.id, { questions: false, stopped: false, done: true });
+    const short = "the sandbox cannot start: the engine reported an error that is not listed here; see the worker's log";
+    const input = check(short);
+    store.environmentChecks().record({ ...input, prerequisites: [{ id: "script:sandbox", status: "failed", detail: short, engineMessage: "full engine text xyzzy-marker" }] });
+    expect(store.environmentChecks().openProblems("app").map((problem) => problem.engineMessage)).toEqual(["full engine text xyzzy-marker"]);
+    const sent: string[] = [];
+    await deliverPushEvents(store, () => null, configuration, async (_: unknown, payload: string) => { sent.push(payload); });
+    expect(sent).toHaveLength(1);
+    expect(JSON.parse(sent[0]!).body).toBe(`app: ${short}`);
+    expect(sent[0]).not.toContain("xyzzy-marker");
+    const reported = store.events().read({ type: "environment.problemReported" });
+    expect(reported).toHaveLength(1);
+    expect(JSON.stringify(reported)).not.toContain("xyzzy-marker");
+    store.close();
+  });
+
   test("a harness login failure reaches a subscriber once and links to the dashboard, not a repository page", async () => {
     const { store } = await open();
     const account = store.createDashboardUser("owner", "hash");
@@ -93,7 +113,7 @@ describe("migration 77", () => {
       INSERT INTO push_withheld(event_id) VALUES ('e1');`);
     old.close();
     const store = await ConveyorStore.open(file);
-    expect(store.schemaVersion()).toBe(87);
+    expect(store.schemaVersion()).toBe(88);
     expect(store.getPushPreferences("a1")).toMatchObject({ questions: true });
     const count = (table: string) => (store.sqlite().query(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n;
     expect([count("push_events"), count("push_event_subscriptions"), count("push_deliveries")]).toEqual([1, 1, 1]);

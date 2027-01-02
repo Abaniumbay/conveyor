@@ -510,7 +510,7 @@ export interface RepositorySkippedReviewItemViewModel {
 export interface RepositoryEnvironmentSummary {
   status: "healthy" | "failed" | "unchecked";
   /** The open problems: the failed prerequisite and what was observed. */
-  problems: readonly { prerequisite: string; detail: string; workerId: string; openedAt: string }[];
+  problems: readonly { prerequisite: string; detail: string; engineMessage?: string; workerId: string; openedAt: string }[];
   /** When the last check completed; null when none did. */
   checkedAt: string | null;
 }

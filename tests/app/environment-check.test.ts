@@ -10,7 +10,11 @@ import type { ConveyorConfig } from "../../src/config/load";
 import { localBackend } from "../../src/execution/local";
 import type { EnvironmentProbe, ExecutionBackend } from "../../src/execution/types";
 import type { PreflightAnswer } from "../../src/worker/job-protocol";
+import { renderStatusComment } from "../../src/source/status-comment";
+import { environmentWait } from "../../src/tasks/environment-wait";
 import { load } from "../config/run-access-fixture";
+import { dashboardViews } from "../support/dashboard";
+import { renderDashboard } from "../support/render-dashboard";
 
 const directories: string[] = [];
 const services: ConveyorService[] = [];
@@ -19,13 +23,13 @@ afterEach(async () => {
   await Promise.all(directories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
 
-function configOf(root: string, requires?: Record<string, unknown>, image = true): ConveyorConfig {
+function configOf(root: string, requires?: Record<string, unknown>, image = true, extra: Record<string, unknown> = {}): ConveyorConfig {
   const parsed = configSchema.parse({
     settings: { database: path.join(root, "conveyor.sqlite"), logs: path.join(root, "logs"), artifacts: path.join(root, "artifacts"), workspaces: path.join(root, "workspaces"), runners: 1, reconcileInterval: "1m", ...(image ? { image: { reference: "example.com/app:1" }, containerRuntime: { engine: "podman" } } : {}) },
     sources: { github: { type: "github" } },
     labels: { enrollment: "conveyor", stageTemplate: "conveyor:{stage}", states: {}, metadata: { closable: "conveyor:closable", orderTemplate: "conveyor:order:{number}" } },
     pipelines: { default: { successStatuses: ["done"], failureStatuses: ["blocked"], stages: [{ id: "implementation", concurrency: 1, actions: [], "exit-gate": [{ id: "acknowledge", task: "item.followUps", manual: true }] }] } },
-    repositories: { app: { source: "github", address: "owner/my-app", folder: root, pipeline: "default", ...(requires ? { requires } : {}) } },
+    repositories: { app: { source: "github", address: "owner/my-app", folder: root, pipeline: "default", ...(requires ? { requires } : {}), ...extra } },
     agents: {},
   });
   return { ...parsed, hash: "check-test", root, plans: [] };
@@ -122,5 +126,44 @@ describe("a restart that changes one environment's configuration", () => {
     expect(second.probed.map((probe) => `${probe.environment} ${probe.spec.image.reference}`)).toEqual(["script example.com/tools:2"]);
     expect(two.store.environmentChecks().latest({ repositoryId: "repo", environment: "agent", workerId: "w1" })).toEqual(agentBefore);
     expect(two.store.environmentChecks().history("repo").filter((check) => check.environment === "script")).toHaveLength(2);
+  });
+});
+
+describe("the engine's full message", () => {
+  test("AC-1.1 AC-2.1 AC-3.1 an engine's full message shows redacted on the Repositories page and nowhere else", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-env-"));
+    directories.push(root);
+    const secret = "hunter2-very-secret";
+    const message = `pull example.com/app:1 failed for admin:${secret}@registry.example.com: weird-failure token=abc123def`;
+    const short = "the image example.com/app:1 is unavailable: the engine reported an error that is not listed here; see the worker's log";
+    const { execution } = backend(["w1"]);
+    execution.probe = async () => answer({ image: { ok: false, message, unbuilt: false } });
+    const config = configOf(root, { services: ["db"] }, true, { services: { db: { image: { reference: "example.com/db:1" }, ports: [5432], readiness: { command: ["true"], interval: "1s", timeout: "5s" }, values: { PASSWORD: secret } } } });
+    const service = await start(root, config, execution);
+    await service.checkEnvironments();
+
+    const view = dashboardViews(service).dashboard("csrf", { view: "repositories", repositoryId: null, column: null, page: 1, doneLimit: 20, runId: null, issueId: null, repositoryIds: [], q: "", state: null, recentTypes: [], recentCursor: null });
+    const redacted = "pull example.com/app:1 failed for admin:[redacted]@registry.example.com: weird-failure token=[redacted]";
+    const problems = view.repositories!.find((repository) => repository.id === "app")!.environment!.problems;
+    expect(problems.find((problem) => problem.prerequisite === "script:image")).toMatchObject({ detail: short, engineMessage: redacted });
+    const dialog = renderDashboard({ ...view, view: "setup", repositoryDialog: "app" });
+    expect(dialog).toContain(short);
+    expect(dialog).toContain(`Engine message: ${redacted}`);
+    expect(dialog).not.toContain(secret);
+    expect(renderDashboard({ ...view, view: "repositories" })).not.toContain(secret);
+
+    const wait = environmentWait(service.store, { repositoryId: "app", issueId: "app#1", needs: { environment: "script", services: [] } });
+    if (wait?.status !== "pending") throw new Error("the item should wait");
+    const comment = renderStatusComment({ issue: { number: 1, title: "Add search", state: "open" }, stage: "implementation", state: "Waiting", status: wait.message });
+    expect(comment).toContain(`Waiting for the environment: ${short}`);
+    for (const other of ["weird-failure", "registry.example.com", "[redacted]", "abc123def", secret]) expect(comment).not.toContain(other);
+
+    const database = service.store.sqlite();
+    const dump = JSON.stringify(["environment_checks", "environment_problems", "environment_waits", "events"].map((table) => database.query(`SELECT * FROM ${table}`).all())) + JSON.stringify(service.store.events().read({}));
+    expect(dump).not.toContain(secret);
+    expect(dump).not.toContain("abc123def");
+    expect(JSON.stringify(service.store.events().read({}))).not.toContain("weird-failure");
+    expect(JSON.stringify(view)).not.toContain(secret);
+    expect(JSON.stringify(view)).not.toContain("abc123def");
   });
 });
