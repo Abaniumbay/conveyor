@@ -132,6 +132,8 @@ export class Steering {
   #recovery: RecoveryHook | undefined;
   /** The setup error of the last Operator run that could not start, until an Operator run starts again. */
   #setupFailure: string | null = null;
+  /** How many setup failures were seen; a run that began before the latest one must not clear it. */
+  #setupFailures = 0;
 
   constructor(deps: SteeringDeps) {
     this.#deps = deps;
@@ -202,11 +204,13 @@ export class Steering {
    * Records how an Operator run ended. A container that could not be set up is the state "the Operator cannot work" (told to the
    * owner once, when it begins); any other end means the run started, which ends the state.
    */
-  #noteOperatorRun(error: unknown): boolean {
+  #noteOperatorRun(error: unknown, began: number): boolean {
     if (error === null || !isContainerSetupFailure(error)) {
-      this.#setupFailure = null;
+      // A run that began before the latest setup failure is not a run that started after it.
+      if (this.#setupFailures === began) this.#setupFailure = null;
       return false;
     }
+    this.#setupFailures += 1;
     const reason = error instanceof Error ? error.message : String(error);
     if (this.#setupFailure === null) {
       try { this.#deps.store.reportOperatorSetupFailure(reason); } catch (failure) { log.warn("Could not report that the Operator cannot work", {}, failure); }
@@ -434,6 +438,7 @@ export class Steering {
     const { config, store } = this.#deps;
     const timeoutMs = this.#deps.stopSummaryTimeoutMs;
     const started = performance.now();
+    const began = this.#setupFailures;
     store.createRun({
       id: runId, issueId, stageId: "steering", attempt: 1, kind: "steering", status: "running",
       configHash: config.hash, startedAt: new Date().toISOString(),
@@ -482,7 +487,7 @@ export class Steering {
         signal: controller.signal,
         onEvent: (event: unknown) => { store.appendRunEvent(runId, "harness", event); },
       });
-      this.#noteOperatorRun(null);
+      this.#noteOperatorRun(null, began);
       sessionId = result.sessionId;
       usage = result.usage;
       if (result.stageResult.outcome === "failure") {
@@ -491,7 +496,7 @@ export class Steering {
         failure = { kind: "failed", reason: "The run finished without recording an explanation for the stop." };
       }
     } catch (error) {
-      this.#noteOperatorRun(error);
+      this.#noteOperatorRun(error, began);
       const message = error instanceof Error ? error.message : String(error);
       failure = timedOut || /timed out/i.test(message)
         ? { kind: "timeout", reason: `The stop-summary run timed out after ${timeoutMs}ms.` }
@@ -564,6 +569,7 @@ export class Steering {
   ): Promise<boolean> {
     const { config, store } = this.#deps;
     const started = performance.now();
+    const began = this.#setupFailures;
     let lease: ScopedMcpLease | null = null;
     let setup = false;
     try {
@@ -599,7 +605,7 @@ export class Steering {
         interruptGraceMs: config.settings.interruptGraceMs,
         signal,
       });
-      this.#noteOperatorRun(null);
+      this.#noteOperatorRun(null, began);
       store.appendRunEvent(runId, "report", { text: result.summary });
       store.finishRun(runId, {
         status: "succeeded",
@@ -615,7 +621,7 @@ export class Steering {
         },
       });
     } catch (error) {
-      setup = this.#noteOperatorRun(error);
+      setup = this.#noteOperatorRun(error, began);
       const message = error instanceof Error ? error.message : String(error);
       store.appendRunEvent(runId, "error", { text: message });
       store.finishRun(runId, {

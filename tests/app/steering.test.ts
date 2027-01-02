@@ -1067,6 +1067,25 @@ describe("Steering", () => {
     expect(steering.operatorProblem("operator")).toBeNull();
   });
 
+  test("AC-4.2: a run that began before a setup failure does not clear it when it ends", async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const harness: Harness = {
+      id: "codex", capabilities: { sessionResume: true }, profile: codexProfile,
+      run: async () => { await gate; return { sessionId: null, usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 }, durationMs: 1, exitCode: 0, stderr: "", stageResult: { outcome: "failure", summary: "none", reason: "none" } } as never; },
+      steer: async () => { throw new ContainerSetupError(SETUP); },
+    };
+    const { world, steering } = await setup({ harness });
+    world.items.add(1, ["conveyor", "conveyor:implementation", "conveyor:blocked"]);
+    world.seed(1, { stage: "implementation", state: "blocked" });
+    steering.startStopSummary("issue-1", "stop-1");
+    await steering.waitFor(await steering.start("Tidy the board"));
+    expect(steering.operatorProblem("operator")?.reason).toContain(SETUP);
+    release();
+    await steering.waitForStopSummaries();
+    expect(steering.operatorProblem("operator")?.reason).toContain(SETUP);
+  });
+
   test("AC-5.1: one push about the Operator per outage, with the setup error; a setup failure after a run started notifies again", async () => {
     const outcomes: ("setup" | "other" | "ok")[] = ["setup", "setup", "ok", "setup", "other"];
     const { world, steering } = await setup({
