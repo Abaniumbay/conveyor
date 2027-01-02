@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { GitHubCacheLifetimes, GitHubMirrorStorage } from "./read-cache";
 import type { DeployJob, DeployRun, DeployRunState, DeployStatus } from "../../../codehost/deploy";
-import type { CodeHostRelease, ReleasesResult } from "../../../codehost/types";
+import type { CodeHostRelease, ReleasesResult, RepositoryContentResult } from "../../../codehost/types";
 import type { ItemSourceClient } from "../../../source/client";
 import type { PullRequestReference, SourceEventActor, SourceIssue, SourceIssueProvenance } from "../../../source/types";
 import type { IssueFieldDataType, IssueFieldDefinition, ResolvedFieldValue } from "../../../source/item-metadata";
@@ -1212,6 +1212,37 @@ export class GitHubAdapter implements ItemSourceClient {
       found.push({ tag: release.tag_name, commitSha, url: release.html_url, publishedAt: release.published_at });
     }
     return { found: true, releases: found };
+  }
+
+  /** A file or folder at the commit a branch, tag or commit ref resolves to; the commit is read first so the answer never moves with the ref. */
+  async readRepositoryContent(address: string, filePath: string, ref: string, maxBytes: number): Promise<RepositoryContentResult> {
+    const encode = (value: string) => value.split("/").map(encodeURIComponent).join("/");
+    let commit: unknown;
+    try {
+      commit = await this.transport.request<unknown>({ method: "GET", path: `repos/${address}/commits/${encode(ref)}` });
+    } catch (error) {
+      // GitHub answers 404 (or 422 for a name that is no ref at all) for a missing ref, and 404 for a missing repository too.
+      if (!(error instanceof GitHubTransportError && /HTTP (404|422)/.test(`${error.stderr} ${error.message}`))) throw error;
+      const repository = await this.absent(() => this.transport.request<unknown>({ method: "GET", path: `repos/${address}` }));
+      return { found: false, reason: repository === null ? "repository-not-found" : "ref-not-found" };
+    }
+    const commitSha = z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/) }).parse(commit).sha;
+    const answer = await this.absent(() => this.transport.request<unknown>({
+      method: "GET",
+      path: `repos/${address}/contents${filePath === "" ? "" : `/${encode(filePath)}`}?ref=${commitSha}`,
+    }));
+    if (answer === null) return { found: false, reason: "path-not-found" };
+    if (Array.isArray(answer)) {
+      const entries = z.array(z.object({ name: z.string(), type: z.string(), size: z.number().optional() })).parse(answer)
+        .map((entry) => ({ name: entry.name, type: entry.type === "dir" ? "dir" as const : "file" as const, size: entry.size ?? 0 }));
+      return { found: true, kind: "dir", commitSha, entries };
+    }
+    const file = z.object({ type: z.string(), size: z.number(), content: z.string().optional(), encoding: z.string().optional() }).parse(answer);
+    // A symbolic link or a submodule is neither a file nor a folder to read.
+    if (file.type !== "file") return { found: false, reason: "path-not-found" };
+    if (file.size > maxBytes) return { found: true, kind: "file", commitSha, size: file.size, bytes: null };
+    if (file.encoding !== "base64" || typeof file.content !== "string") throw new Error(`file ${filePath} has no readable content`);
+    return { found: true, kind: "file", commitSha, size: file.size, bytes: new Uint8Array(Buffer.from(file.content, "base64")) };
   }
 
   /** The commit a tag leads to through any annotated tags, or null when it leads to none. */

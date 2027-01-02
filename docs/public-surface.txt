@@ -958,6 +958,7 @@ task ci.settled
 task ci.start
 task conversation.get
 task deploy.deployed
+task github.read
 task item.addFollowUp
 task item.addNote
 task item.childrenValid
@@ -1125,6 +1126,9 @@ task-input ci.getLogs find
 task-input ci.getLogs job
 task-input ci.getLogs lines
 task-input conversation.get limit
+task-input github.read path
+task-input github.read ref
+task-input github.read repository
 task-input item.addFollowUp note
 task-input item.addNote kind
 task-input item.addNote paths
