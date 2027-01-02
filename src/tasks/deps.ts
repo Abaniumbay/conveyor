@@ -67,6 +67,17 @@ export interface TaskDeps {
   execution?: ExecutionBackend;
   /** Lets a job that first uses an environment wait for its bounded check (the script and agent groups). */
   environment?: { settled(repositoryId: string, environment: "agent" | "script"): Promise<void> };
+  /** Which harness logins are failing (the agent group); absent: none is known to. */
+  harnessLogin?: {
+    /** Whether no run may start on this harness type now. */
+    unavailable(type: string): boolean;
+    /** A run on the type failed on its login; `waitingItem` is the item that waits for it, null when the item runs elsewhere. */
+    failed(type: string, waitingItem: string | null): void;
+    /** A run on the type worked. */
+    recovered(type: string): void;
+    /** The item no longer waits for a harness login. */
+    release(itemId: string): void;
+  };
   /** Leases the run-scoped MCP endpoint an agent talks to (the agent group). */
   mcp?: ScopedMcpFactory;
   /** Agent harnesses by runner type (the agent group). */

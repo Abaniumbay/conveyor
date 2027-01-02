@@ -14,6 +14,8 @@ export interface WaitFor {
 export const WORKERS_TOPIC = "workers";
 /** A repository's environment problem was resolved. */
 export const ENVIRONMENT_TOPIC = "environment";
+/** A harness's login works again, or is to be tried again. */
+export const HARNESS_LOGIN_TOPIC = "harness-login";
 export const ciTopic = (repository: string, sha: string): string => `ci:${repository.toLowerCase()}:${sha}`;
 export const changeTopic = (repository: string, number: number): string => `change:${repository.toLowerCase()}:${number}`;
 export const issueTopic = (repository: string, number: number): string => `issue:${repository.toLowerCase()}:${number}`;

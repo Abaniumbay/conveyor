@@ -35,6 +35,8 @@ import {
 import { agentContainer, workerMcpCommand, workerMcpServers } from "./agent-placement";
 import type { AgentContext, Feedback, TaskContext } from "./context";
 import { buildHandover, type HandoverDeps } from "./handover";
+import { HARNESS_LOGIN_CHECK_INTERVAL_MS } from "../app/harness-login";
+import { HARNESS_LOGIN_TOPIC } from "../events/topics";
 import { defineGroup, fail, InfrastructureError, pass, pending, type TaskArgs, type TaskDefinition, type TaskResult } from "./contract";
 import type { TaskDeps, TaskStore } from "./deps";
 import { environmentWait } from "./environment-wait";
@@ -201,7 +203,7 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
   name: "agent.run",
   kind: "act",
   description:
-    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the planning stage (the first stage whose tasks include `item.testPlanComplete`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the refinement stage (the first stage whose tasks include `item.criteriaDefined`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), a stopping `blocked` or `rejected` result may carry `stopExplanation` (`cause` and two to four `options`, each with `label`, `description`, `recommended` and `recommendedReason`, exactly one recommended with a reason; a result that breaks these rules is an invalid result): the cause and the options, in the agent's order, become the stop's explanation and its choices, and the chosen option's label and description go to the next run; `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not.",
+    "Runs a configured agent (`agent`, or `agents` in order of preference: the next runs when one's harness cannot) through its harness in the item's workspace (creating or re-attaching it when needed) and captures `{ agentId, status, summary, reason, sessionId, runId }` in `agent`. `needs-input` parks the action until the question is answered, then continues the agent's session when the harness supports resuming and otherwise starts a fresh attempt that carries the question and answer. `blocked` and `rejected` stop with the agent's reason, except that with `settings.continueBlockedWork` on and `web.steering` configured a `blocked` result whose reason names only findings, failing tests or unsatisfied acceptance criteria that the item's recorded evidence (open findings, failed CI runs of the current head, criteria not approved for it) still shows, with no external prerequisite or decision reserved for a person, returns to the stage that corrects them (the `onFail` return of the matching exit gate, else this stage) as a correction carrying that evidence, using one return of `settings.maxReturns`, `return-to-planning` (with a non-empty reason) returns the item to the planning stage (the first stage whose tasks include `item.testPlanComplete`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), `return-to-refinement` (a planning agent whose criteria must change; with a non-empty reason) returns the item to the refinement stage (the first stage whose tasks include `item.criteriaDefined`, under any id) as a correction carrying the reason (refused when there is no reason or the stages have no such stage), a stopping `blocked` or `rejected` result may carry `stopExplanation` (`cause` and two to four `options`, each with `label`, `description`, `recommended` and `recommendedReason`, exactly one recommended with a reason; a result that breaks these rules is an invalid result): the cause and the options, in the agent's order, become the stop's explanation and its choices, and the chosen option's label and description go to the next run; `changes-requested` passes (the exit gate decides) when the item has an open finding, including imported findings or findings from earlier runs, and otherwise stops as an error. An invalid structured result is returned to the same agent once, in the same session, with the validation message; a second one ends the attempt as an infrastructure error retried with the executor's backoff. Only a harness that cannot run (usage limit, expired or refused login, process failure or missing CLI) falls back to the next agent; workspace, MCP and protocol errors do not. A harness whose login expired or was refused is unavailable to every item until its login works again: no run starts on it, and an item with no agent left on another harness waits for the login (it is not a failure and uses no retry).",
   reads: ["run"],
   continuationReads: ["item", "change", "ci"],
   writes: ["agent"],
@@ -224,22 +226,60 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
     const listed = config.agents ?? [config.agent!];
     // An answered question goes back to the agent that asked it, first.
     const order = askedFirst(listed, answered?.agentId);
+    // The harness types whose login is failing: no run starts on them, and no other agent of the same type is tried.
+    const blocked: string[] = [];
+    const usable = (id: string) => { const type = harnessTypeOf(deps, id); return !type || (!blocked.includes(type) && !deps.harnessLogin?.unavailable(type)); };
     for (const [index, agentId] of order.entries()) {
+      const type = harnessTypeOf(deps, agentId);
+      if (!usable(agentId)) {
+        if (type && !blocked.includes(type)) blocked.push(type);
+        continue;
+      }
       // Another agent cannot continue the asker's session: it starts fresh with the question and answer.
       const forThisAgent = answered?.agentId && answered.agentId !== agentId ? { ...answered, sessionId: null } : answered;
+      deps.harnessLogin?.release(deps.issueId);
       try {
-        return await runWithCorrection({ context, deps, instance }, agentId, forThisAgent);
+        const result = await runWithCorrection({ context, deps, instance }, agentId, forThisAgent);
+        if (type) deps.harnessLogin?.recovered(type);
+        return result;
       } catch (error) {
         if (error instanceof NoWorkerError) return waitForWorker(error);
+        if (errorKind(error) === "login" && type && !deps.signal?.aborted) {
+          blocked.push(type);
+          const next = order.slice(index + 1).find(usable);
+          deps.harnessLogin?.failed(type, next ? null : deps.issueId);
+          if (!next) return loginWait(blocked);
+          conveyorMessage(deps.store, deps.issueId, instance.stage, null,
+            `${agentActor(deps.config, agentId).name} could not run (the ${type} login expired or was refused); ${agentActor(deps.config, next).name} takes this ${instance.stage} instead.`);
+          continue;
+        }
         const next = order[index + 1];
         if (!next || !canFallBack(error, deps)) throw asInfrastructure(error);
         conveyorMessage(deps.store, deps.issueId, instance.stage, null,
           `${agentActor(deps.config, agentId).name} could not run (${errorText(error)}); ${agentActor(deps.config, next).name} takes this ${instance.stage} instead.`);
       }
     }
+    // Every agent that could run is on a harness whose login fails: the item waits for the login, it does not fail.
+    if (blocked.length > 0) {
+      for (const type of blocked) deps.harnessLogin?.failed(type, deps.issueId);
+      return loginWait(blocked);
+    }
     throw new Error("agent.run has no agent to run");
   },
 };
+
+/** The harness type an agent runs on; undefined for a runner without one. */
+function harnessTypeOf(deps: Deps, agentId: string): string | undefined {
+  const runner = deps.config.runners[deps.config.agents[agentId]?.runner ?? ""];
+  return runner && isHarnessRunner(runner) ? runner.type : undefined;
+}
+
+/** The wait of an item whose agents all run on harnesses with a failing login; it names only the harnesses. */
+function loginWait(types: readonly string[]): TaskResult {
+  const names = [...new Set(types)].join(", ");
+  return pending(`Waiting for the ${names} login: it expired or was refused. The login is checked again now and then and the item continues once it works.`,
+    { unlimited: true, after: HARNESS_LOGIN_CHECK_INTERVAL_MS, waitFor: { topics: [HARNESS_LOGIN_TOPIC], kind: "default" } });
+}
 
 /** The agents in the order they are tried: the one that asked a question first. */
 function askedFirst(listed: readonly string[], asked: string | null | undefined): readonly string[] {
