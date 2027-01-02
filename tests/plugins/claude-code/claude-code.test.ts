@@ -5,8 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
+import { hostAgentBackend, onHost } from "../../support/host-agent-backend";
+import type { ExecutionBackend } from "../../../src/execution/types";
 import { ClaudeCodeRunnerError, claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode as realRunClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
-import { onHost } from "../../support/host-agent-backend";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 import { until as waitUntil } from "../../support/wait";
 
@@ -62,6 +63,69 @@ describe("claude code runner", () => {
     expect(value("--model")).toBe("claude-opus-5-5");
     expect(value("--effort")).toBe("max");
     expect(value("--resume")).toBe("s1");
+  });
+
+  test("subagents: Agent is the only change to the launch arguments", () => {
+    const mcpServers = { plain: { command: "idx", args: [], env: {} } };
+    const variants: Record<string, Partial<ClaudeCodeRunInput>> = {
+      readOnly: {}, writeNetwork: { sandbox: "workspace-write", network: true }, noShell: { shell: false },
+      network: { network: true }, mcp: { mcpServers, model: "claude-opus-5-5", effort: "high" },
+    };
+    const value = (args: string[], flag: string) => args[args.indexOf(flag) + 1]!;
+    const tools = { readOnly: "Read,Grep,Glob,Bash", writeNetwork: "Read,Grep,Glob,Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch" };
+    for (const [name, variant] of Object.entries(variants)) {
+      for (const resumeSessionId of [undefined, "s1"]) {
+        const input = { ...base, ...variant, ...(resumeSessionId ? { resumeSessionId } : {}) };
+        const absent = claudeArguments(input, "{}");
+        expect(claudeArguments({ ...input, config: { subagents: false } }, "{}")).toEqual(absent);
+        expect(absent.join(" ")).not.toContain("Agent");
+        // Only the boolean true turns it on.
+        expect(claudeArguments({ ...input, config: { subagents: "true" } } as never, "{}")).toEqual(absent);
+        const on = claudeArguments({ ...input, config: { subagents: true } }, "{}");
+        expect(on).not.toContain("--agents");
+        expect(value(on, "--setting-sources")).toBe("");
+        expect(on).toContain("--strict-mcp-config");
+        for (const flag of ["--tools", "--allowedTools"]) {
+          const entries = value(on, flag).split(",");
+          expect(entries.filter((entry) => entry === "Agent")).toEqual(["Agent"]);
+          expect(value(absent, flag).split(",")).toEqual(entries.filter((entry) => entry !== "Agent"));
+        }
+        const stripped = on.map((argument, index) => (on[index - 1] === "--tools" || on[index - 1] === "--allowedTools" ? argument.split(",").filter((entry) => entry !== "Agent").join(",") : argument));
+        expect(stripped).toEqual(absent);
+      }
+    }
+    const readOnly = claudeArguments({ ...base, config: { subagents: true } }, "{}");
+    expect(value(readOnly, "--tools")).toBe("Read,Grep,Glob,Bash,Agent");
+    expect(value(readOnly, "--allowedTools")).toBe("Read,Grep,Glob,Bash,Agent,mcp__conveyor");
+    expect(value(readOnly, "--permission-mode")).toBe("dontAsk");
+    expect(value(claudeArguments({ ...base, sandbox: "workspace-write", config: { subagents: true } }, "{}"), "--permission-mode")).toBe("acceptEdits");
+    expect(value(claudeArguments(base, "{}"), "--tools")).toBe(tools.readOnly);
+    expect(value(claudeArguments({ ...base, sandbox: "workspace-write", network: true }, "{}"), "--tools")).toContain("Edit");
+  });
+
+  test("subagents: the prepared job is the same on as off; the setting reaches the launch arguments", async () => {
+    for (const variant of [{ network: false }, { sandbox: "workspace-write" as const, network: true }]) {
+      const jobs: Parameters<ExecutionBackend["agent"]>[0][] = [];
+      const environments: Record<string, string>[] = [];
+      const recording: ExecutionBackend = { ...hostAgentBackend, agent: (job) => { jobs.push(job); return hostAgentBackend.agent({ ...job, launch: async (context) => { const launch = await job.launch(context); environments.push(launch.environment); return launch; } }); } };
+      const run = await runnable(`#!/bin/sh\ncat > /dev/null\necho "$@" > "$0.args"\n${successfulResult.replace(/'/g, "'\\''").replace(/^/, "echo '")}'\n`);
+      const launched = () => readFile(`${run.command}.args`, "utf8");
+      await run.run({}, { ...variant, execution: recording });
+      const offArguments = await launched();
+      await run.run({}, { ...variant, execution: recording, config: { subagents: true } });
+      const onArguments = await launched();
+      expect(offArguments).not.toContain("Agent");
+      expect(onArguments).toContain("Agent");
+      const [off, on] = jobs;
+      const stable = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(/conveyor-run-\w+/g, "conveyor-run-X"));
+      expect(stable(on!.filesystem)).toEqual(stable(off!.filesystem));
+      expect(stable(on!.network)).toEqual(stable(off!.network));
+      const withoutRandom = (environment: Record<string, string>) => stable({ ...environment, ANTHROPIC_BASE_URL: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
+      expect(withoutRandom(environments[1]!)).toEqual(withoutRandom(environments[0]!));
+      expect(on!.directory).toBe(off!.directory);
+      expect(on!.container).toEqual(off!.container);
+      expect(on!.stopDescendants).toBe(off!.stopDescendants);
+    }
   });
 
   test("shell: false drops Bash from --tools and --allowedTools and keeps the rest", () => {
@@ -511,6 +575,28 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"s","us
       const envelope = await (await runnable(stream(out({ type: "system", subtype: "init", session_id: "s" }), msg("m1"), finalResult(u(10, 90, 900, 5))))).run();
       expect(envelope.usage).toMatchObject({ inputTokens: 1000, cachedTokens: 900, outputTokens: 5 });
       expect(envelope.cost).toEqual({ amount: 0, currency: "USD", source: "unavailable" });
+    });
+    const sub = (id: string, usage: Record<string, number>) =>
+      out({ type: "assistant", parent_tool_use_id: "toolu_1", message: { id, content: [{ type: "text", text: "x" }], usage } });
+    test("subagent messages count once in input, cached and output; the cost is the reported total", async () => {
+      const s1 = u(20, 200, 2000, 7);
+      const envelope = await (await runnable(stream(
+        msg("m1", u(10, 100, 1000, 5)), sub("s1", s1), sub("s1", s1), msg("m2", u(30, 300, 3000, 9)), sub("s2", u(1, 2, 3, 4)),
+        out({ type: "result", subtype: "success", is_error: false, session_id: "s", usage: u(1, 3, 30, 14), total_cost_usd: 0.75,
+          structured_output: { version: 1, outcome: "success", status: "done", summary: "Done", reason: null, metrics: {}, artifacts: [] } }),
+      ))).run();
+      expect(envelope.usage).toEqual({ inputTokens: 6666, cachedTokens: 6003, outputTokens: 25, outputExact: true });
+      expect(envelope.cost).toEqual({ amount: 0.75, currency: "USD", source: "reported" });
+    });
+    test("a run that fails after a subagent ran counts the subagent's output, with and without a final event", async () => {
+      const messages = [msg("m1", u(10, 0, 0, 3)), sub("s1", u(20, 0, 0, 6))];
+      const withFinal = await (await runnable(stream(...messages,
+        out({ type: "result", subtype: "error", is_error: true, result: "boom", usage: { input_tokens: 2, output_tokens: 8 }, total_cost_usd: 0.5 }), "exit 1"))).run().catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      expect(withFinal.usage).toMatchObject({ inputTokens: 30, outputTokens: 14, outputExact: true });
+      expect(withFinal.cost).toEqual({ amount: 0.5, currency: "USD", source: "reported" });
+      const withoutFinal = await (await runnable(stream(...messages, "exit 1"))).run().catch((caught: unknown) => caught) as ClaudeCodeRunnerError;
+      expect(withoutFinal.usage).toEqual({ inputTokens: 30, cachedTokens: 0, outputTokens: 9, outputExact: false });
+      expect(withoutFinal.cost).toEqual({ amount: 0, currency: "USD", source: "unavailable" });
     });
     test("a result without usage records zeros", async () => {
       expect(await usageOf(stream(finalResult()))).toMatchObject({ inputTokens: 0, cachedTokens: 0, outputTokens: 0 });
