@@ -75,6 +75,7 @@ import { Scheduler } from "./scheduler";
 import { Steering, STOP_SUMMARY_TIMEOUT_MS } from "./steering";
 import { StopChoices } from "./stop-choices";
 import { explainStop } from "../core/stop-explanation";
+import { OperatorDecisionChanges } from "./operator-decision-changes";
 import { OPERATOR_ACCOUNT, Recovery, type RecoveryDeps, type WaitingProtectedGate } from "./recovery";
 import { readStoppedScriptLog, workerFitsStep } from "./recovery-support";
 import { StatusCommentWriter } from "./status-comments";
@@ -232,6 +233,7 @@ export class ConveyorService {
   readonly #interventions = new Map<string, number>();
   /** Autonomous recovery of completed stops by the Operator. */
   readonly #recovery: Recovery;
+  readonly #decisionChanges: OperatorDecisionChanges;
   readonly #ciMemory = createCiGateMemory();
   readonly #ciProviders = new Map<string, CiProvider>();
   /** Fires an advisory CI poll at the earliest wake-up of an active watch. */
@@ -478,6 +480,10 @@ export class ConveyorService {
       reorderBacklog: (issueId, direction) => this.reorderBacklog(issueId, direction),
       moveBacklogIssue: (issueId, beforeIssueId) => this.moveBacklogIssue(issueId, beforeIssueId),
       itemFields: (issueId) => this.itemFields(issueId),
+    });
+    this.#decisionChanges = new OperatorDecisionChanges({
+      config, store, source: (repositoryId) => this.executionSource(repositoryId),
+      reconcile: (repositoryId, sourceNumber) => this.reconcileRepository(repositoryId, { only: [sourceNumber] }), schedule: () => this.schedule(),
     });
     this.#steering.attachRecovery(this.#recovery = new Recovery(this.#recoveryDeps(config, store, itemSource, implementations.clock ?? systemClock)));
     this.#mcp = new McpGrants({
@@ -1123,6 +1129,8 @@ export class ConveyorService {
     commands.handle("finding.reclassify", (input, actor) => this.reclassifyFinding(input.issueId, input.findingId, input.type, actor.name));
     commands.handle("backlog.reorder", (input) => this.reorderBacklog(input.issueId, input.direction));
     commands.handle("backlog.move", (input) => this.moveBacklogIssue(input.issueId, input.beforeIssueId));
+    commands.handle("operatorDecision.change", (input, actor) => this.#decisionChanges.changeAnswer(input.decisionId, input.answer, actor));
+    commands.handle("operatorDecision.withdraw", (input, actor) => this.#decisionChanges.withdrawApproval(input.decisionId, actor));
     commands.handle("steering.start", (input) => this.startSteering(input.prompt));
     commands.handle("account.create", (input) => {
       const created = this.store.createDashboardUser(input.username, input.passwordHash);

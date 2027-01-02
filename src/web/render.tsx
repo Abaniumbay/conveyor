@@ -20,6 +20,7 @@ import type {
   IssueCriterionViewModel,
   IssueTestPlanViewModel,
   IssueRelationViewModel,
+  OperatorDecisionViewModel,
   RecentActivityEventViewModel,
   RecentActivityType,
   RepositoryDashboardSummary,
@@ -1406,6 +1407,7 @@ function QuestionNeedsYou({ question, canManage, csrfToken }: { question: Dashbo
         </header>
         <p class="needs-you-prompt">{question.prompt}</p>
         <p class="needs-you-asked">{question.reason}</p>
+        <QuestionHandover question={question} />
         <QuestionAnswer question={question} canManage={canManage} csrfToken={csrfToken} />
       </dialog>
     </NeedsYouCard>
@@ -1424,9 +1426,16 @@ function ItemQuestion({ question, id, canManage, csrfToken }: { question: Dashbo
         </div>
       </header>
       {question.reason && <p class="stop-card-text">{question.reason}</p>}
+      <QuestionHandover question={question} />
       <QuestionAnswer question={question} canManage={canManage} csrfToken={csrfToken} />
     </section>
   );
+}
+
+/** The Operator kept this question for the owner: the category that keeps it theirs and the option it recommends, as text. */
+function QuestionHandover({ question }: { question: DashboardViewModel["questions"][number] }) {
+  if (!question.handover) return null;
+  return <p class="question-handover" data-question-handover>Yours to decide ({question.handover.category}). The Operator recommends <strong>{question.handover.recommended}</strong>: {question.handover.reason}</p>;
 }
 
 function QuestionAnswer({ question, canManage, csrfToken }: { question: DashboardViewModel["questions"][number]; canManage: boolean; csrfToken: string }) {
@@ -2240,6 +2249,39 @@ function OperatorCompose({ csrfToken, sendable, waiting }: { csrfToken: string; 
   );
 }
 
+/** What the Operator decided for the owner, newest first: the choice and its reason as text, and, while the item is not merged, the control to change it. */
+function OperatorDecisions({ decisions, canChange, csrfToken }: { decisions: readonly OperatorDecisionViewModel[]; canChange: boolean; csrfToken: string }) {
+  return (
+    <section class="operator-decisions" aria-labelledby="operator-decisions-title" data-operator-decisions>
+      <h3 id="operator-decisions-title">Decided for you</h3>
+      {decisions.length === 0 ? <p class="agent-empty">The Operator has decided nothing for you yet.</p> : <ol>
+        {decisions.map((decision) => (
+          <li class={`operator-decision operator-decision--${decision.state}`} key={decision.id} data-operator-decision={decision.id}>
+            <p class="operator-decision-item">#{decision.issueNumber} {decision.issueTitle} · {decision.kind === "answer" ? "Question" : "Approval"}</p>
+            <p class="operator-decision-subject">{decision.subject}</p>
+            <p class="operator-decision-choice"><strong>{decision.choice}</strong>{decision.state !== "decided" && <small> · {decision.state === "changed" ? "changed by you" : "withdrawn by you"}</small>}</p>
+            <p class="operator-decision-reason">{decision.reason}</p>
+            <LocalTime value={decision.createdAt} />
+            {canChange && decision.changeable && decision.kind === "answer" && (
+              <form method="post" action={`/operator-decisions/${decision.id}/change`} class="operator-decision-form">
+                <input type="hidden" name="csrf" value={csrfToken} />
+                <label>Another answer<select name="answer">{decision.options.filter((option) => option !== decision.choice).map((option) => <option value={option} key={option}>{option}</option>)}</select></label>
+                <button type="submit" class="action-button">Change answer</button>
+              </form>
+            )}
+            {canChange && decision.changeable && decision.kind === "approval" && (
+              <form method="post" action={`/operator-decisions/${decision.id}/withdraw`} class="operator-decision-form">
+                <input type="hidden" name="csrf" value={csrfToken} />
+                <button type="submit" class="action-button">Withdraw approval</button>
+              </form>
+            )}
+          </li>
+        ))}
+      </ol>}
+    </section>
+  );
+}
+
 function OperatorChatPanel({ shown, selected, status, canSend, csrfToken }: { shown: SteeringView; selected: SteeringRunView | null } & Pick<OperatorChatProps, "status" | "canSend" | "csrfToken">) {
   const selectedRunning = selected?.status === "running";
   const unusable = shown.enabled && Boolean(shown.problem);
@@ -2251,6 +2293,7 @@ function OperatorChatPanel({ shown, selected, status, canSend, csrfToken }: { sh
       {shown.latestFailure && <p class="agent-failure" role="status"><strong>The latest Operator run failed:</strong> {shown.latestFailure}</p>}
       <OperatorEvents selected={selected} />
       <OperatorChatEmpty status={status} selected={selected} />
+      {shown.decisions !== undefined && <OperatorDecisions decisions={shown.decisions} canChange={canSend} csrfToken={csrfToken} />}
       {canSend && <OperatorCompose csrfToken={csrfToken} sendable={sendable} waiting={selectedRunning} />}
     </section>
   );

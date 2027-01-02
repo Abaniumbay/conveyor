@@ -147,3 +147,41 @@ describe("the Operator hands questions over as the owner's", () => {
     expect(w.store.getQuestion(question.id)).toMatchObject({ status: "open" });
   });
 });
+
+const OWNER = { kind: "user" as const, id: "owner-1", name: "owner", role: "superuser" as const };
+
+describe("the owner changes what the Operator decided", () => {
+  test("another option replaces the answer as the owner's, and the item goes back to the stage that asked", async () => {
+    const w = await make();
+    const question = await decide(w, {}, async ({ questionId, attempt }) => {
+      expect((await attempt("operator.answerItemQuestion", { questionId, answer: "beta", reason: "The plan names beta" })).ok).toBe(true);
+    });
+    const [decision] = w.store.operatorDecisions().list();
+    expect(decision).toMatchObject({ state: "decided", stageId: "implementation" });
+    w.store.setIssueProjection("item", { stage: "review", state: "active", warning: null });
+    const before = w.store.events().latestSeq();
+    await w.service.commands.dispatch("operatorDecision.change", { decisionId: decision!.id, answer: "stable" }, OWNER);
+    const stored = w.store.getQuestion(question.id)!;
+    expect((stored.answer as { answer: string }).answer).toBe("stable");
+    expect(stored.answerSource).toBe("owner");
+    expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "changed" });
+    expect(w.store.getIssue("item")).toMatchObject({ projectedStage: "implementation", projectedState: "active" });
+    expect(w.store.events().read({ afterSeq: before }).map((event) => event.type)).toEqual(expect.arrayContaining(["operator.decisionCorrected", "item.requeued"]));
+    expect(w.store.listConversationMessages("item").some((message) => message.actorName === "owner" && message.message.includes("Changed answer:** stable"))).toBe(true);
+    // A decision is corrected once, and only to one of the question's options.
+    await expect(w.service.commands.dispatch("operatorDecision.change", { decisionId: decision!.id, answer: "beta" }, OWNER)).rejects.toThrow("already changed");
+  });
+
+  test("a non-option is refused, and a merged item can neither be changed nor have its approval withdrawn", async () => {
+    const w = await make();
+    await decide(w, {}, async ({ questionId, attempt }) => {
+      await attempt("operator.answerItemQuestion", { questionId, answer: "beta", reason: "The plan names beta" });
+    });
+    const [decision] = w.store.operatorDecisions().list();
+    await expect(w.service.commands.dispatch("operatorDecision.change", { decisionId: decision!.id, answer: "gamma" }, OWNER)).rejects.toThrow("stable, beta");
+    w.store.upsertPullRequest({ issueId: "item", id: "pr-1", number: 5, url: "https://example.com/pull/5", state: "merged", mergedAt: "2027-01-01T00:00:00Z" });
+    await expect(w.service.commands.dispatch("operatorDecision.change", { decisionId: decision!.id, answer: "stable" }, OWNER)).rejects.toThrow("merged");
+    await expect(w.service.commands.dispatch("operatorDecision.withdraw", { decisionId: decision!.id }, OWNER)).rejects.toThrow();
+    expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "decided", choice: "beta" });
+  });
+});

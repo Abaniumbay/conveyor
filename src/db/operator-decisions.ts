@@ -109,6 +109,24 @@ export class OperatorDecisions {
     })();
   }
 
+  /** The owner gave another option to a question the Operator answered: the stored answer, the conversation and the decision change together. */
+  changeAnswer(input: { id: number; source: string; choice: string; actor: { id: string; name: string }; stageId: string | null; message: string; at: string }): boolean {
+    return this.database.transaction(() => {
+      const row = this.database.query(`SELECT ${COLUMNS} FROM operator_decisions WHERE id = ?`).get(input.id) as DecisionRow | null;
+      if (row === null || row.kind !== "answer" || row.state !== "decided") return false;
+      this.database.query("UPDATE answers SET source = ?, answer_json = ? WHERE question_id = ?").run(input.source, JSON.stringify({ answer: input.choice }), row.ref);
+      // A question owns one conversation message (its answer), so the change is a message of its own.
+      const inserted = this.database.query(
+        `INSERT INTO conversation_messages(issue_id, run_id, stage_id, question_id, actor_type, actor_id, actor_name, actor_title, message, created_at)
+         VALUES (?, NULL, ?, NULL, 'user', ?, ?, 'Superuser', ?, ?)`,
+      ).run(row.issue_id, input.stageId, input.actor.id, input.actor.name, input.message, input.at);
+      eventLog(this.database).append("message.posted", { messageId: String(inserted.lastInsertRowid), role: "user" }, { issueId: row.issue_id });
+      this.database.query("UPDATE operator_decisions SET state = 'changed', changed_at = ? WHERE id = ?").run(input.at, input.id);
+      eventLog(this.database).append("operator.decisionCorrected", { kind: "answer", ref: row.ref, state: "changed" }, { issueId: row.issue_id });
+      return true;
+    })();
+  }
+
   /** Whether the owner withdrew an Operator approval of this gate at this head: the Operator may not approve it again. */
   hasWithdrawnApproval(issueId: string, gateId: string, headSha: string): boolean {
     return this.database.query(

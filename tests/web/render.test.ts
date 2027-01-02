@@ -2118,6 +2118,36 @@ describe("renderDashboard", () => {
     expect(renderDashboard({ ...dashboard, view: "team", team: [] })).toContain("No agents are configured.");
   });
 
+  test("the Operator chat lists what it decided for the owner, newest first, as text, with controls only where a change is possible", () => {
+    const decision = (over: Partial<NonNullable<DashboardViewModel["steering"]["decisions"]>[number]>) => ({
+      id: 1, kind: "answer" as const, issueId: "i-1", repository: "repo", issueNumber: 1, issueTitle: "Item", subject: "Which track?", choice: "beta", reason: "The plan", options: ["stable", "beta"],
+      state: "decided" as const, createdAt: "2026-09-29T12:00:00Z", changeable: true, ...over,
+    });
+    const steering: DashboardViewModel["steering"] = {
+      enabled: true, agent: "operator", selected: null, recent: [],
+      decisions: [
+        decision({ id: 2, kind: "approval", issueNumber: 2, subject: "Protected paths gate", choice: "approved head abc123", reason: "A <b>patch</b> bump", options: [] }),
+        decision({ id: 1, changeable: false, reason: "merged one" }),
+      ],
+    };
+    const html = renderToString(h(OperatorChat, { summary: steering, open: true, steering, status: null, canSend: true, csrfToken: "csrf" }));
+    expect(html.indexOf("Protected paths gate")).toBeGreaterThan(-1);
+    expect(html.indexOf("Protected paths gate")).toBeLessThan(html.indexOf("Which track?"));
+    for (const text of ["approved head abc123", "Which track?", "beta", "merged one"]) expect(html).toContain(text);
+    expect(html).toContain("A &lt;b>patch&lt;/b> bump");
+    expect(html).not.toContain("<b>patch</b>");
+    expect(html).toContain('action="/operator-decisions/2/withdraw"');
+    expect(html).not.toContain('action="/operator-decisions/1/change"');
+    const changeable = renderToString(h(OperatorChat, { summary: steering, open: true, steering: { ...steering, decisions: [decision({})] }, status: null, canSend: true, csrfToken: "csrf" }));
+    expect(changeable).toContain('action="/operator-decisions/1/change"');
+    expect(changeable).toContain('<option value="stable">stable</option>');
+    expect(changeable).not.toContain('<option value="beta">');
+    const reader = renderToString(h(OperatorChat, { summary: steering, open: true, steering, status: null, canSend: false, csrfToken: "csrf" }));
+    expect(reader).not.toContain("/operator-decisions/");
+    const none = renderToString(h(OperatorChat, { summary: { ...steering, decisions: [] }, open: true, steering: { ...steering, decisions: [] }, status: null, canSend: true, csrfToken: "csrf" }));
+    expect(none).toContain("decided nothing for you yet");
+  });
+
   test("the Operator chat is a floating button that opens its conversation, with the report rendered safely", () => {
     const steering: DashboardViewModel["steering"] = {
       enabled: true,

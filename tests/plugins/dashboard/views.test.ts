@@ -104,6 +104,52 @@ function needsYouEntry(html: string, number: number): string {
   return at < 0 ? "" : menu.slice(menu.lastIndexOf("<li", at), menu.indexOf("</li>", at));
 }
 
+describe("the Operator's decisions on the dashboard", () => {
+  async function decisionWorld() {
+    const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-decisions-"));
+    temporaryDirectories.push(root);
+    const store = await ConveyorStore.open(path.join(root, "conveyor.sqlite"));
+    const config = dashboardResumeConfig(root);
+    store.upsertRepository({ id: "repo", configName: "repo", source: "github", address: "owner/repo", folder: root, configHash: config.hash });
+    for (const number of [1, 2, 3]) {
+      store.upsertIssue({ id: `item-${number}`, repositoryId: "repo", sourceNumber: number, sourceUrl: `https://example.com/${number}`, title: `Item ${number}`, body: "", sourceState: "open", labels: ["conveyor", "conveyor:implementation"], sourceUpdatedAt: "2026-09-29T00:00:00Z" });
+      store.setIssueProjection(`item-${number}`, { stage: "implementation", state: "active", warning: null });
+      store.activateEnrollment(`item-${number}`);
+    }
+    const service = new ConveyorService(config, store, {} as never);
+    return { store, service };
+  }
+
+  test("lists the Operator's answers and approvals newest first, not a person's answer, with whether each can still be changed", async () => {
+    const { store, service } = await decisionWorld();
+    try {
+      expect(dashboardViews(service).dashboard("csrf").steering.decisions).toEqual([]);
+      const question = store.openQuestion({ issueId: "item-1", runId: null, prompt: "Which track?", reason: "r", options: ["stable", "beta"] });
+      const decisions = store.operatorDecisions();
+      decisions.record({ key: "answer:1", issueId: "item-1", kind: "answer", ref: question.id, stageId: "implementation", subject: "Which track?", choice: "beta", reason: "The plan names <b>beta</b>", createdAt: "2026-10-01T00:00:00Z" });
+      decisions.record({ key: "approval:1", issueId: "item-2", kind: "approval", ref: "protectedPaths", stageId: "review", subject: "Protected paths gate", choice: "approved head abc123", reason: "A patch bump", headSha: "abc123", stageEpoch: 1, attempt: 1, createdAt: "2026-10-01T00:01:00Z" });
+      const person = store.openQuestion({ issueId: "item-3", runId: null, prompt: "Person's question", reason: "r", options: ["a", "b"] });
+      store.answerQuestion(person.id, "person", "a");
+      store.upsertPullRequest({ issueId: "item-2", id: "pr-2", number: 2, url: "https://example.com/pull/2", state: "merged", mergedAt: "2026-10-02T00:00:00Z" });
+      const list = dashboardViews(service).dashboard("csrf").steering.decisions!;
+      expect(list.map((entry) => entry.kind)).toEqual(["approval", "answer"]);
+      expect(list[0]).toMatchObject({ issueNumber: 2, subject: "Protected paths gate", choice: "approved head abc123", reason: "A patch bump", changeable: false });
+      expect(list[1]).toMatchObject({ issueNumber: 1, subject: "Which track?", choice: "beta", reason: "The plan names <b>beta</b>", options: ["stable", "beta"], changeable: true });
+      expect(JSON.stringify(list)).not.toContain("Person's question");
+    } finally { await service.close(); }
+  });
+
+  test("carries a question's handover to its card as category and recommendation", async () => {
+    const { store, service } = await decisionWorld();
+    try {
+      const question = store.openQuestion({ issueId: "item-1", runId: null, prompt: "Drop the table?", reason: "r", options: ["drop-table", "keep-table"] });
+      expect(dashboardViews(service).dashboard("csrf").questions[0]!.handover).toBeUndefined();
+      store.operatorDecisions().recordHandover({ issueId: "item-1", questionId: question.id, category: "deleting data", recommended: "keep-table", reason: "Rows would be lost", createdAt: "2026-10-01T00:00:00Z" });
+      expect(dashboardViews(service).dashboard("csrf").questions[0]!.handover).toEqual({ category: "deleting data", recommended: "keep-table", reason: "Rows would be lost" });
+    } finally { await service.close(); }
+  });
+});
+
 describe("ConveyorService dashboard", () => {
   test("exposes an ordinary drain and a typed upgrade target, then clears them when admission resumes", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "conveyor-dashboard-drain-"));

@@ -596,6 +596,27 @@ export interface SteeringRunViewModel {
   events: readonly SteeringEventViewModel[];
 }
 
+/** One thing the Operator decided for the owner, as the decisions list shows it. */
+export interface OperatorDecisionViewModel {
+  id: number;
+  kind: "answer" | "approval";
+  issueId: string;
+  repository: string;
+  issueNumber: number;
+  issueTitle: string;
+  /** The question's prompt, or the gate the approval was for. */
+  subject: string;
+  /** The option chosen, or `approved head <sha>`. */
+  choice: string;
+  reason: string;
+  /** For an answer: the question's options, so the owner can choose another. */
+  options: readonly string[];
+  state: "decided" | "changed" | "withdrawn";
+  createdAt: string;
+  /** Whether the owner can still change it: not corrected yet, and the item is not merged. */
+  changeable: boolean;
+}
+
 export interface SteeringViewModel {
   enabled: boolean;
   agent: string | null;
@@ -605,6 +626,8 @@ export interface SteeringViewModel {
   latestFailure?: string | null;
   selected: SteeringRunViewModel | null;
   recent: readonly { id: string; status: string; startedAt: string }[];
+  /** What the Operator decided for the owner (answers and approvals), newest first. */
+  decisions?: readonly OperatorDecisionViewModel[];
 }
 
 export interface QuestionViewModel {
@@ -620,6 +643,8 @@ export interface QuestionViewModel {
   options: readonly { id: string; label: string; description?: string }[];
   allowFreeText: boolean;
   answerError?: string | null;
+  /** Set when the Operator handed the question over as the owner's: the category that keeps it theirs and the option it recommends. */
+  handover?: { category: string; recommended: string; reason: string };
 }
 
 export interface DashboardViewModel {

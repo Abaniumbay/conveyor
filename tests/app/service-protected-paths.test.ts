@@ -15,6 +15,7 @@ import { ConsoleSink, log } from "../../src/log/logger";
 import { createWebAuth, hashPassword } from "../../src/web/auth";
 import { createWebHandler } from "../../src/web/server";
 import { githubPlugins } from "../support/plugins";
+import { until } from "../support/wait";
 import { dashboardViews } from "../support/dashboard";
 import { UNDO_HEAD_APPROVALS } from "../support/schema-rollback";
 
@@ -658,5 +659,52 @@ test("without the decide setting the Operator is not asked and the gate waits fo
   await w.execute();
   expect(w.cursor()).toMatchObject({ state: "pending" });
   expect(w.receipts()).toEqual([]);
+  await w.service.close();
+});
+
+const OWNER = { kind: "user" as const, id: "owner-1", name: "owner", role: "superuser" as const };
+
+test("withdrawing the Operator's approval removes its receipt, the gate waits again, the Operator cannot approve that head again, and a person still can", async () => {
+  const w = await dependencyWorld();
+  const second: Array<{ ok: true } | { ok: false; error: string }> = [];
+  const withdrawn = Promise.withResolvers<void>();
+  w.operator.body = async (call) => {
+    expect((await attempt(call, "operator.approveDependencyUpdate", approvalInput(H1))).ok).toBe(true);
+    await withdrawn.promise;
+    // A call with the same input as an earlier one returns its recorded result, so the second asks with a new reason.
+    second.push(await attempt(call, "operator.approveDependencyUpdate", { ...approvalInput(H1), reason: "Approving again" }));
+  };
+  await w.execute();
+  await until(() => w.headReceipt(H1) !== null);
+  const [decision] = w.store.operatorDecisions().list();
+  await w.service.commands.dispatch("operatorDecision.withdraw", { decisionId: decision!.id }, OWNER);
+  expect(w.headReceipt(H1)).toBeNull();
+  expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "withdrawn" });
+  expect(w.store.getIssue("issue")).toMatchObject({ projectedStage: "review", projectedState: "active" });
+  await w.execute();
+  expect(w.cursor()).toMatchObject({ taskInstanceId: "protectedPaths", state: "pending", wakeAt: null });
+  withdrawn.resolve();
+  await w.service.waitForRecoveryRuns();
+  expect(second).toMatchObject([{ ok: false, error: expect.stringContaining("withdrew") }]);
+  expect(w.headReceipt(H1)).toBeNull();
+  approve(w, H1);
+  expect(w.headReceipt(H1)).toMatchObject({ accountName: "admin" });
+  await w.execute();
+  expect(w.cursor()).toBeNull();
+  await w.service.close();
+});
+
+test("for a merged item the approval cannot be withdrawn: the server refuses and the receipt stays", async () => {
+  const w = await dependencyWorld();
+  w.operator.body = async (call) => { await call("operator.approveDependencyUpdate", approvalInput(H1)); };
+  await w.execute();
+  await w.service.waitForRecoveryRuns();
+  const [decision] = w.store.operatorDecisions().list();
+  expect(dashboardViews(w.service).dashboard("csrf").steering.decisions).toMatchObject([{ id: decision!.id, changeable: true }]);
+  w.store.upsertPullRequest({ issueId: "issue", id: "pr-5", number: 5, url: "https://x/pull/5", state: "merged", mergedAt: "2027-01-01T00:00:00Z" });
+  await expect(w.service.commands.dispatch("operatorDecision.withdraw", { decisionId: decision!.id }, OWNER)).rejects.toThrow("merged");
+  expect(w.headReceipt(H1)).not.toBeNull();
+  expect(w.store.operatorDecisions().get(decision!.id)).toMatchObject({ state: "decided" });
+  expect(dashboardViews(w.service).dashboard("csrf").steering.decisions).toMatchObject([{ id: decision!.id, changeable: false }]);
   await w.service.close();
 });

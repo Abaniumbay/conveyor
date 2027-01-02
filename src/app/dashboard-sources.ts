@@ -17,11 +17,11 @@ export type DashboardStore =
     | "getActiveWorkspace" | "getCurrentPullRequest" | "hasMergedPullRequest" | "countFinishedIssues" | "listRecentActivity"
     | "listFinishedIssues" | "listBoardIssues" | "countDoneIssuesByRepository" | "projectedStateOf" | "listIssuesWithSkippedReviews">
   & Pick<JournalStore, "executions" | "getStageState" | "listStageStates" | "currentStopId" | "stopExplanations" | "listStageTransitions">
-  & Pick<EvidenceStore, "todos" | "notes" | "gateEvaluations" | "listIndicators" | "findings" | "reviewRounds">
+  & Pick<EvidenceStore, "todos" | "notes" | "gateEvaluations" | "listIndicators" | "findings" | "reviewRounds" | "operatorDecisions">
   & Pick<RunLogStore,
     | "listActiveIssueRuns" | "costSummary" | "costSummaryByStage" | "getRun" | "listRunsByKind" | "listRunEvents"
     | "listRunEventsPage" | "listIssueRunsPage" | "listIssueActivityPage" | "stepExecutions" | "listHarnessRunEvents">
-  & Pick<ConversationStore, "listOpenQuestions" | "listConversationMessages" | "latestConversationMessageIds">
+  & Pick<ConversationStore, "listOpenQuestions" | "getQuestion" | "listConversationMessages" | "latestConversationMessageIds">
   & Pick<AccountStore, "dashboardAccountByUsername">
   & WorkerStore
   & Pick<DatabaseStore, "dashboardRevision">;

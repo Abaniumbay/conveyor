@@ -57,7 +57,7 @@ export interface DashboardSystem {
   /** All finished items; the snapshot carries only the most recent of them. */
   doneTotal: number;
   systemWarnings: readonly string[];
-  steering: { enabled: boolean; agent: string | null; problem?: string | null; latestFailure?: string | null; recent: DashboardViewModel["steering"]["recent"] };
+  steering: { enabled: boolean; agent: string | null; problem?: string | null; latestFailure?: string | null; recent: DashboardViewModel["steering"]["recent"]; decisions?: NonNullable<DashboardViewModel["steering"]["decisions"]> };
 }
 
 export interface DashboardModel {
@@ -181,7 +181,7 @@ export function normalizeDashboard(board: DashboardViewModel, facts: { conversat
       activeWork: board.activeWork,
       doneTotal: board.done.totalIssues,
       systemWarnings: board.systemWarnings,
-      steering: { enabled: board.steering.enabled, agent: board.steering.agent, ...(board.steering.problem !== undefined ? { problem: board.steering.problem } : {}), ...(board.steering.latestFailure !== undefined ? { latestFailure: board.steering.latestFailure } : {}), recent: board.steering.recent },
+      steering: { enabled: board.steering.enabled, agent: board.steering.agent, ...(board.steering.problem !== undefined ? { problem: board.steering.problem } : {}), ...(board.steering.latestFailure !== undefined ? { latestFailure: board.steering.latestFailure } : {}), recent: board.steering.recent, ...(board.steering.decisions !== undefined ? { decisions: board.steering.decisions } : {}) },
     },
   };
 }
