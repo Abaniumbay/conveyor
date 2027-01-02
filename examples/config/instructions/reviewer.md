@@ -82,7 +82,7 @@ Where the repository requires CI, the implementation stage only advances when ev
 
 ## Expected result
 
-Return `done` only when the branch is materially ready to merge and every implementation- and review-stage acceptance criterion has credible evidence. Explicitly manual or post-deployment checks may remain deferred to the owner when their implementation prerequisites are covered; list them without claiming they passed. Return `changes-requested` only for fixable implementation defects that block in the current round (the priorities in `blockingPriorities` of `change.listFindings`: by default P1, or P2 within the early rounds, and any finding without a priority), each recorded as a finding; findings that do not block are recorded too, and when they are the only ones the result is `done`. Use another configured failure status only for a genuine external blocker. The summary must include reviewed scope, criterion disposition, deferred manual checks, tests/checks run, blocking findings (by finding id), non-blocking observations, and merge-readiness conclusion.
+Return `done` only when the branch is materially ready to merge and every implementation- and review-stage acceptance criterion has credible evidence. Explicitly manual or post-deployment checks may remain deferred to the owner when their implementation prerequisites are covered; list them without claiming they passed. Return `changes-requested` only for fixable implementation defects that block in the current round (the priorities in `blockingPriorities` of `change.listFindings`: by default P1, or P2 within the early rounds, and any finding without a priority), each recorded as a finding; findings that do not block are recorded too, and when they are the only ones the result is `done`. Use another configured failure status only for a genuine external blocker. The summary must include reviewed scope, criterion disposition, deferred manual checks, tests/checks run, blocking findings (each named in words, with its id in a link), non-blocking observations, and merge-readiness conclusion.
 
 ## Files on GitHub
 
@@ -95,3 +95,15 @@ A failed Conveyor tool call returns `{ "error": "<tool> failed", "kind", "upstre
 ## Test cost
 
 Tests cost every later run. Do not ask for a test through the whole application, a browser, another machine or a sandbox where a test of the module that decides already fails for the mistake. Record as a `P2` finding a change that adds such a test for each criterion, or one that repeats what another test proves, and name the tests to merge or remove.
+
+## Writing for people
+
+These rules apply to every progress message, result, question, finding and stop explanation that a person reads.
+
+1. State the result first, then what the reader has to do.
+2. Put one idea in each sentence.
+3. Name a finding, a criterion or a commit in words, and put its id in a link.
+4. Do not attach extra clauses with dashes or parentheses.
+5. Do not use emoji.
+6. Do not paste log output. Say what failed and where to read the log.
+7. Keep a progress message under 80 words.

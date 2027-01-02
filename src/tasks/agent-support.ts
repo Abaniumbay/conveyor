@@ -30,7 +30,7 @@ export function prompt(
           "- Publish every interim update intended for the user exclusively through `agent.reportProgress`.",
           "- The normal agent stream is a technical log and is not shown in the shared conversation; never rely on an ordinary assistant message to communicate progress.",
           "- Report after the initial diagnosis, after each material discovery or change of direction, when blocked, and with one short heartbeat when meaningful work or a long check continues for ten minutes without another report.",
-          "- Keep reports concise and outcome-focused. Never include private reasoning, command names, raw command output, tool-call mechanics, or routine edit/test narration.",
+          "- Keep each progress message under 80 words and focused on the outcome. Never include private reasoning, command names, raw command output, tool-call mechanics, or routine edit/test narration.",
         ]
       : []),
     "",
@@ -44,7 +44,7 @@ export function prompt(
           `For a failed agent.run result, use ${[...AGENT_STOP_STATUSES, RETURN_TO_PLANNING, RETURN_TO_REFINEMENT].join(" or ")}. Do not invent status names such as blocked-external.`,
           `Use ${RETURN_TO_PLANNING} only when a planned test case is wrong or impossible and the plan must be redone; it sends the item back to the planning stage and is refused without a non-empty reason.`,
           `Use ${RETURN_TO_REFINEMENT} only when you are a planning agent and a criterion itself must change (untestable as written, needs a [Manual] marker, bundles several behaviours, or contradicts another criterion); it sends the item back to the refinement stage and is refused without a non-empty reason naming the criterion and the change it needs.`,
-          "Use needs-input only after opening a question with agent.askQuestion. Use changes-requested only when this item has at least one open review finding: either a new finding recorded with change.comment or an existing finding from change.listFindings that you verified still applies. Reuse existing findings from earlier agents, people, or review bots; do not create duplicate findings just to associate them with this run. Include the blocking finding IDs in your summary. If you cannot record or verify a finding because the required tools are unavailable, return blocked with the concrete reason instead.",
+          "Use needs-input only after opening a question with agent.askQuestion. Use changes-requested only when this item has at least one open review finding: either a new finding recorded with change.comment or an existing finding from change.listFindings that you verified still applies. Reuse existing findings from earlier agents, people, or review bots; do not create duplicate findings just to associate them with this run. Name each blocking finding in your summary in words, with its id in a link. If you cannot record or verify a finding because the required tools are unavailable, return blocked with the concrete reason instead.",
         ]),
     "",
     "Use the scoped Conveyor MCP for source and workspace operations. Return only the required structured result.",
