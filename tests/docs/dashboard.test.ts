@@ -16,6 +16,15 @@ describe("dashboard documentation", () => {
     expect(screenshot.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
   });
 
+  test("explains what the time on a board card shows", async () => {
+    const dashboard = await readFile(path.join(root, "docs/dashboard.md"), "utf8");
+    const passage = dashboard.split("\n\n").find((paragraph) => paragraph.includes("working time in its current stage")) ?? "";
+
+    expect(passage).toContain("counts only while the item is active");
+    expect(passage).toContain("fixed once it stops");
+    expect(passage).toMatch(/Done item shows its whole time/);
+  });
+
   test("documents the item detail stage badge and source link", async () => {
     const [dashboard, specification] = await Promise.all([
       readFile(path.join(root, "docs/dashboard.md"), "utf8"),

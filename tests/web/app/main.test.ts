@@ -579,6 +579,52 @@ describe("dashboard application", () => {
     }
   }, 30_000);
 
+  test("a card's time counts only while the item is active and Done shows a fixed total", async () => {
+    const app = startApp();
+    try {
+      browser = await chromium.launch();
+      const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
+      await page.clock.install({ time: new Date("2026-10-20T11:59:00Z") });
+      await signIn(page, app.url);
+      await page.waitForFunction(() => document.querySelector("[data-server-status]")?.getAttribute("data-connected") === "true");
+      // Between scenarios the clock runs so the board can draw; while a card is read it is paused, and it moves only when the test moves it.
+      let clockNow = Date.parse("2026-10-20T12:00:00Z");
+      await page.clock.pauseAt(new Date(clockNow));
+      const old = "2026-10-01T00:00:00Z";
+      const queued = { kind: "queued" as const, reason: "Waiting for a free runner", since: old, nextCheckAt: null, deadline: null };
+      const card = page.locator('article.issue[data-issue-id="github:sample/repo#20"]');
+      const read = async () => ({
+        card: await card.locator(".issue-status time[data-card-time]").textContent(),
+        tip: await page.locator("#card-tip-float time[data-card-time]").textContent(),
+      });
+      const scenario = async (overrides: (since: string) => Partial<IssueCardViewModel>, before: string, after: string, advance: number) => {
+        await page.mouse.move(2, 2);
+        clockNow += 600_000;
+        app.setIssue({ stateChangedAt: old, ...overrides(new Date(clockNow).toISOString()) });
+        await page.clock.resume();
+        await card.locator(".issue-status time[data-card-time]").waitFor();
+        await card.hover();
+        await page.locator("#card-tip-float time[data-card-time]").waitFor();
+        await page.clock.pauseAt(new Date(clockNow));
+        await page.clock.runFor(1_000);
+        clockNow += 1_000;
+        // One second has passed for an active card; a fixed one cannot show it.
+        expect(await read()).toEqual({ card: before, tip: before });
+        await page.clock.fastForward(advance);
+        clockNow += advance;
+        expect(await read()).toEqual({ card: after, tip: after });
+      };
+
+      await scenario((since) => ({ working: true, stageTime: { seconds: 124, since } }), "2m 05s", "2m 15s", 10_000);
+      await scenario((since) => ({ waiting: queued, stageTime: { seconds: 124, since } }), "2m 05s", "2m 15s", 10_000);
+      await scenario(() => ({ blocked: true, state: "needs-intervention", tone: "danger", stageTime: { seconds: 240 } }), "4m 00s", "4m 00s", 3_600_000);
+      await scenario(() => ({ paused: true, state: "paused", tone: "warning", stageTime: { seconds: 240 } }), "4m 00s", "4m 00s", 3_600_000);
+      await scenario(() => ({ state: "done", tone: "success", stageTime: { seconds: 12_000 } }), "3h 20m 00s", "3h 20m 00s", 86_400_000);
+    } finally {
+      app.stop();
+    }
+  }, 60_000);
+
   test("an idle dashboard sends no requests", async () => {
     const app = startApp();
     try {

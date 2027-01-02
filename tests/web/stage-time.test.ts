@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { stageRounds, stageTimes, type RoundTransition, type TimedTransition } from "../../src/web/stage-time";
+import { stageRounds, stageTimes, wholeTime, type RoundTransition, type TimedTransition } from "../../src/web/stage-time";
 
 const T = Date.parse("2026-10-10T10:00:00.000Z");
 const at = (seconds: number) => new Date(T + seconds * 1000).toISOString();
@@ -37,6 +37,28 @@ describe("stage times", () => {
     const times = stageTimes(transitions, { state: "active" }, T + 7_320_000);
     expect(times.seconds.get("ci-gate")).toBe(120);
     expect(times.waited).toBeNull();
+  });
+});
+
+describe("card time", () => {
+  test("a paused item's stage time stops at the pause and continues after it resumes", () => {
+    const open = [move("advance", "implementation", 0), move("paused", "implementation", 100)];
+    expect(stageTimes(open, { state: "paused" }, T + 7_000_000).seconds.get("implementation")).toBe(100);
+    expect(stageTimes(open, { state: "paused" }, T + 9_000_000).seconds.get("implementation")).toBe(100);
+    const resumed = [...open, move("resumed", "implementation", 7_300)];
+    expect(stageTimes(resumed, { state: "active" }, T + 7_400_000).seconds.get("implementation")).toBe(200);
+    const rounds = stageRounds(resumed, { state: "active" }, T + 7_400_000).get("implementation")!;
+    expect(rounds.reduce((sum, round) => sum + round.seconds, 0)).toBe(200);
+  });
+
+  test("a finished item's whole time runs from its first stage entry to Done and ignores the clock", () => {
+    const transitions: TimedTransition[] = [
+      { kind: "onboard", toStage: null, createdAt: at(-50) },
+      move("advance", "refinement", 0), move("advance", "implementation", 600), move("stopped", "implementation", 900),
+      move("resumed", "implementation", 4_500), move("advance", "review", 5_000), { kind: "advance", toStage: null, createdAt: at(6_000) },
+    ];
+    expect(wholeTime(transitions, { state: "done" })).toBe(6_000);
+    expect(wholeTime(transitions, { state: "active" })).toBeNull();
   });
 });
 

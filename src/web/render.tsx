@@ -445,6 +445,13 @@ function RelativeTime({ value }: { value: string }) {
   return <time dateTime={value} data-relative-time title={value} aria-label={value} tabIndex={0}>recently</time>;
 }
 
+/** The card's time: the current stage's working time (counting while the item is active) or a finished item's whole time. */
+function CardTime({ issue }: { issue: IssueCardViewModel }) {
+  const time = issue.stageTime;
+  if (!time) return issue.stateChangedAt ? <RelativeTime value={issue.stateChangedAt} /> : null;
+  return <time data-card-time data-seconds={time.seconds} dateTime={time.since} tabIndex={0}>recently</time>;
+}
+
 function WaitingLine({ issue, className }: { issue: IssueCardViewModel; className?: string }) {
   const waiting = issue.waiting;
   if (!waiting) return null;
@@ -509,7 +516,7 @@ function CardTip({ issue, progress, stageLabel, agent }: { issue: IssueCardViewM
         <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
         <span class="card-tip-state">{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</span>
         {stageLabel && <span class="card-tip-stage">{stageLabel}</span>}
-        {issue.stateChangedAt && <RelativeTime value={issue.stateChangedAt} />}
+        <CardTime issue={issue} />
       </p>
       <p class="card-tip-title">#{issue.number} {issue.title}</p>
       {why && <p class="card-tip-why">{why}</p>}
@@ -901,7 +908,7 @@ function IssueCard({ issue, actors = [], stageLabel = null, thread = false }: { 
         <span class={`andon andon--${issueSignal(issue)}`} aria-hidden="true" />
         <strong>{issue.waiting ? waitingStateWord(issue.waiting.kind) : stateWords(issue)}</strong><ApprovalBadge issue={issue} />
         {statusContext && <> · <span class="issue-status-context" title={statusContext}>{statusContext}</span></>}
-        {!issue.waiting && issue.stateChangedAt && <> · <RelativeTime value={issue.stateChangedAt} /></>}
+        {(issue.stageTime || (!issue.waiting && issue.stateChangedAt)) && <> · <CardTime issue={issue} /></>}
         {issue.noSplit && <> · <span>No split</span></>}
       </p>
       {issue.machine && <p class="issue-machine" title={issue.machine}>Runs on <strong>{issue.machine}</strong></p>}

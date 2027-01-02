@@ -21,6 +21,7 @@ import { isNativeStage } from "../../config/schema";
 import { stageIdHasRole } from "../../config/stage-roles";
 import { findingBlocks } from "../../engine/finding-types";
 import { reviewPolicyOf } from "../../config/review-policy";
+import { stageTimes, wholeTime } from "../../web/stage-time";
 import { STOPPED_ISSUE_STATES, unknownApprovalLabels, unknownApprovalWarning } from "../../core/issue-state";
 import { boardStageOrder } from "../../core/pipeline";
 import { explainStop } from "../../core/stop-explanation";
@@ -166,6 +167,30 @@ function loadBuckets(reports: readonly WorkerLoadViewModel[], now: number, bucke
     diskFreeBytes: Math.round(mean(members, (report) => report.diskFreeBytes)),
     diskTotalBytes: members[members.length - 1]!.diskTotalBytes,
   }));
+}
+
+const FINISHED_CARD_STATES: ReadonlySet<string> = new Set(["done", "completed", "closed"]);
+
+/**
+ * The time a card shows, from the same stage history the Journey reads: the working time in the item's current stage (counting from
+ * `since` while the item is active, fixed once it stops or is paused), or a finished item's whole time (fixed).
+ */
+function cardTime(transitions: readonly { toStage: string | null; kind: string; createdAt: string }[], stage: string | null, state: string, nowMs: number): { stageTime?: { seconds: number; since?: string } } {
+  if (FINISHED_CARD_STATES.has(state)) {
+    const whole = wholeTime(transitions, { state: "done" });
+    return whole === null ? {} : { stageTime: { seconds: whole } };
+  }
+  if (!stage) return {};
+  if (STOPPED_ISSUE_STATES.has(state) || state === "paused") {
+    const seconds = stageTimes(transitions, { state }, nowMs).seconds.get(stage);
+    return seconds === undefined ? {} : { stageTime: { seconds } };
+  }
+  // The active stretch counts from the latest entry in the browser, so the figure does not change between two builds of the board.
+  const lastEntry = transitions.filter((transition) => transition.toStage).map((transition) => transition.createdAt).sort().at(-1);
+  const startedAt = lastEntry === undefined ? Number.NaN : Date.parse(lastEntry);
+  if (Number.isNaN(startedAt) || startedAt > nowMs) return {};
+  const seconds = stageTimes(transitions, { state }, startedAt).seconds.get(stage);
+  return seconds === undefined ? {} : { stageTime: { seconds, since: lastEntry! } };
 }
 
 export class DashboardViews {
@@ -489,6 +514,7 @@ export class DashboardViews {
         cost: formatUsage(cost),
         duration: cost.durationMs > 0 ? formatDuration(cost.durationMs) : null,
         stateChangedAt: state?.updatedAt ?? issue.sourceUpdatedAt,
+        ...cardTime(this.#store.listStageTransitions(issue.id), issue.projectedStage, projectedState, renderedAt),
         waiting,
         ...(this.#config.workers ? { machine: machine ?? null } : {}),
         blocked: ["blocked", "error", "needs-input", "needs-intervention"].includes(projectedState),
@@ -1242,6 +1268,7 @@ export class DashboardViews {
       cost: formatUsage(cost),
       duration: cost.durationMs > 0 ? formatDuration(cost.durationMs) : null,
       stateChangedAt: state?.updatedAt ?? issue.sourceUpdatedAt,
+      ...cardTime(this.#store.listStageTransitions(issue.id), issue.projectedStage, projectedState, Date.now()),
       waiting: liveWaiting,
       blocked: ["blocked", "error", "needs-input", "needs-intervention"].includes(projectedState),
       inconsistent: issue.projectedState === "inconsistent",
