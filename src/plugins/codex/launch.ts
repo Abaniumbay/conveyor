@@ -5,6 +5,7 @@ import { prepareAgentLaunch } from "../../execution/local";
 import type { AgentJob } from "../../execution/types";
 import type { AgentContainer } from "../../isolation/agent-container";
 import type { EgressInput, RunNetwork } from "../../isolation/run-network";
+import { CODEX_RELEASE_MANIFEST } from "../../isolation/agent-filesystem";
 import type { AgentFilesystemOptions } from "../../isolation/agent-filesystem";
 import { PROXY_VARIABLES } from "../../isolation/run-ports";
 import type { CodexRoute } from "./routing";
@@ -17,7 +18,7 @@ export const CODEX_CONTROL_PLANE_HOSTS: readonly string[] = ["chatgpt.com", "api
  * (`~/.codex/packages/standalone/releases/<version>/`) and Codex finds its `bin/codex-code-mode-host`
  * helper and `codex-resources/` relative to its own resolved path, so that root is mounted read-only.
  */
-export const CODEX_RELEASE_MANIFEST = "codex-package.json";
+export { CODEX_RELEASE_MANIFEST } from "../../isolation/agent-filesystem";
 
 /** The model provider a routed run uses: Codex's own `openai` provider, pointed at the relay. */
 export const CODEX_RELAY_PROVIDER = "conveyor_relay";

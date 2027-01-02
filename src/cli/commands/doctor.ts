@@ -36,7 +36,7 @@ import { hostPlatform, prepareImage } from "../../isolation/image-preparation";
 import { redactSecrets } from "../../config/compose";
 import { pluginContext, PluginRegistry } from "../../core/plugins";
 import { operatorProblem } from "../../app/operator-problem";
-import { CODEX_RELEASE_MANIFEST } from "../../plugins/codex/launch";
+import { CODEX_RELEASE_MANIFEST } from "../../isolation/agent-filesystem";
 import { doctorItemSource, PLUGINS, type DoctorItemSource, type DoctorTransport } from "../plugins";
 
 export interface DoctorCheck {
