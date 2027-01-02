@@ -180,9 +180,17 @@ function cardTime(transitions: readonly { toStage: string | null; kind: string; 
     const whole = wholeTime(transitions, { state: "done" });
     return whole === null ? {} : { stageTime: { seconds: whole } };
   }
-  const seconds = stage ? stageTimes(transitions, { state }, nowMs).seconds.get(stage) : undefined;
-  if (seconds === undefined) return {};
-  return { stageTime: STOPPED_ISSUE_STATES.has(state) || state === "paused" ? { seconds } : { seconds, since: new Date(nowMs).toISOString() } };
+  if (!stage) return {};
+  if (STOPPED_ISSUE_STATES.has(state) || state === "paused") {
+    const seconds = stageTimes(transitions, { state }, nowMs).seconds.get(stage);
+    return seconds === undefined ? {} : { stageTime: { seconds } };
+  }
+  // The active stretch counts from the latest entry in the browser, so the figure does not change between two builds of the board.
+  const lastEntry = transitions.filter((transition) => transition.toStage).map((transition) => transition.createdAt).sort().at(-1);
+  const startedAt = lastEntry === undefined ? Number.NaN : Date.parse(lastEntry);
+  if (Number.isNaN(startedAt) || startedAt > nowMs) return {};
+  const seconds = stageTimes(transitions, { state }, startedAt).seconds.get(stage);
+  return seconds === undefined ? {} : { stageTime: { seconds, since: lastEntry! } };
 }
 
 export class DashboardViews {

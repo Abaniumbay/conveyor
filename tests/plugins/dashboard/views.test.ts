@@ -789,10 +789,10 @@ describe("ConveyorService dashboard", () => {
       return stageTimes(transitions, { state }, T + nowSeconds * 1000).seconds.get("implementation");
     };
 
-    // Working: the Journey's figure for the stage (the stop left out), counting from the moment it was built.
+    // Working: the Journey's figure for the stage (the stop left out), counting from its latest entry (the anchor is the same in every build).
     const card = read(5_000);
     expect(journey("working", "active", 5_000)).toBe(800);
-    expect(card("working").board).toEqual({ seconds: 800, since: at(5_000) });
+    expect(card("working").board).toEqual({ seconds: 600, since: at(4_800) });
     expect(card("working").details).toEqual(card("working").board);
 
     // Stopped and paused: fixed at the stop, the same at two instants and without a moment to count from.
@@ -806,7 +806,7 @@ describe("ConveyorService dashboard", () => {
     // Resumed: it counts again from the figure it stopped at.
     move("stopped", "resumed", "implementation", "implementation", 400);
     store.setIssueProjection("stopped", { stage: "implementation", state: "active", warning: null });
-    expect(read(500)("stopped").board).toEqual({ seconds: 200, since: at(500) });
+    expect(read(500)("stopped").board).toEqual({ seconds: 100, since: at(400) });
 
     // Done: the whole time from the first stage entry to Done, fixed.
     expect(read(7_000)("done").details).toEqual({ seconds: 6_000 });
