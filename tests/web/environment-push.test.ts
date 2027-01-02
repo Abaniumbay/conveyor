@@ -48,6 +48,7 @@ describe("the owner's report of an environment problem", () => {
     const short = "the sandbox cannot start: the engine reported an error that is not listed here; see the worker's log";
     const input = check(short);
     store.environmentChecks().record({ ...input, prerequisites: [{ id: "script:sandbox", status: "failed", detail: short, engineMessage: "full engine text xyzzy-marker" }] });
+    expect(store.environmentChecks().openProblems("app").map((problem) => problem.engineMessage)).toEqual(["full engine text xyzzy-marker"]);
     const sent: string[] = [];
     await deliverPushEvents(store, () => null, configuration, async (_: unknown, payload: string) => { sent.push(payload); });
     expect(sent).toHaveLength(1);
