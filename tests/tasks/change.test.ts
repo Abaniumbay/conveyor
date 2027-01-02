@@ -3724,5 +3724,10 @@ describe("the pull request checklist layout", () => {
     expect(stored.split("conveyor:acceptance-criteria:start").length - 1).toBe(1);
     expect(stored.split("conveyor:description:start").length - 1).toBe(1);
     expect(projectedChecklist(stored).checked.get("AC-2")).toBe(true);
+    const start = stored.indexOf("<details>");
+    expect(start).toBeGreaterThan(stored.indexOf("conveyor:description:end"));
+    expect(stored.indexOf("conveyor:acceptance-criteria:start")).toBeGreaterThan(start);
+    expect(stored.indexOf("conveyor:acceptance-criteria:end")).toBeLessThan(stored.indexOf("</details>"));
+    expect(stored).not.toContain("<details open");
   });
 });
