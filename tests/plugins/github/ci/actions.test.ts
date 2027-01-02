@@ -4,7 +4,7 @@ import { QUALITY_REPORT_MAX_BYTES, readQualityEvidence } from "../../../../src/a
 import { InfrastructureError } from "../../../../src/tasks/contract";
 import { GitHubAdapter, GitHubTransportError, type GitHubTransport, type GitHubTransportRequest } from "../../../../src/plugins/github/shared/adapter";
 import { RetryingGitHubTransport } from "../../../../src/plugins/github/shared/retry";
-import { CiRerunDeferredError, CiRerunRejectedError } from "../../../../src/app/ci-provider";
+import { CiRerunDeferredError, CiRerunRejectedError, CiStartRefusedError } from "../../../../src/app/ci-provider";
 import { GitHubActionsCiProvider } from "../../../../src/plugins/github/ci/actions";
 import { GitHubReadCache } from "../../../../src/plugins/github/shared/read-cache";
 import { createCiGateMemory, evaluateCiGate, ExternalWaitError, parseCiGateOptions } from "../../../../src/app/ci-gate";
@@ -484,6 +484,23 @@ describe("GitHub Actions CiProvider contract", () => {
     expect(await instance.start(change, "commit-1", 60_000, 0)).toEqual(["Full"]);
     expect(transport.requests.filter((request) => request.method === "POST" && request.path.endsWith("/labels"))).toHaveLength(1);
     expect(transport.requests.find((request) => request.method === "POST" && request.path.endsWith("/labels"))?.body).toEqual({ labels: ["run-full-suite"] });
+  });
+  test("startCheck starts one configured trigger and refuses unnamed or already-run checks", async () => {
+    const transport = new FakeTransport();
+    transport.workflows = new Set(["web-e2e.yml"]);
+    const instance = provider(transport);
+    const labels = () => transport.requests.filter((request) => request.method === "POST" && request.path.endsWith("/labels"));
+    await instance.startCheck(change, "commit-1", "Web");
+    expect(labels()).toHaveLength(1);
+    expect(labels()[0]!.body).toEqual({ labels: ["run-web-e2e"] });
+
+    await expect(instance.startCheck(change, "commit-1", "unknown")).rejects.toThrow(/no configured trigger/);
+    transport.runs = [check(1, "Web", "in_progress", null)];
+    await expect(instance.startCheck(change, "commit-1", "Web")).rejects.toThrow(/already ran or is running/);
+    transport.workflows = new Set();
+    await expect(instance.startCheck(change, "commit-1", "Web")).rejects.toThrow(/not present/);
+    await expect(instance.startCheck(change, "commit-1", "Web")).rejects.toBeInstanceOf(CiStartRefusedError);
+    expect(labels()).toHaveLength(1);
   });
   test("starts both platform workflows when the replacing workflow is absent", async () => {
     const transport = new FakeTransport();

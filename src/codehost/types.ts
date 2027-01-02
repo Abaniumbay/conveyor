@@ -62,6 +62,14 @@ export interface MergeChangeResult {
   reason?: string;
 }
 
+export interface ChangeBranchState {
+  headSha: string;
+  behind: boolean;
+  conflict: boolean | null;
+}
+
+export type UpdateChangeBranchResult = { updated: true } | { updated: false; reason: string };
+
 /** A review artifact of the code host's native review (a thread or a changes-requested review), as a finding source. */
 export interface ReviewArtifact {
   /** Stable key of the artifact on the host; dedupes imports. */
@@ -135,6 +143,10 @@ export interface CodeHost extends Partial<DeployReads> {
   listReleases?(input: { repository: string; includePrereleases: boolean; count: number }): Promise<ReleasesResult>;
   /** The commit a branch of the repository points at now, or null when it has none; optional so a host without it offers no base observation. */
   baseSha?(input: { address: string; branch: string }): Promise<string | null>;
+  /** The change's head, whether its base branch has commits the head lacks, and whether the host reports a conflict (null while it does not say), read afresh. Optional: without it a branch is never updated. */
+  changeBranchState?(input: { address: string; id: string }): Promise<ChangeBranchState>;
+  /** Brings a branch up to date with its base, only while its head is `expectedHeadSha`. A refusal (head moved, conflict) is a result, not an error. */
+  updateChangeBranch?(input: { address: string; id: string; expectedHeadSha: string }): Promise<UpdateChangeBranchResult>;
   /** Finds the currently open change for a branch without creating another one. */
   findOpenChange?(input: { address: string; branch: string }): Promise<ChangeRequest | null>;
   /** Pushes the workspace branch; with `base`, first brings it up to date with that base branch. */

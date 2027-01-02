@@ -199,13 +199,37 @@ describe("operator.recordStopExplanation", () => {
     expect(stored(stopId)).not.toBeNull();
   });
 
-  test("AC-22.1: an option kind other than the four is refused, so none can merge, deploy, close or delete", async () => {
+  test("AC-22.1: an option kind other than the eight is refused, so none can merge, deploy, close or delete", async () => {
     const { transition, call, refuses, stored } = await world("review");
     const stopId = transition("stopped");
     for (const kind of ["merge", "deploy", "close", "delete", "answer", "retry", ""]) await refuses(stopId, withOption(1, { kind }));
     await call(stopId, { ...V, options: [V.options[0], { label: "Later", kind: "retry-later", delayMinutes: 5, recommended: false, cost: "c" },
       { label: "Back", kind: "return", stage: "implementation", recommended: false, cost: "c" }, V.options[1]] });
     expect(stored(stopId)?.options.map((option) => option.kind)).toEqual(["retry-now", "retry-later", "return", "pause"]);
+  });
+
+  test("AC-10.1 the four step kinds are recordable", async () => {
+    const { w, issueId, transition, call, refuses, stored } = await world("review");
+    const stopId = transition("stopped");
+    const steps: Array<[string, Input, RegExp]> = [
+      ["rerun-deploy", {}, /rerun/i], ["start-check", { checkName: "e2e" }, /e2e/], ["update-branch", {}, /update/i], ["re-review", {}, /review/i],
+    ];
+    for (const [kind, extra, action] of steps) {
+      await call(stopId, withOption(0, { kind, ...extra, recommendedReason: "Conveyor verifies it first." }));
+      expect(stored(stopId)?.options.map((option) => String(option.kind))).toEqual([kind, "pause"]);
+      const shown = explainStop(w.store, issueId)!.options[0]!;
+      expect(String(shown.kind)).toBe(kind);
+      expect(shown.action).toMatch(action);
+      expect(shown.action).toContain("Conveyor checks");
+    }
+    expect(explainStop(w.store, issueId)!.options[0]).toMatchObject({ kind: "re-review", recommended: true });
+    const other = transition("stopped");
+    await refuses(other, withOption(0, { kind: "start-check" }));
+    await refuses(other, withOption(0, { kind: "rerun-deploy", checkName: "e2e" }));
+    await refuses(other, withOption(0, { kind: "update-branch", stage: "implementation" }));
+    for (const kind of ["merge", "deploy", "close"]) await refuses(other, withOption(0, { kind }));
+    const chosen = EVENT_CATALOGUE["item.optionChosen"].payload;
+    for (const kind of ["rerun-deploy", "start-check", "update-branch", "re-review"]) expect(chosen.safeParse({ stopId, kind }).success).toBe(true);
   });
 
   test("AC-23.1: a return option must name a stage before the stopped one", async () => {

@@ -21,7 +21,7 @@ export interface DeployTaskDeps extends Pick<TaskDeps, "repository" | "issueId" 
 }
 
 /** How many of the newest commits after the merge commit are looked at for a deploy. */
-const LATER_COMMITS = 20;
+export const LATER_COMMITS = 20;
 
 const deployedConfig = z.object({
   workflow: z.string().min(1).optional(),

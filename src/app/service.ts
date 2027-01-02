@@ -99,7 +99,7 @@ const CLOSED_ITEM_RECOVERY_AGE_MS = 60 * 60 * 1000;
 /** Code host methods that change a change or its branch; each drops what was read about the repository's changes. */
 const CODE_HOST_WRITES = new Set([
   "pushBranch", "ensureChange", "mergeChange", "setChangeChecklist", "setChangeDescription",
-  "createFinding", "resolveFindingProjection", "resolveNativeFinding", "deleteBranch",
+  "createFinding", "resolveFindingProjection", "resolveNativeFinding", "deleteBranch", "updateChangeBranch",
 ]);
 
 /** Item source methods that change a source repository; each is refused while the repository is paused. */
@@ -1207,6 +1207,9 @@ export class ConveyorService {
     this.events.subscribe("run.finished", "refresh the status comment of a stop whose Operator run failed", (event) => {
       if (!event.issueId || event.payload.status !== "failed" || this.store.getRun(event.payload.runId)?.kind !== "steering") return;
       void this.updateStatusComment(event.issueId).catch((error: unknown) => log.warn("Could not refresh the status comment", { item: event.issueId ?? undefined }, error));
+    });
+    this.events.subscribe("item.stopExplanationRecorded", "carry out a recommended recovery step", (event) => {
+      if (event.issueId) this.#recovery.onExplanation(event.issueId);
     });
     this.events.subscribe("ci.runUpdated", "look again at a stop waiting for a rerun", () => {
       for (const issue of this.store.listIssues()) this.#recovery.onCi(issue.id);
@@ -2534,6 +2537,14 @@ export class ConveyorService {
           ignoredChecks: repository.ci?.ignoreChecks ?? [],
         };
       },
+      explanation: (issueId) => explainStop(store, issueId),
+      codeHost: (issue) => {
+        const repository = config.repositories[issue.repositoryId];
+        const host = this.codeHostFor(issue.repositoryId);
+        const change = store.getCurrentPullRequest(issue.id);
+        const scoped = host ? this.executionCodeHost(issue.id, host) : null;
+        return repository && scoped && change ? { host: scoped, address: repository.address, changeId: change.id } : null;
+      },
       scriptLog: (issue, stopId, stepId) => readStoppedScriptLog(store, config.settings.artifacts, issue.id, stopId, stepId),
       stopPending: (issueId) => store.listPendingStageTransitions().some((transition) => transition.issueId === issueId && transition.kind === "stopped"),
       retry: (itemId, note, returnStage, expectedStopId, feedback) => this.#retries.retry(itemId, note, "Recovery Operator", true, returnStage, { ...(expectedStopId === undefined ? {} : { expectedStopId }), ...(feedback === undefined ? {} : { feedback }) }),
@@ -2880,6 +2891,7 @@ export class ConveyorService {
       config: { labels: config.labels },
       store,
       retry: (issueId, note, actor, options) => this.#retries.retry(issueId, note, actor, false, options.returnStage, { stopAction: true, ...(options.sameStage ? { sameStage: true } : {}), expectedStopId: options.expectedStopId, ...(options.choice ? { choice: options.choice } : {}) }),
+      step: (input) => this.#recovery.carryOutStep({ ...input, origin: "owner" }),
       pause: (issueId, actor, expectedStopId) => this.#admission.pauseItem(issueId, actor, expectedStopId),
       scheduled: () => this.#armStopRetryTimer(),
     });

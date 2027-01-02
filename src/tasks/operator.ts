@@ -46,6 +46,9 @@ const failureLogInput = z.object({
   find: z.string().min(1).optional(),
 }).strict();
 const ciRerunInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
+const deployRerunInput = z.object({ itemId: z.string().min(1), deployRunId: z.string().min(1) }).strict();
+const startCheckInput = z.object({ itemId: z.string().min(1), checkName: z.string().min(1), headSha: z.string().min(7) }).strict();
+const headStepInput = z.object({ itemId: z.string().min(1), headSha: z.string().min(7) }).strict();
 /** What the Operator found when it returns an item on a failed required check: every part is required. */
 const diagnosisInput = z.object({
   cause: z.string().min(1).max(800),
@@ -87,6 +90,7 @@ const stopExplanationInput = z.object({
     cost: shown(400),
     delayMinutes: z.number().optional(),
     stage: z.string().min(1).optional(),
+    checkName: z.string().min(1).max(200).optional(),
   }).strict()).max(20),
 }).strict();
 const stopCauseInput = z.object({
@@ -249,6 +253,46 @@ const requestCiRerun: TaskDefinition<unknown, z.infer<typeof ciRerunInput>, Deps
   },
 };
 
+const requestDeployRerun: TaskDefinition<unknown, z.infer<typeof deployRerunInput>, Deps> = {
+  name: "operator.requestDeployRerun",
+  kind: "tool",
+  description: "Rerun the failed jobs of one failed deployment run of the stopped item's deploy check. Conveyor verifies with the code host that the run is of the configured workflow and of the merge commit (or a later base-branch commit that contains it) and failed; it never starts a new deployment. Once per run per stop.",
+  reads: [], writes: [], invalidates: [], input: deployRerunInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "deploy-rerun", ...await recovery(deps, "operator.requestDeployRerun").requestDeployRerun(input!) });
+  },
+};
+
+const startCheck: TaskDefinition<unknown, z.infer<typeof startCheckInput>, Deps> = {
+  name: "operator.startCheck",
+  kind: "tool",
+  description: "Start one required check that has no run on the change's current head, through a trigger the CI provider's configuration already has. Refused when the check already ran or is running, or no trigger names it. Once per check and head per stop.",
+  reads: [], writes: [], invalidates: [], input: startCheckInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "start-check", ...await recovery(deps, "operator.startCheck").startCheck(input!) });
+  },
+};
+
+const updateBranch: TaskDefinition<unknown, z.infer<typeof headStepInput>, Deps> = {
+  name: "operator.updateBranch",
+  kind: "tool",
+  description: "Update the change's branch when the code host reports it behind its base and free of conflicts; the item then goes back to its review stage, so CI and review run on the new head before any merge. Never resolves a conflict. Once per head per stop.",
+  reads: [], writes: [], invalidates: [], input: headStepInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "update-branch", ...await recovery(deps, "operator.updateBranch").updateBranch(input!) });
+  },
+};
+
+const requestReview: TaskDefinition<unknown, z.infer<typeof headStepInput>, Deps> = {
+  name: "operator.requestReview",
+  kind: "tool",
+  description: "Send the item back to its review stage when the code host reports a change head that differs from the commit its review passed for. Refused when the head is the reviewed commit or no review passed. Once per reviewed head per stop.",
+  reads: [], writes: [], invalidates: [], input: headStepInput, mutating: true,
+  async run({ deps, input }) {
+    return pass({ issueId: input!.itemId, action: "request-review", ...await recovery(deps, "operator.requestReview").requestReview(input!) });
+  },
+};
+
 const returnToStage: TaskDefinition<unknown, z.infer<typeof returnToStageInput>, Deps> = {
   name: "operator.returnToStage",
   kind: "tool",
@@ -312,7 +356,7 @@ const reportStoppedItemOutcome: TaskDefinition<unknown, z.infer<typeof scheduled
 const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanationInput>, Deps> = {
   name: "operator.recordStopExplanation",
   kind: "tool",
-  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, or pause), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
+  description: "Record the explanation of the item's current stop for its owner, in plain words: what happened (one sentence), the cause and how sure you are (certain, likely or unknown; say unknown when it is), whether finished work is at risk (finishedWork: safe or at-risk; Conveyor words it and lists the waiting items itself), who has to act, and two to four options with exactly one recommended. Each option has a label, a kind (retry-now, retry-later with delayMinutes, return with an earlier stage, pause, or one of the four steps Conveyor verifies and carries out itself: rerun-deploy, start-check with checkName, update-branch, re-review), its cost or risk, and for the recommended one the reason. Conveyor writes what each option does. Never write finding ids, criterion numbers, commit hashes or tool names. Only for the item and stop this run was started for; it never changes the item.",
   reads: [], writes: [], invalidates: [], input: stopExplanationInput, mutating: true,
   async run({ deps, input }) {
     const scope = operator(deps).stopExplanation;
@@ -326,9 +370,10 @@ const recordStopExplanation: TaskDefinition<unknown, z.infer<typeof stopExplanat
     const { createTaskRegistry } = await import("./catalogue");
     const explanation: RecordedExplanation = {
       whatHappened: input!.whatHappened, cause: input!.cause, certainty: input!.certainty, holdsUp: finishedWorkText(input!.finishedWork), whoActs: input!.whoActs,
-      options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, ...option }) => ({
+      options: input!.options.map(({ recommendedReason, delayMinutes, stage: returnStage, checkName, ...option }) => ({
         ...option, ...(recommendedReason === undefined ? {} : { recommendedReason }),
         ...(delayMinutes === undefined ? {} : { delayMinutes }), ...(returnStage === undefined ? {} : { stage: returnStage }),
+        ...(checkName === undefined ? {} : { checkName }),
       })),
     };
     const error = explanationError(explanation, {
@@ -370,6 +415,10 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.recordStopExplanation",
   "operator.getFailureLog",
   "operator.requestCiRerun",
+  "operator.requestDeployRerun",
+  "operator.startCheck",
+  "operator.updateBranch",
+  "operator.requestReview",
   "operator.returnToStage",
   "operator.trackExternalCause",
   "operator.handOver",
@@ -388,6 +437,10 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   recordStopExplanation,
   getFailureLog,
   requestCiRerun,
+  requestDeployRerun,
+  startCheck,
+  updateBranch,
+  requestReview,
   returnToStage,
   trackExternalCause,
   handOver,

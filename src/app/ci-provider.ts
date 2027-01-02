@@ -105,6 +105,12 @@ export interface CiProvider {
    */
   checkIdentity?(change: CiChange, run: CiRun): Promise<string | null>;
   rerun(change: CiChange, runId: string): Promise<void>;
+  /**
+   * Starts the one check `checkName` through a trigger the provider's configuration already has, for a check with no run on
+   * `commit`. Throws {@link CiStartRefusedError} when no trigger names it, it already has a run, or its workflow is not there.
+   * Optional: without it no check is started.
+   */
+  startCheck?(change: CiChange, commit: string, checkName: string): Promise<void>;
   definitions(change: CiChange, commit: string): Promise<CiDefinition>;
   log(change: CiChange, runId: string, lines?: number): Promise<string>;
   /** The complete log of a run, with no limit on its length; optional so a provider that cannot supply it keeps the bounded `log`. */
@@ -121,4 +127,9 @@ export interface CiProvider {
 
 export function isCiRunState(value: unknown): value is CiRunState {
   return value === "queued" || value === "running" || value === "passed" || value === "failed" || value === "cancelled" || value === "skipped";
+}
+
+/** The provider refused to start a check: no configured trigger names it, it already ran or is running, or its workflow is not at the commit. */
+export class CiStartRefusedError extends Error {
+  override readonly name = "CiStartRefusedError";
 }

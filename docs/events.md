@@ -29,7 +29,7 @@ Each event has:
 | `item.enrolled` | fact | An item started a new enrollment generation. | `generation`: integer |
 | `item.metadataChanged` | fact | An item's issue type or issue-field values changed. | - |
 | `item.offboarded` | fact | An item's active enrollment ended; `status` says how. | `status`: string |
-| `item.optionChosen` | fact | A person chose one of the options of an item's stop, or answered the stop in their own words (`kind` is `answer`). The text is not in the event. | `stopId`: string<br>`kind`: `"retry-now"` \| `"retry-later"` \| `"return"` \| `"pause"` \| `"answer"` |
+| `item.optionChosen` | fact | A person chose one of the options of an item's stop, or answered the stop in their own words (`kind` is `answer`). The text is not in the event. | `stopId`: string<br>`kind`: `"retry-now"` \| `"retry-later"` \| `"return"` \| `"pause"` \| `"rerun-deploy"` \| `"start-check"` \| `"update-branch"` \| `"re-review"` \| `"answer"` |
 | `item.promoted` | fact | An operator promoted an item: it goes first wherever items wait for a slot; order is its place among the promoted items. | `order`: integer |
 | `item.purged` | fact | An item lost its Conveyor labels (or was closed without a merge) and Conveyor deleted everything it held about it; the event log keeps the item's events. | `number`: integer |
 | `item.queueChanged` | fact | An item's backlog position changed; null rank leaves the queue. | `rank`: number \| null |
