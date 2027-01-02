@@ -1050,6 +1050,8 @@ describe("createWebHandler", () => {
       ["/api/issues/i-1/resume", {}],
       ["/api/issues/i-1/resume-waiting", {}],
       ["/questions/q-1/answer", { answer: "yes" }],
+      ["/operator-decisions/7/change", { answer: "stable" }],
+      ["/operator-decisions/8/withdraw", {}],
       ["/backlog/reorder", { issueId: "i-1", direction: "up" }],
       ["/backlog/move", { issueId: "i-1", beforeIssueId: "i-2" }],
       ["/steering", { prompt: "inspect" }],
@@ -1577,6 +1579,8 @@ describe("dashboard commands", () => {
       resumeRepository: () => ({ resumedAt: "2026-10-18T12:00:00.000Z" }),
       drainWorker: () => ({ jobs: 0 }),
       resumeWorker: () => {},
+      changeOperatorDecision: () => {},
+      withdrawOperatorDecision: () => {},
     });
     const { cookie } = await login(handler);
     const csrf = auth.getSession(cookie)!.csrfToken;
@@ -1589,6 +1593,8 @@ describe("dashboard commands", () => {
     }));
     const routes: Array<[string, () => Promise<Response>]> = [
       ["question.answer", () => form("/questions/q-1/answer", { answer: "yes" })],
+      ["decision.change", () => form("/operator-decisions/7/change", { answer: "stable" })],
+      ["decision.withdraw", () => form("/operator-decisions/8/withdraw", {})],
       ["gate.setItemApproval", () => form("/manual-gates/requirement", { issueId: "i-1", stageId: "review", required: "true" })],
       ["gate.approve", () => form("/manual-gates/approve", { issueId: "i-1", stageId: "review", gateId: "gate" })],
       ["backlog.reorder", () => form("/backlog/reorder", { issueId: "i-1", direction: "up" })],

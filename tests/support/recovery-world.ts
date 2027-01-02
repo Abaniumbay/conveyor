@@ -19,7 +19,7 @@ import { githubPlugins } from "./plugins";
 import { DEFAULT_CI_TYPE } from "../../src/core/plugins";
 import { z } from "zod";
 
-export type SourceIssue = { id: string; number: number; url: string; title: string; body: string; state: "open"; stateReason: null; labels: string[]; updatedAt: string };
+export type SourceIssue = { id: string; number: number; url: string; title: string; body: string; state: "open"; stateReason: null; labels: string[]; updatedAt: string; author?: string };
 
 export class FakeRecoveryCi implements CiProvider {
   runs: CiRun[] = [];
@@ -99,7 +99,7 @@ export interface RecoveryOptions {
   primary?: "operator" | "standby";
   /** No steering agent at all. */
   steering?: false;
-  recovery?: boolean | { enabled?: boolean; fallbackAgent?: string; trackingRepository?: string; windowMs?: number };
+  recovery?: boolean | { enabled?: boolean; fallbackAgent?: string; trackingRepository?: string; windowMs?: number; decide?: { questions: boolean; dependencyUpdates: "none" | "patch" | "minor"; minPackageAgeMs: number } };
   periodic?: boolean;
   harnesses?: Record<string, import("../../src/harness/types").Harness>;
   /** Where agent steps are placed: the backend's own check of a worker. */
@@ -171,6 +171,8 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   const labelWrites: Array<{ number: number; labels: string[] }> = [];
   const gates = { getIssue: null as null | Promise<void>, createIssue: null as null | Promise<void>, labels: null as null | Promise<void>, /** How many calls reached a gate that was set. */ arrivals: 0, /** When set, only reads of this source issue wait for `getIssue`. */ only: null as null | number };
   let nextCreated = 100;
+  /** What the code host says about people's permission, and whom it was asked about. */
+  const access = { permission: "write" as "admin" | "maintain" | "write" | "triage" | "read" | "none", error: null as Error | null, lookups: [] as string[] };
   const github = {
     async listIssues(address: string) { return address === "owner/my-app" ? [...sourceIssues.values()] : []; },
     async getIssue(_address: string, number: number) {
@@ -182,7 +184,11 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     async listSubIssues() { return []; },
     async listDependencies() { return []; },
     async getIssueProvenance() { return { enrollment: { login: "maintainer" }, title: { login: "maintainer" }, body: { login: "maintainer" } }; },
-    async collaboratorPermission() { return "write" as const; },
+    async collaboratorPermission(_address: string, login: string) {
+      access.lookups.push(login);
+      if (access.error) throw access.error;
+      return access.permission;
+    },
     async repositoryVisibility() { return "private" as const; },
     async replaceConveyorLabels(_address: string, number: number, labels: readonly string[]) {
       if (gates.labels) { gates.arrivals += 1; await gates.labels; }
@@ -270,7 +276,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
           try { return { ok: true as const, value: await call(tool, toolInput) }; }
           catch (error) { return { ok: false as const, error: error instanceof Error ? error.message : String(error) }; }
         };
-        if (!input.prompt.includes("autonomous stop recovery")) return SUMMARY;
+        if (!/autonomous stop recovery|dependency update approval/.test(input.prompt)) return SUMMARY;
         // A run still going when it is interrupted (the recovery window ended) ends with a failure, as a harness's does.
         const interrupted = new Promise<never>((_, reject) => input.signal?.addEventListener("abort", () => reject(new Error("the run was interrupted")), { once: true }));
         await Promise.race([body({ input, agent, index: runs.length - 1, allowedTools: context.allowedTools, call, attempt }), interrupted]);
@@ -282,7 +288,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   const current = () => live;
 
   /** Seeds the stopped item `number` with labels and a source issue; the stop itself is recorded by `stop`. */
-  function seed(id: string, number: number, extra: { body?: string; labels?: string[]; repository?: string; stage?: string; updatedAt?: string } = {}) {
+  function seed(id: string, number: number, extra: { author?: string; body?: string; labels?: string[]; repository?: string; stage?: string; updatedAt?: string } = {}) {
     const labels = extra.labels ?? ["conveyor", `conveyor:${extra.stage ?? "implementation"}`, "conveyor:blocked"];
     const updatedAt = extra.updatedAt ?? "2026-01-01T00:00:00Z";
     store.upsertIssue({ id, repositoryId: extra.repository ?? "repo", sourceNumber: number, sourceUrl: `https://example.com/owner/my-app/issues/${number}`, title: id, body: extra.body ?? "", sourceState: "open", labels, sourceUpdatedAt: updatedAt });
@@ -291,7 +297,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
     store.setIssueProjection(id, { stage: extra.stage ?? "implementation", state: "blocked", warning: "stopped" });
     store.setQueueRank(id, store.nextQueueRank());
     store.activateEnrollment(id);
-    sourceIssues.set(number, { id, number, url: `https://example.com/owner/my-app/issues/${number}`, title: id, body: extra.body ?? "", state: "open", stateReason: null, labels, updatedAt });
+    sourceIssues.set(number, { id, number, url: `https://example.com/owner/my-app/issues/${number}`, title: id, body: extra.body ?? "", state: "open", stateReason: null, labels, updatedAt, author: extra.author ?? "maintainer" });
   }
   function stop(id: string, issueId: string, reason = "CI failed: build", stage = "implementation", body = "") {
     store.beginStageTransition({
@@ -321,7 +327,7 @@ export async function recoveryWorld(options: RecoveryOptions = {}) {
   }
 
   return {
-    root, config, get store() { return store; }, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
+    root, config, access, get store() { return store; }, github, ci, host, changes, sourceIssues, created, comments, labelWrites, gates, runs, instructions,
     get service() { return live; },
     setBody(next: RunBody) { body = next; },
     hostState,

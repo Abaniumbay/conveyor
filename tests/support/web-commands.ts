@@ -28,6 +28,8 @@ export function fakeCommandBus(service: Record<string, unknown>): { commands: Co
   register("question.answer", "answerQuestion", (fn, input, actor) => fn(input.questionId, input.answer, actor.name));
   register("gate.setItemApproval", "setBoardApprovalRequirement", (fn, input) => fn(input.issueId, input.stageId, input.required));
   register("gate.approve", "approveManualGate", (fn, input, actor) => fn(input.issueId, input.stageId, input.gateId, { id: actor.id, username: actor.name }, input.headSha));
+  register("decision.change", "changeOperatorDecision", (fn, input, actor) => fn(input.decisionId, input.answer, actor.name));
+  register("decision.withdraw", "withdrawOperatorDecision", (fn, input, actor) => fn(input.decisionId, actor.name));
   register("backlog.reorder", "reorderBacklog", (fn, input) => fn(input.issueId, input.direction));
   register("backlog.move", "moveBacklogIssue", (fn, input) => fn(input.issueId, input.beforeIssueId));
   register("repository.sync", "syncRepository", (fn, input) => fn(input.repositoryId));

@@ -98,7 +98,13 @@ export interface TaskDeps {
     }) => unknown | Promise<unknown>;
     retry: (itemId: string, note: string) => Promise<{ status: "started" | "queued"; stageId: string }>;
     scheduledRetry?: (itemId: string, note: string, evidence: string, observation?: { kind: string; reference?: string | undefined }) => Promise<{ status: "started" | "queued"; stageId: string }>;
-    answerQuestion?: (questionId: string, answer: string, evidence: string) => Promise<void>;
+    /** Answers an open question: from a quote (`evidence`), or, where the owner allowed it, with one of its options and a `reason`. */
+    answerQuestion?: (questionId: string, answer: string, proof: { evidence: string } | { reason: string }) => Promise<void>;
+    /** Set only where the owner let the Operator decide for them (`web.steering.recovery.decide`): what it may do. */
+    decide?: {
+      handQuestionToOwner: (input: { questionId: string; category: string; recommended: string; reason: string }) => Promise<{ status: string }>;
+      approveDependencyUpdate: (input: { itemId: string; headSha: string; reason: string }) => Promise<{ status: string; reason: string }>;
+    };
     scheduledOutcome?: (itemId: string, reason: string) => void;
     moveBacklog: (input: { itemId: string; position: "up" | "down" | "before" | "end"; beforeItemId?: string }) => unknown;
     /** Set only for an autonomous stop-recovery run: its scoped recovery actions. */

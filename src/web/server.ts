@@ -1646,6 +1646,33 @@ export function createWebHandler(dependencies: WebHandlerDependencies): (request
       }
     }
 
+    const decisionRoute = /^\/operator-decisions\/(\d{1,12})\/(change|withdraw)$/.exec(path);
+    if (decisionRoute) {
+      const methodError = requireMethod(request, "POST");
+      if (methodError) return methodError;
+      const currentSession = session(request);
+      if (!currentSession) return json({ error: "unauthorized" }, 401);
+      if (currentSession.account.role !== "superuser") return json({ error: "forbidden" }, 403);
+      const form = await readForm(request, maxBodyBytes);
+      if (form instanceof Response) return form;
+      if (!validateCsrf(request, form, dependencies.auth)) return json({ error: "forbidden" }, 403);
+      const decisionId = Number(decisionRoute[1]);
+      const answer = oneValue(form, "answer");
+      if (decisionRoute[2] === "change" && (answer === null || answer.trim().length === 0 || answer.length > 4_000)) return text("An answer is required", 400);
+      try {
+        const { correlationId } = decisionRoute[2] === "change"
+          ? await dependencies.dispatch("decision.change", { decisionId, answer: answer! }, actorOf(currentSession))
+          : await dependencies.dispatch("decision.withdraw", { decisionId }, actorOf(currentSession));
+        if (wantsJson(request)) return json({ ok: true, correlationId });
+        return redirect("/board");
+      } catch (error) {
+        const handled = commandError(error);
+        if (handled) return handled;
+        const message = error instanceof Error ? error.message : "Unable to change the decision";
+        return wantsJson(request) ? json({ error: message }, 409) : text(message, 409);
+      }
+    }
+
     if (path === "/manual-gates/requirement" || path === "/manual-gates/approve") {
       const methodError = requireMethod(request, "POST");
       if (methodError) return methodError;

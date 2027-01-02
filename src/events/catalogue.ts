@@ -132,6 +132,13 @@ export const EVENT_CATALOGUE = {
   "gate.approved": define("Gates and review", "A person approved a manual gate for one visit (stage epoch and attempt) of its stage.", z.object({
     stageId: id, gateId: id, stageEpoch: z.number().int().nonnegative(), attempt: z.number().int().positive(),
   }).strict()),
+  "operator.decisionRecorded": define("Gates and review", "The Operator decided for the owner: it answered a question (`answer`) or approved a gate at one change head (`approval`); `ref` is the question or gate id.", z.object({
+    kind: z.enum(["answer", "approval"]), ref: id,
+  }).strict()),
+  "operator.decisionCorrected": define("Gates and review", "The owner changed an answer the Operator gave (`changed`) or withdrew an approval it gave (`withdrawn`).", z.object({
+    kind: z.enum(["answer", "approval"]), ref: id, state: z.enum(["changed", "withdrawn"]),
+  }).strict()),
+  "operator.questionHandedOver": define("Gates and review", "The Operator handed a question over as the owner's, naming the category that keeps it theirs.", z.object({ questionId: id, category: id }).strict()),
   "gate.requirementChanged": define("Gates and review", "A manual gate was made required or optional.", z.object({ stageId: id, gateId: id, required: z.boolean() }).strict()),
   "gate.boardApprovalChanged": define("Gates and review", "A board approval was made required or optional for one stage.", z.object({ stageId: id, required: z.boolean() }).strict()),
   "gate.boardApproved": define("Gates and review", "A person approved the board gate for one stage visit.", z.object({

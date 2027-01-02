@@ -270,7 +270,10 @@ export class Steering {
       },
       retry: (itemId, note) => this.#deps.retry(itemId, note, "AI Operator"),
       scheduledRetry: (itemId, note, evidence) => this.#deps.scheduledRetry(runId, itemId, note, evidence),
-      answerQuestion: (questionId, answer, evidence) => this.#scheduledAnswerQuestion(runId, questionId, answer, evidence),
+      answerQuestion: (questionId, answer, proof) => {
+        if (!("evidence" in proof)) throw new Error("option answers are not enabled for this Operator run (web.steering.recovery.decide.questions)");
+        return this.#scheduledAnswerQuestion(runId, questionId, answer, proof.evidence);
+      },
       scheduledOutcome: (itemId, reason) => this.#reportScheduledOutcome(runId, itemId, reason),
       moveBacklog: (input) => this.#moveBacklog(input),
     };

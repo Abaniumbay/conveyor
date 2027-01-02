@@ -173,6 +173,7 @@ export interface GitHubIssue {
   updated_at: string;
   closed_at?: string | null;
   type?: { name: string } | null;
+  user?: { login?: string | null } | null;
   pull_request?: unknown;
 }
 
@@ -201,6 +202,7 @@ export function sourceIssue(address: string, issue: GitHubIssue): SourceIssue {
     labels: issue.labels.map(labelName).sort((left, right) => left.localeCompare(right)),
     updatedAt: issue.updated_at,
     ...(issue.closed_at !== undefined ? { closedAt: issue.closed_at } : {}),
+    ...(issue.user !== undefined ? { author: issue.user?.login ?? null } : {}),
     ...(issue.type !== undefined ? { type: issue.type?.name ?? null } : {}),
   };
 }

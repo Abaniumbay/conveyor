@@ -1899,4 +1899,35 @@ export const migrations: readonly Migration[] = [
       CREATE INDEX usage_cost_entries_totals_idx ON usage_cost_entries(run_id, amount, duration_ms, input_tokens, output_tokens, cached_tokens, source, output_exact);
     `,
   },
+  {
+    version: 86,
+    sql: `
+      -- What the Operator decided for the owner (an answer to a question, an approval of a gate at one head), and the questions it handed over with a category and a recommended option.
+      CREATE TABLE IF NOT EXISTS operator_decisions (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        key TEXT NOT NULL UNIQUE,
+        issue_id TEXT NOT NULL REFERENCES issues(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        stage_id TEXT,
+        subject TEXT NOT NULL,
+        choice TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        head_sha TEXT,
+        stage_epoch INTEGER,
+        attempt INTEGER,
+        state TEXT NOT NULL DEFAULT 'decided',
+        created_at TEXT NOT NULL,
+        changed_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS operator_decisions_issue ON operator_decisions(issue_id, kind, ref);
+      CREATE TABLE IF NOT EXISTS question_handovers (
+        question_id TEXT PRIMARY KEY REFERENCES questions(id) ON DELETE CASCADE,
+        category TEXT NOT NULL,
+        recommended TEXT NOT NULL,
+        reason TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+    `,
+  },
 ];

@@ -13,6 +13,8 @@ export interface SourceIssue {
   /** The issue type GitHub reports, when the owner defines types; null when none is set. */
   type?: string | null;
   updatedAt: string;
+  /** The login of the person who opened the issue, when the source says; null when it does not. */
+  author?: string | null;
   /** When the issue was closed, when the source says; a failure before it is not a recurrence of the repair. */
   closedAt?: string | null;
 }

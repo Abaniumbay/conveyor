@@ -30,6 +30,8 @@ export interface CommandResults {
   "finding.reclassify": { changed: boolean };
   "backlog.reorder": void;
   "backlog.move": void;
+  "decision.change": void;
+  "decision.withdraw": void;
   "steering.start": string;
   "account.create": { id: string; username: string; role: "superuser" | "user"; avatar: string };
   "account.setPassword": void;

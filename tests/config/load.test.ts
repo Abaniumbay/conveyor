@@ -925,6 +925,22 @@ repositories:
     expect((await load("    recovery: { enabled: true }")).web.steering?.recovery).toMatchObject({ enabled: true, windowMs: 1_800_000 });
   });
 
+  test("decide takes questions, dependencyUpdates and minPackageAge, all off by default", async () => {
+    const decide = async (block: string) => (await load(`    recovery: { enabled: true${block} }`)).web.steering?.recovery?.decide;
+    expect(await decide("")).toBeUndefined();
+    expect(await decide(", decide: {}")).toEqual({ questions: false, dependencyUpdates: "none", minPackageAgeMs: 259_200_000 });
+    expect(await decide(", decide: { questions: true, dependencyUpdates: minor, minPackageAge: 3d }")).toEqual({ questions: true, dependencyUpdates: "minor", minPackageAgeMs: 259_200_000 });
+    expect((await decide(", decide: { dependencyUpdates: patch, minPackageAge: 1h }"))).toMatchObject({ dependencyUpdates: "patch", minPackageAgeMs: 3_600_000 });
+  });
+
+  test("decide refuses other values and unknown keys, naming the setting", async () => {
+    const decide = (block: string) => load(`    recovery: { enabled: true, decide: { ${block} } }`);
+    await expect(decide("dependencyUpdates: major")).rejects.toThrow(/web\.steering\.recovery\.decide\.dependencyUpdates/);
+    await expect(decide("minPackageAge: soon")).rejects.toThrow(/web\.steering\.recovery\.decide\.minPackageAge/);
+    await expect(decide('questions: "yes"')).rejects.toThrow(/web\.steering\.recovery\.decide\.questions/);
+    await expect(decide("extra: 1")).rejects.toThrow(/web\.steering\.recovery\.decide.*extra/s);
+  });
+
   test("a fallback agent or tracking repository that is not configured is refused, naming the key", async () => {
     await expect(load("    recovery: { enabled: true, fallbackAgent: missing }")).rejects.toThrow(/web\.steering\.recovery\.fallbackAgent.*unknown agent "missing"/s);
     await expect(load("    recovery: { enabled: true, trackingRepository: owner/other }")).rejects.toThrow(/web\.steering\.recovery\.trackingRepository.*unknown repository "owner\/other"/s);

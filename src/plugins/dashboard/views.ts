@@ -28,7 +28,7 @@ import { summarizeTodos, type TodoItem } from "../../db/todos";
 import { itemDescription, testPlanOf } from "../../source/managed-sections";
 import { questionConfigurationError, questionOptions } from "../../questions";
 import { displayName, formatDuration, formatUsage } from "../../web/format";
-import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
+import type { ApprovalNeededViewModel, AwaitingSourceViewModel, DashboardPageSelection, DashboardViewModel, IndicatorViewModel, IssueActivityViewModel, IssueCardViewModel, IssueConversationViewModel, IssueDescriptionViewModel, IssueEvidenceViewModel, IssueJourneyViewModel, IssueRelationViewModel, IssueRunEventsViewModel, IssueStageBadgeViewModel, IssueTestPlanViewModel, IssueTodosViewModel, IssueTone, ManualGateViewModel, OperatorDecisionViewModel, QuestionViewModel, RunMachineViewModel, RecentActivityEventViewModel, RecentActivityType, RecentActivityViewModel, StageActorViewModel, StageColumnViewModel, SteeringViewModel, SystemStatusViewModel, WorkerLoadViewModel, WorkerPageViewModel, WorkerViewModel } from "../../web/types";
 import { workerWaitMissing } from "../../tasks/worker-wait";
 import { collectSystemStatus } from "./system-status";
 
@@ -666,6 +666,7 @@ export class DashboardViews {
       const issue = byId.get(question.issueId);
       if (!issue || !awaitsOwner(issue)) return [];
       const options = questionOptions(question.options);
+      const handover = this.#store.operatorDecisions().getHandover(question.id);
       return [{
         id: question.id,
         issueId: issue.id,
@@ -678,6 +679,7 @@ export class DashboardViews {
         options,
         allowFreeText: question.allowFreeText,
         answerError: questionConfigurationError(question.options, question.allowFreeText),
+        ...(handover ? { handover: { category: handover.category, recommended: handover.recommended, reason: handover.reason } } : {}),
       }];
     });
     const total = this.#store.costSummary();
@@ -809,7 +811,24 @@ export class DashboardViews {
           }
         : null,
       recent,
+      decisions: this.#operatorDecisions(),
     };
+  }
+
+  /** The decisions the Operator made for the owner, newest first, each with whether the owner can still change it. */
+  #operatorDecisions(): OperatorDecisionViewModel[] {
+    return this.#store.operatorDecisions().list().flatMap((decision) => {
+      const issue = this.#store.getIssue(decision.issueId);
+      if (!issue) return [];
+      const question = decision.kind === "answer" ? this.#store.getQuestion(decision.ref) : null;
+      return [{
+        id: decision.id, kind: decision.kind, issueId: issue.id, repository: issue.repositoryId, issueNumber: issue.sourceNumber, issueTitle: issue.title,
+        subject: decision.subject, choice: decision.choice, reason: decision.reason,
+        options: question ? questionOptions(question.options).map((option) => option.id) : [],
+        state: decision.state, createdAt: decision.createdAt,
+        changeable: decision.state === "decided" && !this.#store.hasMergedPullRequest(issue.id),
+      }];
+    });
   }
 
   /** One page of the Recent view, for the browser application. */
