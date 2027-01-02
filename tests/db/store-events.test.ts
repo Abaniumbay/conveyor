@@ -276,6 +276,20 @@ describe("run, conversation and review events", () => {
     expect(types(() => { decisions.recordHandover(handover); })).toEqual(["operator.questionHandedOver"]);
     expect(types(() => { decisions.recordHandover(handover); })).toEqual([]);
   });
+  test("operator groups record an event when created or joined and none when unchanged", async () => {
+    const { store, during, types } = await world();
+    const other = "github:owner/my-app#2";
+    store.upsertIssue({ id: other, repositoryId: "repo", sourceNumber: 2, sourceUrl: "https://example.com/2", title: "T2", body: "B", sourceState: "open", labels: ["conveyor"], sourceUpdatedAt: "2026-10-17T00:00:00Z" });
+    store.openQuestion({ issueId: ISSUE, runId: null, prompt: "Which track?", reason: "r", options: ["stable", "beta"] });
+    store.openQuestion({ issueId: other, runId: null, prompt: "Which track?", reason: "r", options: ["stable", "beta"] });
+    const groups = store.operatorGroups();
+    const input = { cause: "README unreadable", at: "2026-10-17T00:00:00Z", id: () => "g1" };
+    const created = during(() => { groups.join({ ...input, issueIds: [ISSUE] }); });
+    expect(created.map((event) => event.type)).toEqual(["operator.groupCreated", "operator.groupMemberAdded"]);
+    expect(JSON.stringify(created.map((event) => event.payload))).not.toContain("README");
+    expect(types(() => { groups.join({ ...input, groupId: "g1", issueIds: [other] }); })).toEqual(["operator.groupMemberAdded"]);
+    expect(types(() => { groups.join({ ...input, groupId: "g1", issueIds: [other] }); })).toEqual([]);
+  });
   test("an unchanged board approval requirement records nothing", async () => {
     const { store, types } = await world();
     const gates = new ManualGateApprovals(store.sqlite());

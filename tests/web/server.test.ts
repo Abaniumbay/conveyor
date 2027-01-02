@@ -1629,6 +1629,39 @@ describe("dashboard commands", () => {
     }
   });
 
+  test("group answer and group retry routes dispatch the commands and return one result per item", async () => {
+    const results = [{ itemId: "a", title: "A", status: "answered", message: "Answered." }, { itemId: "b", title: "B", status: "open", message: "Not an option." }];
+    const given: unknown[][] = [];
+    const { handler, auth, events } = setup({
+      answerGroup: (...args: unknown[]) => { given.push(["answer", ...args]); return { groupId: "g1", cause: "c", results }; },
+      retryGroup: (...args: unknown[]) => { given.push(["retry", ...args]); return { groupId: "g1", cause: "c", results }; },
+    });
+    const { cookie } = await login(handler);
+    const csrf = auth.getSession(cookie)!.csrfToken;
+    const post = (path: string, fields: Record<string, string>, as = cookie, token = csrf) => handler(new Request(`http://localhost${path}`, {
+      method: "POST", headers: { cookie: as, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+      body: new URLSearchParams({ ...fields, csrf: token }),
+    }));
+    const accepted = () => events.read({ type: "command.accepted" }).map((event) => event.payload);
+
+    const answered = await post("/groups/g1/answer", { answer: "beta" });
+    expect(answered.status).toBe(200);
+    expect(await answered.json()).toMatchObject({ ok: true, results });
+    const retried = await post("/groups/g1/retry", { note: "README is readable again" });
+    expect(retried.status).toBe(200);
+    expect(await retried.json()).toMatchObject({ ok: true, results });
+    expect(given).toEqual([["answer", "g1", "beta", "operator"], ["retry", "g1", "README is readable again", "operator"]]);
+    expect(accepted()).toEqual([{ command: "group.answer" }, { command: "group.retry" }]);
+
+    expect((await post("/groups/g1/answer", { answer: "  " })).status).toBe(400);
+    const member = auth.createSession({ id: "member", username: "member", role: "user", avatar: "🦊", sessionVersion: 1 })!;
+    const asMember = member.cookie.split(";", 1)[0]!;
+    expect((await post("/groups/g1/answer", { answer: "beta" }, asMember, member.csrfToken)).status).toBe(403);
+    expect((await post("/groups/g1/retry", { note: "" }, asMember, member.csrfToken)).status).toBe(403);
+    expect(given).toHaveLength(2);
+    expect(accepted()).toHaveLength(2);
+  });
+
   test("a command refused by the bus is recorded and answered with its status", async () => {
     const { handler, auth, events } = setup();
     const { cookie } = await login(handler);

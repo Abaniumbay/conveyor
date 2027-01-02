@@ -62,6 +62,7 @@ import { JsonlEventSink, SinkRunner, type EventSink } from "../events/sinks";
 import { isEventOf, type EventPayload, type EventType, type StoredEvent } from "../events/catalogue";
 import { withEventContext } from "../events/context";
 import { HARNESS_LOGIN_TOPIC, type WaitKind } from "../events/topics";
+import { OperatorGroupActions } from "./operator-groups";
 import { metadataLabels, QuestionAnswers } from "./question-answers";
 import { Admission } from "./admission";
 import { latestStopReason } from "./item-history";
@@ -296,6 +297,7 @@ export class ConveyorService {
   readonly #mcp: McpGrants;
   /** Steering runs, scheduled Operator checks and stop summaries. */
   readonly #steering: Steering;
+  readonly #groups: OperatorGroupActions;
   readonly #diskSnapshot: DiskSnapshot | null;
   readonly #gates: Pick<GateRuntime, "evaluate"> | null;
   readonly #home: string;
@@ -467,6 +469,12 @@ export class ConveyorService {
       timerFired: () => this.#timerFired("wake"),
     });
     this.#setUpStopChoices(config, store);
+    this.#groups = new OperatorGroupActions({
+      config, store,
+      answer: (questionId, answer, actor) => this.answerQuestion(questionId, answer, actor),
+      retry: (issueId, note, actor, expectedStopId) => this.#intervening(issueId, () => this.#retries.retry(issueId, note, actor, false, undefined, { expectedStopId })),
+      personIntervening: (issueId) => (this.#interventions.get(issueId) ?? 0) > 0,
+    });
     this.#steering = new Steering({
       config, clock: implementations.clock ?? systemClock,
       store,
@@ -488,6 +496,7 @@ export class ConveyorService {
       reorderBacklog: (issueId, direction) => this.reorderBacklog(issueId, direction),
       moveBacklogIssue: (issueId, beforeIssueId) => this.moveBacklogIssue(issueId, beforeIssueId),
       itemFields: (issueId) => this.itemFields(issueId),
+      groups: this.#groups,
     });
     this.#decisionChanges = new OperatorDecisionChanges({
       config, store, source: (repositoryId) => this.executionSource(repositoryId),
@@ -1133,6 +1142,8 @@ export class ConveyorService {
     commands.handle("repository.resume", (input) => this.resumeRepository(input.repositoryId));
     commands.handle("item.postMessage", (input, actor) => this.postIssueMessage(input.issueId, input.message, actor.name));
     commands.handle("question.answer", (input, actor) => this.answerQuestion(input.questionId, input.answer, actor.name));
+    commands.handle("group.answer", (input, actor) => this.#groups.answer(input.groupId, input.answer, actor.name));
+    commands.handle("group.retry", (input, actor) => this.#groups.retry(input.groupId, input.note, actor.name));
     commands.handle("gate.approve", (input, actor) => this.approveManualGate(input.issueId, input.stageId, input.gateId, account(actor), input.headSha));
     commands.handle("gate.setItemApproval", async (input) => ({ changed: await this.setBoardApprovalRequirement(input.issueId, input.stageId, input.required) }));
     commands.handle("finding.dismiss", (input, actor) => this.dismissFinding(input.issueId, input.findingId, input.reason, actor.name));

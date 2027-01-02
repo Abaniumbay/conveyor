@@ -55,7 +55,7 @@ export type RunLogStore = Pick<ConveyorStore,
 /** Agent questions, their answers and the item conversation. */
 export type ConversationStore = Pick<ConveyorStore,
   | "openQuestion" | "answerQuestion" | "recordQuestionAnswer" | "recordQuestionAnswerWithConversation" | "completeQuestionAnswer"
-  | "getQuestion" | "getQuestionForRun" | "listOpenQuestions" | "getOpenQuestionForIssue" | "listAnsweredQuestionsForStage" | "hasQuestionForIssue"
+  | "getQuestion" | "getQuestionForRun" | "listOpenQuestions" | "getOpenQuestionForIssue" | "operatorGroups" | "listAnsweredQuestionsForStage" | "hasQuestionForIssue"
   | "appendConversationMessage" | "latestConversationMessageIds" | "listConversationMessages"
 >;
 

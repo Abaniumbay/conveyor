@@ -19,6 +19,7 @@ import { conveyorToolGuidance } from "../mcp/guidance";
 import { scheduledQuestionAnswerEvidence } from "../questions";
 import type { ItemReader } from "../source/types";
 import type { TaskDeps } from "../tasks/deps";
+import type { OperatorGroupActions } from "./operator-groups";
 import { criteriaOf } from "../tasks/item";
 import { latestStopReason } from "./item-history";
 import type { ScheduledRetryCheck } from "./retry";
@@ -116,6 +117,8 @@ export interface SteeringDeps {
   reorderBacklog: (issueId: string, direction: "up" | "down") => void;
   moveBacklogIssue: (issueId: string, beforeIssueId: string | null) => void;
   itemFields: (issueId: string) => LogFields;
+  /** Reads and groups the open questions and stops that share a cause. */
+  groups?: Pick<OperatorGroupActions, "openCauses" | "group">;
 }
 
 /** Steering runs, scheduled Operator checks, stop summaries and the Operator's tools. */
@@ -243,13 +246,19 @@ export class Steering {
   /** The Operator tools a steering grant's run may use; a scheduled check's are limited to its targets. */
   operatorTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined): NonNullable<TaskDeps["operator"]> {
     const scheduled = this.#scheduledChecks.has(runId);
-    const base = this.#baseTools(runId, stopExplanation, scheduled);
-    return this.#recovery?.has(runId) ? this.#recovery.tools(runId, base) : base;
+    const recovering = this.#recovery?.has(runId) ?? false;
+    const base = this.#baseTools(runId, stopExplanation, scheduled, !recovering && !stopExplanation);
+    return recovering ? this.#recovery!.tools(runId, base) : base;
   }
 
-  #baseTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined, scheduled: boolean): NonNullable<TaskDeps["operator"]> {
+  #baseTools(runId: string, stopExplanation: { itemId: string; stopId: string } | undefined, scheduled: boolean, mayGroup: boolean): NonNullable<TaskDeps["operator"]> {
     return {
       scheduled,
+      // Only an owner-started or scheduled steering run groups; a run bound to one item (recovery, gate, stop explanation) does not.
+      ...(mayGroup && this.#deps.groups ? { groups: {
+        openCauses: () => this.#deps.groups!.openCauses(),
+        group: (input: { cause: string; itemIds: string[]; groupId?: string | undefined }) => this.#deps.groups!.group(input, (reference: string) => this.#itemsForReference(reference)),
+      } } : {}),
       ...(stopExplanation ? { stopExplanation } : {}),
       board: () => this.#board(),
       findItem: (reference) => this.#findItem(reference),

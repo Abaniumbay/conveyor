@@ -1930,4 +1930,26 @@ export const migrations: readonly Migration[] = [
       );
     `,
   },
+  {
+    version: 87,
+    sql: `
+      -- Open questions and stops the Operator found to share one cause, shown to the owner as one entry. An item is in at most one group;
+      -- a member is the item's open question or its current stop, and leaves when that is no longer open. last_result is what the owner's
+      -- last answer or retry of the group did for that item.
+      CREATE TABLE IF NOT EXISTS operator_groups (
+        id TEXT PRIMARY KEY,
+        cause TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS operator_group_members (
+        issue_id TEXT PRIMARY KEY REFERENCES issues(id) ON DELETE CASCADE,
+        group_id TEXT NOT NULL REFERENCES operator_groups(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        last_result TEXT
+      );
+      CREATE INDEX IF NOT EXISTS operator_group_members_group ON operator_group_members(group_id, position);
+    `,
+  },
 ];
