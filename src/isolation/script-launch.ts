@@ -12,6 +12,7 @@ import { assertDockerIdentityMapped, CONTAINER_WORKSPACE, createPod, podName, re
 import { startContainerNetwork } from "./container-network";
 import { hostPlatform, prepareImage, type ContainerEngine } from "./image-preparation";
 import { prepareCacheVolume } from "./package-cache";
+import { assertOwnGitMetadata, linkedGitPaths } from "./toolchain-paths";
 import { serviceValues, startPodServices, type PodService } from "./pod-services";
 import type { EgressInput } from "./run-network";
 
@@ -170,6 +171,8 @@ async function makeMemoryCapture(engine: ContainerEngine, folder: string): Promi
  */
 async function startContainer(job: ContainerScriptJob, release: () => Promise<void>): Promise<ConfinedScript> {
   const { folder, runtime, image, cache, user, graceMs, signal } = job;
+  // A linked worktree's `.git` names metadata outside the folder: refuse one that is not its own before anything starts.
+  assertOwnGitMetadata(folder);
   await prepareImage({ engine: runtime.engine, ...image });
   const executable = Bun.which(runtime.engine, { PATH: process.env.PATH ?? "" });
   if (executable === null) throw new Error(`container engine ${runtime.engine} is not installed: install ${runtime.engine} and make it available on PATH`);
@@ -185,12 +188,14 @@ async function startContainer(job: ContainerScriptJob, release: () => Promise<vo
   const scriptTarget = job.script.startsWith(`${folder}/`)
     ? path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, job.script))
     : `${CONTAINER_SCRIPT_FOLDER}/${path.basename(job.script)}`;
+  const git = linkedGitPaths(folder);
   const mounts: (ContainerMount | ContainerVolume)[] = [
     { source: folder, target: CONTAINER_WORKSPACE, readOnly: false },
     { source: job.script, target: scriptTarget, readOnly: true },
     { source: job.directories.home, target: CONTAINER_HOME, readOnly: false },
     { source: job.directories.scratch, target: CONTAINER_SCRATCH, readOnly: false },
     ...job.grants.filter((grant) => grant.target !== scriptTarget),
+    ...[...git.directories, ...git.files].map((location) => ({ source: location, target: location, readOnly: true })),
     ...(cache ? [cache] : []),
     ...job.hidden.map((location) => ({ source: "/dev/null", target: path.posix.join(CONTAINER_WORKSPACE, path.relative(folder, location)), readOnly: true })),
   ];

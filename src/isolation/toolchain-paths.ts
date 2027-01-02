@@ -139,3 +139,39 @@ export function linkedGitPaths(workspace: string): { directories: string[]; file
     return none;
   }
 }
+
+/**
+ * For a script step: the working folder's `.git`, when it is a file, must name this worktree's own metadata,
+ * `<repository>/worktrees/<name>`, which points back at that `.git` file and whose `commondir` is that repository.
+ * Otherwise a changed file could expose another host folder. Throws a setup failure; a folder whose `.git` is a
+ * directory, or that has none, is not a linked worktree and passes.
+ */
+export function assertOwnGitMetadata(workspace: string): void {
+  const dotGit = path.join(workspace, ".git");
+  let isFile = false;
+  try {
+    isFile = statSync(dotGit).isFile();
+  } catch {
+    return;
+  }
+  if (!isFile) return;
+  const refuse = (why: string): never => {
+    throw new Error(`the worktree's Git metadata is not its own (${why}): ${dotGit}`);
+  };
+  const match = /^gitdir:\s*(.+)\s*$/m.exec(readFileSync(dotGit, "utf8"));
+  if (!match?.[1]) return refuse("its .git file names no git dir");
+  try {
+    const gitDir = resolveFilesystemPath(path.resolve(workspace, match[1]));
+    const repository = path.dirname(path.dirname(gitDir));
+    if (path.basename(path.dirname(gitDir)) !== "worktrees") return refuse("the git dir is not a linked worktree's");
+    const back = path.resolve(gitDir, readFileSync(path.join(gitDir, "gitdir"), "utf8").trim());
+    if (resolveFilesystemPath(back) !== resolveFilesystemPath(dotGit)) return refuse("the git dir does not point back at this folder");
+    const common = path.join(gitDir, "commondir");
+    if (existsSync(common) && resolveFilesystemPath(path.resolve(gitDir, readFileSync(common, "utf8").trim())) !== repository) {
+      return refuse("its commondir names another repository");
+    }
+  } catch (error) {
+    if (error instanceof Error && error.message.startsWith("the worktree's Git metadata")) throw error;
+    return refuse("it cannot be read");
+  }
+}

@@ -141,6 +141,7 @@ describe("the test steps of the Check workflow", () => {
       "tests/isolation/coordinator-runs-real.test.ts",
       "tests/isolation/memory-capture-real.test.ts",
       "tests/isolation/pod-userns-real.test.ts",
+      "tests/isolation/script-git-real.test.ts",
       "tests/support/container-engine.test.ts",
       "tests/tasks/script-container-real.test.ts",
       "tests/worker/out-of-memory-real.test.ts",
@@ -148,6 +149,11 @@ describe("the test steps of the Check workflow", () => {
       "tests/worker/preflight-real.test.ts",
     ]);
     expect(new Set(command!.selections).size).toBe(command!.selections.length);
+    // The test image provides git, for the Git tests of a script step, and the job checks it runs there.
+    const image = (job.steps ?? []).find((one) => one.name === "Provide the test image");
+    expect(image?.run).toMatch(/install -m 0755 \/usr\/bin\/git /);
+    expect(image?.run).toMatch(/ldd \/usr\/bin\/git/);
+    expect(image?.run).toMatch(/podman run --rm --pull never conveyor-test-busybox:local git --version/);
   });
 
   test("AC-9.1: no job's time budget was raised", async () => {
