@@ -268,13 +268,13 @@ describe("CodeHost contract: GitHub", () => {
     await host.setChangeChecklist({ address: "owner/repo", id: "github:owner/repo#pr-8", markdown: "- [x] A <!-- conveyor:criterion:a -->" });
     expect(transport.requests[1]).toMatchObject({
       method: "PATCH", path: "repos/owner/repo/pulls/8",
-      body: { body: "Human intro\n\n<!-- conveyor:acceptance-criteria:start -->\n- [x] A <!-- conveyor:criterion:a -->\n<!-- conveyor:acceptance-criteria:end -->\n" },
+      body: { body: "Human intro\n\n<details>\n<summary>Acceptance criteria</summary>\n\n<!-- conveyor:acceptance-criteria:start -->\n- [x] A <!-- conveyor:criterion:a -->\n<!-- conveyor:acceptance-criteria:end -->\n\n</details>\n" },
     });
   });
 
   test("setChangeDescription returns the updated change and skips a repeated provider update", async () => {
     const body = "Closes #8\n\n<!-- conveyor:acceptance-criteria:start -->\n- [ ] A\n<!-- conveyor:acceptance-criteria:end -->\nHuman footer";
-    const updated = "Closes #8\n<!-- conveyor:description:start -->\nExplains the change\n<!-- conveyor:description:end -->\n\n<!-- conveyor:acceptance-criteria:start -->\n- [ ] A\n<!-- conveyor:acceptance-criteria:end -->\nHuman footer";
+    const updated = "Closes #8\n<!-- conveyor:description:start -->\nExplains the change\n<!-- conveyor:description:end -->\n\n<details>\n<summary>Acceptance criteria</summary>\n\n<!-- conveyor:acceptance-criteria:start -->\n- [ ] A\n<!-- conveyor:acceptance-criteria:end -->\n\n</details>\nHuman footer";
     const transport = new FakeTransport([{ ...pull(8), body }, { ...pull(8), body: updated }, { ...pull(8), body: updated }, { ...pull(8), body: updated }, { ...pull(8), body: updated }]);
     const host = new GitHubCodeHost(new GitHubAdapter(transport, "conveyor"));
     const result = await host.setChangeDescription({ address: "owner/repo", id: "github:owner/repo#pr-8", markdown: "Explains the change" });

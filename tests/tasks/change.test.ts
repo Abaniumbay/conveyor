@@ -8,7 +8,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { parseManagedSections, renderTestPlanSection, upsertManagedSection } from "../../src/source/managed-sections";
+import { formatAcceptanceCriteria, parseManagedSections, renderTestPlanSection, upsertManagedSection } from "../../src/source/managed-sections";
 import { dispatchTool } from "../../src/tasks/dispatch";
 import { loadConfig } from "../../src/config/load";
 import { PLUGINS } from "../../src/plugins";
@@ -16,6 +16,7 @@ import { referenceConfigEntrypoint } from "../config/reference-fixture";
 import type { ChangeDelivery, ChangeRequest, CodeHost, MergeChangeResult, ReviewArtifact, ReviewThreadState } from "../../src/codehost/types";
 import { ConveyorStore } from "../../src/db/store";
 import { ExecutionStore } from "../../src/db/journal";
+import { projectedChecklist } from "../../src/tasks/change-criteria";
 import { findingsView } from "../../src/tasks/change-findings";
 import type { ReleaseVersion } from "../../src/db/release-lookups";
 import { ItemTodos } from "../../src/db/todos";
@@ -2636,7 +2637,8 @@ describe("bounded review history in the stage context", () => {
     const failed = await gate("change.findingsResolved", w, change) as Fail;
     expect(failed.status).toBe("fail");
     expect(failed.message).toStartWith("1 review finding is still open:");
-    expect(failed.message).toContain(`- ${open.id} (a.ts:3) by reviewer`);
+    expect(failed.message).toContain("- a.ts:3 by reviewer");
+    expect((failed as { details?: unknown }).details).toEqual({ blockers: [open.id] });
     expect(failed).toEqual(await gate("change.findingsResolved", w, { ...loaded, findings: findingsView(w.deps) }) as Fail);
   });
 
@@ -2664,7 +2666,7 @@ describe("bounded review history in the stage context", () => {
     expect(change.findings.map((f) => f.state)).toEqual(["open"]);
     const failed = await gate("change.findingsResolved", w, change) as Fail;
     expect(failed.status).toBe("fail");
-    expect(failed.message).toContain(change.findings[0]!.id);
+    expect((failed as { details?: unknown }).details).toEqual({ blockers: [change.findings[0]!.id] });
   });
 
   test("an unresolved counted thread blocks the thread gate from the persisted context among many settled ones", async () => {
@@ -3693,5 +3695,34 @@ describe("recordCriterionTests todo reminder", () => {
     expect(await record(w, "build")).toHaveProperty("todoReminder");
     expect(todos.get("i1")).toEqual(before);
     expect(changed()).toBe(events);
+  });
+});
+
+describe("the pull request checklist layout", () => {
+  test("the checklist is read in the new and the old pull request layout", async () => {
+    const list = formatAcceptanceCriteria([{ id: "AC-1", text: "A", completed: true }, { id: "AC-2", text: "B" }]);
+    const criteria = `<!-- conveyor:acceptance-criteria:start -->\n${list}\n<!-- conveyor:acceptance-criteria:end -->\n`;
+    const description = "<!-- conveyor:description:start -->\nText\n<!-- conveyor:description:end -->\n";
+    const old = `Closes #8\n${description}\n${criteria}`;
+    const current = `Closes #8\n${description}\n<details>\n<summary>Acceptance criteria</summary>\n\n${criteria}\n</details>\n`;
+    for (const body of [old, current]) {
+      const { checked, error } = projectedChecklist(body);
+      expect(error).toBeNull();
+      expect([...checked]).toEqual([["AC-1", true], ["AC-2", false]]);
+    }
+    let stored = old;
+    const transport: GitHubTransport = {
+      async request<T>(request: GitHubTransportRequest): Promise<T> {
+        if (request.method === "PATCH") stored = (request.body as { body: string }).body;
+        return { number: 8, body: stored } as T;
+      },
+    };
+    await new GitHubAdapter(transport, "conveyor").setPullRequestChecklist("o/r", 8, formatAcceptanceCriteria([{ id: "AC-1", text: "A", completed: true }, { id: "AC-2", text: "B", completed: true }]));
+    const parsed = parseManagedSections(stored);
+    expect(parsed.sections["acceptance-criteria"]).toBeDefined();
+    expect(parsed.sections.description).toBe("Text");
+    expect(stored.split("conveyor:acceptance-criteria:start").length - 1).toBe(1);
+    expect(stored.split("conveyor:description:start").length - 1).toBe(1);
+    expect(projectedChecklist(stored).checked.get("AC-2")).toBe(true);
   });
 });
