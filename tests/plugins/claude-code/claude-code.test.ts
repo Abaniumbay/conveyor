@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { defaultRunVariables } from "../../../src/isolation/run-environment";
-import { hostAgentBackend } from "../../support/host-agent-backend";
+import { hostAgentBackend, onHost } from "../../support/host-agent-backend";
 import type { ExecutionBackend } from "../../../src/execution/types";
 import { ClaudeCodeRunnerError, claudeArguments, claudeSchema, clearClaudeCodeHome, runClaudeCode as realRunClaudeCode, type ClaudeCodeRunInput } from "../../../src/plugins/claude-code/claude-code";
-import { onHost } from "../../support/host-agent-backend";
 import { shortTemporaryDirectory } from "../../support/short-temporary-directory";
 import { until as waitUntil } from "../../support/wait";
 
@@ -107,20 +106,22 @@ describe("claude code runner", () => {
   test("subagents: the prepared job is the same on as off; the setting reaches the launch arguments", async () => {
     for (const variant of [{ network: false }, { sandbox: "workspace-write" as const, network: true }]) {
       const jobs: Parameters<ExecutionBackend["agent"]>[0][] = [];
-      const recording: ExecutionBackend = { ...hostAgentBackend, agent: (job) => { jobs.push(job); return hostAgentBackend.agent(job); } };
-      const run = await runnable(`#!/bin/sh\ncat > /dev/null\necho "$@" > "$0.args.$$"\n${successfulResult.replace(/'/g, "'\\''").replace(/^/, "echo '")}'\n`);
-      const argumentsOf = async () => (await Promise.all((await (await import("node:fs/promises")).readdir(path.dirname(run.command))).filter((file) => file.includes(".args.")).map((file) => readFile(path.join(path.dirname(run.command), file), "utf8")))).sort();
+      const environments: Record<string, string>[] = [];
+      const recording: ExecutionBackend = { ...hostAgentBackend, agent: (job) => { jobs.push(job); return hostAgentBackend.agent({ ...job, launch: async (context) => { const launch = await job.launch(context); environments.push(launch.environment); return launch; } }); } };
+      const run = await runnable(`#!/bin/sh\ncat > /dev/null\necho "$@" > "$0.args"\n${successfulResult.replace(/'/g, "'\\''").replace(/^/, "echo '")}'\n`);
+      const launched = () => readFile(`${run.command}.args`, "utf8");
       await run.run({}, { ...variant, execution: recording });
-      const [offArguments] = await argumentsOf();
-      await rm(path.join(path.dirname(run.command), (await (await import("node:fs/promises")).readdir(path.dirname(run.command))).find((file) => file.includes(".args."))!));
+      const offArguments = await launched();
       await run.run({}, { ...variant, execution: recording, config: { subagents: true } });
-      const [onArguments] = await argumentsOf();
+      const onArguments = await launched();
       expect(offArguments).not.toContain("Agent");
       expect(onArguments).toContain("Agent");
       const [off, on] = jobs;
       const stable = (value: unknown) => JSON.parse(JSON.stringify(value).replaceAll(/conveyor-run-\w+/g, "conveyor-run-X"));
       expect(stable(on!.filesystem)).toEqual(stable(off!.filesystem));
       expect(stable(on!.network)).toEqual(stable(off!.network));
+      const withoutRandom = (environment: Record<string, string>) => stable({ ...environment, ANTHROPIC_BASE_URL: "", CLAUDE_CODE_OAUTH_TOKEN: "" });
+      expect(withoutRandom(environments[1]!)).toEqual(withoutRandom(environments[0]!));
       expect(on!.directory).toBe(off!.directory);
       expect(on!.container).toEqual(off!.container);
       expect(on!.stopDescendants).toBe(off!.stopDescendants);
