@@ -180,6 +180,20 @@ echo '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-i
     });
   });
 
+  test("a failed run is a login failure only for Claude Code's login wording; usage limits and other errors keep their kind", async () => {
+    const failing = (text: string) => `#!/bin/sh
+cat > /dev/null
+echo '{"type":"result","subtype":"error","is_error":true,"session_id":"s","result":"${text}"}'
+exit 1
+`;
+    const kindOf = async (text: string) => (await (await runnable(failing(text))).run().catch((caught) => caught));
+    const login = await kindOf("OAuth session expired and could not be refreshed");
+    expect(login).toMatchObject({ kind: "login" });
+    expect(login.message).toContain("Claude Code login");
+    expect(await kindOf("Something else broke")).toMatchObject({ kind: "process" });
+    expect(await kindOf("You have hit your usage limit")).toMatchObject({ kind: "usage-limit" });
+  });
+
   test("AC-14.4: the run envelope carries the stop explanation", async () => {
     const explanation = { cause: "The database migration needs a decision.", options: [
   { label: "Use the old table", description: "Keeps the old schema.", recommended: true, recommendedReason: "Smallest change." },
