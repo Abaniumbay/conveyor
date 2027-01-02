@@ -1,5 +1,0 @@
----
-section: Added
----
-
-The Operator's recovery run can carry out four safe steps itself, each checked by Conveyor with the code host or CI provider and limited to once per stop for the same target: rerun the failed jobs of a failed deployment (`operator.requestDeployRerun`, for a deploy check with a `workflow`), start a required check that never ran on the current head through a trigger the CI configuration already has (`operator.startCheck`), update a branch that is behind its base when it has no conflict (`operator.updateBranch`), and ask for a new review when the head moved after the reviewed commit (`operator.requestReview`). A stop explanation may offer these steps as options (`rerun-deploy`, `start-check`, `update-branch`, `re-review`); with `web.steering.recovery.enabled`, Conveyor carries out a recommended one itself. `operator.getFailureLog` called with only the item returns the logs of the failed deployment run's failed jobs. The recovery prompt no longer says the Operator can never deploy: it may rerun a failed deployment and nothing more.
