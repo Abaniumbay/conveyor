@@ -7,6 +7,7 @@ import path from "node:path";
 
 import type { ConveyorConfig } from "../../src/config/load";
 import { ConveyorStore } from "../../src/db/store";
+import { log, type LogRecord } from "../../src/log/logger";
 import type { Harness, HarnessRunInput } from "../../src/harness/types";
 import { codexProfile } from "../../src/plugins/codex/profile";
 import { ClaudeCodeRunnerError } from "../../src/plugins/claude-code/claude-code";
@@ -80,7 +81,7 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
       other: { folder: path.join(root, "other-folder"), pipeline: "other" },
     },
     pipelines: {
-      repo: { stages: [{ id: "implementation", actions: [], settings: {} }, { id: "review", actions: [], settings: {} }] },
+      repo: { stages: [{ id: "implementation", actions: [], settings: {} }, { id: "review", name: "Code review", actions: [], settings: {} }, { id: "ci-gate", actions: [], settings: {} }] },
       other: { stages: [{ id: "implementation", actions: [], settings: {} }] },
     },
     web: { listen: "127.0.0.1:4310" },
@@ -136,10 +137,10 @@ async function world(options: { sessionResume?: boolean; noWorkspace?: boolean; 
     },
   } as unknown as TaskDeps;
   const context = { run: { stage: "implementation", attempt: 1, feedback: null, taskInstanceId: "implement" } } as unknown as Partial<TaskContext>;
-  const run = (resumed: boolean, config: unknown = { agent: "kaveh" }) =>
+  const run = (resumed: boolean, config: unknown = { agent: "kaveh" }, stage = "implementation") =>
     runTask(registry.require("agent.run"), {
       context, deps, config,
-      instance: { id: "implement", stage: "implementation", idempotencyKey: "key-1", resumed },
+      instance: { id: "implement", stage, idempotencyKey: "key-1", resumed },
     });
   return { store, run, context, deps, config, calls, otherCalls, logins, leases, controller, managerCalls, root, setBehaviour: (b: Behaviour) => { behaviour = b; } };
 }
@@ -175,7 +176,54 @@ describe("agent.run", () => {
     expect(w.calls[1]!.prompt).not.toContain("tools.mcp__conveyor__workspace_push");
     expect(w.leases[1]!.allowedTools).toEqual(["conversation.get"]);
     const notes = w.store.listConversationMessages("i1", 100).filter((message) => message.actorName === "Conveyor").map((message) => message.message);
-    expect(notes).toEqual(["Kaveh could not run (Claude usage limit reached); Shirin takes this implementation instead."]);
+    expect(notes).toEqual(["Kaveh could not run because it reached a usage limit, so Shirin takes over Implementation."]);
+  });
+
+  const conveyorNotes = (w: World) => w.store.listConversationMessages("i1", 100).filter((m) => m.actorName === "Conveyor").map((m) => m.message);
+
+  test("the hand-over message is one plain sentence and the error text goes to the log", async () => {
+    const raw = "Codex exited with code 1: 2026-12-22T00:34:59.079193Z ERROR codex_login::auth::manager: Failed to refresh token status=401\n2026-12-22T00:34:59.347212Z  WARN codex_mcp_startup: MCP server unavailable";
+    const records: LogRecord[] = [];
+    const sink = { write: (record: LogRecord) => { records.push(record); } };
+    const detach = log.attach(sink);
+    try {
+      for (const [stage, name] of [["ci-gate", "CI Gate"], ["review", "Code review"]] as const) {
+        const w = await world();
+        let calls = 0;
+        w.setBehaviour(() => { if (++calls === 1) throw Object.assign(new Error(raw), { kind: "process" }); return {}; });
+        await w.run(false, { agents: ["kaveh", "shirin"] }, stage);
+        const notes = conveyorNotes(w);
+        expect(notes).toEqual([`Kaveh could not run because its process exited with an error, so Shirin takes over ${name}.`]);
+        for (const leak of ["ERROR", "WARN", "2026-12-22", "exited with code", "\n"]) expect(notes[0]).not.toContain(leak);
+      }
+    } finally {
+      detach();
+    }
+    const logged = records.filter((record) => record.item === "i1" && JSON.stringify(record).includes("codex_mcp_startup"));
+    expect(logged).toHaveLength(2);
+    expect(JSON.stringify(logged[0])).toContain("Failed to refresh token");
+  });
+
+  test("each cause that hands the stage over is worded in plain words", async () => {
+    const cases: Array<[Error, boolean, string]> = [
+      [Object.assign(new Error("Claude usage limit reached\n2026-12-22T00:00:00Z WARN x"), { kind: "usage-limit" }), false, "it reached a usage limit"],
+      [Object.assign(new Error("OAuth session expired\n2026-12-22T00:00:00Z ERROR y"), { kind: "login" }), true, "its login expired or was refused"],
+      [Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" }), false, "its command could not be started"],
+    ];
+    const records: LogRecord[] = [];
+    const detach = log.attach({ write: (record: LogRecord) => { records.push(record); } });
+    for (const [error, otherHarness, cause] of cases) {
+      const w = await world({ otherHarness });
+      let calls = 0;
+      w.setBehaviour(() => { if (++calls === 1) throw error; return {}; });
+      records.length = 0;
+      await w.run(false, { agents: ["kaveh", "shirin"] });
+      expect(records.some((record) => record.item === "i1" && JSON.stringify(record).includes(error.message.split("\n")[0]!))).toBe(true);
+      const notes = conveyorNotes(w);
+      expect(notes).toEqual([`Kaveh could not run because ${cause}, so Shirin takes over Implementation.`]);
+      for (const leak of ["WARN", "ERROR", "2026", "ENOENT", "expired\n"]) expect(notes[0]).not.toContain(leak);
+    }
+    detach();
   });
 
   const loginError = () => Object.assign(new Error("OAuth session expired and could not be refreshed"), { kind: "login" });
@@ -189,7 +237,7 @@ describe("agent.run", () => {
     expect(w.logins.failed).toEqual([["codex", null]]);
     expect(w.otherCalls).toHaveLength(1);
     const messages = w.store.listConversationMessages("i1", 100).filter((m) => m.actorName === "Conveyor").map((m) => m.message);
-    expect(messages).toEqual(["Kaveh could not run (the codex login expired or was refused); Shirin takes this implementation instead."]);
+    expect(messages).toEqual(["Kaveh could not run because its login expired or was refused, so Shirin takes over Implementation."]);
   });
 
   test("with no agent left on a working harness a login failure waits, naming the harness, and never tries the same harness twice", async () => {
@@ -1369,6 +1417,35 @@ describe("agent.run", () => {
     expect(w.store.listConversationMessages("i1").at(-1)?.message).toBe(
       `Implementation stopped as ${status}.\n\n**Why:** ${reason}.\n\n**Summary:** No go.`,
     );
+  });
+
+  test("a stop keeps the line breaks of its reason and summary", async () => {
+    const w = await world();
+    const reason = "Two things stop this item.\n\n1. The login is refused.\n2. The deploy key is missing.\n\nChoose one option.";
+    w.setBehaviour(() => ({ outcome: "failure", status: "blocked", summary: "Done so far:\n- Tests written.\n- Code not pushed.", reason }));
+    await w.run(false);
+    const message = w.store.listConversationMessages("i1").at(-1)!.message;
+    expect(message).toStartWith("Implementation stopped as blocked.");
+    expect(message).toContain(reason);
+    expect(message).toContain("- Tests written.\n- Code not pushed.");
+  });
+
+  test("a long reason is shortened only after a complete sentence", async () => {
+    const reasonOf = async (reason: string) => {
+      const w = await world();
+      w.setBehaviour(() => ({ outcome: "failure", status: "blocked", summary: "No go", reason }));
+      await w.run(false);
+      return /\*\*Why:\*\* ([\s\S]*)\n\n\*\*Summary/.exec(w.store.listConversationMessages("i1").at(-1)!.message)![1]!;
+    };
+    const long = Array.from({ length: 40 }, (_, index) => `Step ${index + 1} failed for a reason that is stated here.`).join(" ");
+    const cut = await reasonOf(long);
+    expect(cut.length).toBeLessThan(long.length);
+    expect(long.startsWith(cut)).toBe(true);
+    expect(cut).toEndWith("here.");
+    expect(cut).not.toContain("…");
+    const firstSentence = `${"word ".repeat(130).trim()} end.`;
+    expect(await reasonOf(`${firstSentence} Then a short one.`)).toBe(firstSentence);
+    expect(await reasonOf("One short sentence.")).toBe("One short sentence.");
   });
 
   test("treats a shutdown-only control socket blocker as interrupted, but preserves a substantive blocker", async () => {

@@ -15,6 +15,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { pipelineStages, stageWithRole } from "../config/stage-roles";
+import { stageName } from "../config/stage-name";
 import { resolveRunAccess } from "../config/run-access";
 import { resolveMcpServers, type ResolvedMcpServer } from "../config/mcp-servers";
 import { agentRunVariables, commandVariables } from "../config/run-environment";
@@ -245,18 +246,20 @@ const run: TaskDefinition<RunConfig, unknown, Deps> = {
       } catch (error) {
         if (error instanceof NoWorkerError) return waitForWorker(error);
         if (errorKind(error) === "login" && type && !deps.signal?.aborted && (await deps.harnessLogin?.confirmed?.(type) ?? true)) {
+          log.warn("An agent could not run; the next one takes over", { item: deps.issueId, stage: instance.stage, agent: agentId, error: errorText(error) });
           blocked.push(type);
           const next = order.slice(index + 1).find(usable);
           deps.harnessLogin?.failed(type, next ? null : deps.issueId);
           if (!next) return loginWait(blocked);
           conveyorMessage(deps.store, deps.issueId, instance.stage, null,
-            `${agentActor(deps.config, agentId).name} could not run (the ${type} login expired or was refused); ${agentActor(deps.config, next).name} takes this ${instance.stage} instead.`);
+            handOver(deps, agentId, next, instance.stage, handOverCause(error)));
           continue;
         }
         const next = order[index + 1];
         if (!next || !canFallBack(error, deps)) throw asInfrastructure(error);
-        conveyorMessage(deps.store, deps.issueId, instance.stage, null,
-          `${agentActor(deps.config, agentId).name} could not run (${errorText(error)}); ${agentActor(deps.config, next).name} takes this ${instance.stage} instead.`);
+        // The harness's own output goes to the log, never to the conversation.
+        log.warn("An agent could not run; the next one takes over", { item: deps.issueId, stage: instance.stage, agent: agentId, error: errorText(error) });
+        conveyorMessage(deps.store, deps.issueId, instance.stage, null, handOver(deps, agentId, next, instance.stage, handOverCause(error)));
       }
     }
     // Every agent that could run is on a harness whose login fails: the item waits for the login, it does not fail.
@@ -350,8 +353,20 @@ function asInfrastructure(error: unknown): unknown {
 }
 
 function errorText(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error);
-  return message.length > 300 ? `${message.slice(0, 300)}…` : message;
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Why a harness could not run, in plain words. */
+function handOverCause(error: unknown): string {
+  const kind = errorKind(error);
+  if (kind === "usage-limit") return "it reached a usage limit";
+  if (kind === "login") return "its login expired or was refused";
+  if (kind === "process") return "its process exited with an error";
+  return "its command could not be started";
+}
+
+function handOver(deps: Deps, agentId: string, nextId: string, stageId: string, cause: string): string {
+  return `${agentActor(deps.config, agentId).name} could not run because ${cause}, so ${agentActor(deps.config, nextId).name} takes over ${stageName(deps.config, deps.repository.id, stageId)}.`;
 }
 
 /**
@@ -526,7 +541,7 @@ async function runAgent(
     finishRun(store, runId, interrupted ? "interrupted" : "succeeded", result);
     record.end({ interrupted });
     warnOnTokenUsage(store, deps.config, issue.id, stageId, runId, agentId, result.usage.inputTokens);
-    agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageId, result));
+    agentMessage(store, deps.config, issue.id, stageId, runId, agentId, producerConversationMessage(stageName(deps.config, deps.repository.id, stageId), result));
     return interrupted ? fail(result.stageResult.summary, { route: { stop: "interrupted" } }) : withReviewedHead(outcomeOf(deps, runIds, agentId, result, context), reviewedHead, deps);
   } catch (error) {
     // A run that no worker could take did not run: it is tried again, and has no record. Any other run's record names a memory kill in the error first, so the stored failure says it too.

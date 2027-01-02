@@ -199,7 +199,11 @@ export function renderStatusComment(input: StatusCommentInput): string {
     const evidence = criterion.evidence?.trim() ? ` — Evidence: ${text(criterion.evidence)}` : "";
     return `- [${criterion.passed ? "x" : " "}] ${text(criterion.text)}${evidence}`;
   });
-  lines.push("", ...section("Acceptance criteria", criteria));
+  // Closed by default: the summary above is what most readers need.
+  if (criteria.length > 0) {
+    const met = (input.acceptanceCriteria ?? []).filter((criterion) => criterion.passed).length;
+    lines.push("", "<details>", `<summary>Acceptance criteria (${met} of ${criteria.length} met)</summary>`, "", ...criteria, "", "</details>");
+  }
 
   const relationships: string[] = [];
   if (input.parent) relationships.push(`- Parent: ${issueReference(input.parent)}`);

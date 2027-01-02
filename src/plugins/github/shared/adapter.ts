@@ -10,6 +10,7 @@ import type { PullRequestReference, SourceEventActor, SourceIssue, SourceIssuePr
 import type { IssueFieldDataType, IssueFieldDefinition, ResolvedFieldValue } from "../../../source/item-metadata";
 import {
   parseManagedSections,
+  collapseAcceptanceCriteria,
   upsertManagedSection,
   type ManagedSectionName,
 } from "../../../source/managed-sections";
@@ -1595,7 +1596,7 @@ export class GitHubAdapter implements ItemSourceClient {
     const path = `repos/${address}/pulls/${pullRequestNumber}`;
     const current = await this.transport.request<GitHubPullRequest>({ method: "GET", path });
     const body = current.body ?? "";
-    const updated = upsertManagedSection(body, section, markdown, parseManagedSections(body).revision);
+    const updated = collapseAcceptanceCriteria(upsertManagedSection(body, section, markdown, parseManagedSections(body).revision));
     if (updated !== body) await this.transport.request<GitHubPullRequest>({ method: "PATCH", path, body: { body: updated } });
   }
 

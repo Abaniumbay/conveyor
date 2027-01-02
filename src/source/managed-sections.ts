@@ -188,6 +188,34 @@ export function followUpsFromBody(body: string): string[] {
   }
 }
 
+const CHECKLIST_SUMMARY = "<summary>Acceptance criteria</summary>";
+
+/** Where the criteria block of a pull request body starts: at its closing-by-default `<details>` wrapper when it has one. */
+function criteriaBlockStart(body: string): { at: number; wrapped: boolean } | undefined {
+  const start = /^[ \t]*<!-- conveyor:acceptance-criteria:start -->[ \t]*\r?$/m.exec(body);
+  if (!start) return undefined;
+  const wrapper = new RegExp(`<details>[ \\t]*\\r?\\n[ \\t]*${CHECKLIST_SUMMARY}[ \\t]*\\r?\\n(?:[ \\t]*\\r?\\n)*$`).exec(body.slice(0, start.index));
+  return wrapper ? { at: wrapper.index, wrapped: true } : { at: start.index, wrapped: false };
+}
+
+/**
+ * The layout of a pull request body: the criteria checklist sits in a `<details>` block that is closed by default, below
+ * the description. A body that holds the checklist unwrapped (opened before this layout) is wrapped; a wrapped one is unchanged.
+ * The markers of the block stay exactly as they were, so the checklist is read the same in both layouts.
+ */
+export function collapseAcceptanceCriteria(body: string): string {
+  const found = criteriaBlockStart(body);
+  if (!found || found.wrapped) return body;
+  const end = /^[ \t]*<!-- conveyor:acceptance-criteria:end -->[ \t]*\r?$/m.exec(body);
+  if (!end) return body;
+  const newline = body.includes("\r\n") ? "\r\n" : "\n";
+  const endAt = end.index + end[0].length;
+  const after = body.slice(endAt).replace(/^\r?\n/, "");
+  const before = body.slice(0, found.at);
+  const tail = after.length > 0 ? `${newline}${after}` : newline;
+  return `${before}<details>${newline}${CHECKLIST_SUMMARY}${newline}${newline}${body.slice(found.at, endAt)}${newline}${newline}</details>${tail}`;
+}
+
 function upsertInto(body: string, name: ManagedSectionName, content: string, newline: string): string {
   const parsed = parseManagedSections(body);
   const starts = [...body.matchAll(new RegExp(`^[ \\t]*<!-- conveyor:${name}:start -->[ \\t]*\\r?$`, "gm"))];
@@ -195,7 +223,7 @@ function upsertInto(body: string, name: ManagedSectionName, content: string, new
 
   if (parsed.sections[name] === undefined) {
     if (name === "description") {
-      const criteria = /^[ \t]*<!-- conveyor:acceptance-criteria:start -->[ \t]*\r?$/gm.exec(body);
+      const criteria = criteriaBlockStart(body) ? { index: criteriaBlockStart(body)!.at } : undefined;
       const closing = /(?:^|\r\n|\n|\r)Closes #\d+[^\r\n]*(?:\r\n|\n|\r|$)/m.exec(body);
       const at = closing ? closing.index + closing[0].length : criteria?.index;
       if (at !== undefined) {

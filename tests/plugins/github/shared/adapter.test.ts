@@ -1116,3 +1116,52 @@ test("a refused request says GitHub's own reasons", () => {
   expect(refusalReasons("not json")).toBe("");
   expect(refusalReasons(JSON.stringify({ message: "Not Found" }))).toBe("");
 });
+
+/** A pull request whose body persists: a PATCH changes what the next GET returns. */
+class BodyTransport implements GitHubTransport {
+  body: string;
+  patches = 0;
+  constructor(body: string) { this.body = body; }
+  async request<T>(request: GitHubTransportRequest): Promise<T> {
+    if (request.method === "PATCH") { this.body = (request.body as { body: string }).body; this.patches += 1; }
+    return { number: 5, body: this.body } as T;
+  }
+}
+
+describe("GitHubAdapter pull request body layout", () => {
+  const CRITERIA = (mark: string) => `- [${mark}] First <!-- conveyor:criterion:AC-1 -->`;
+  const count = (text: string, part: string) => text.split(part).length - 1;
+
+  test("the pull request body opens with the description and collapses the checklist", async () => {
+    for (const order of ["description-first", "checklist-first"] as const) {
+      const transport = new BodyTransport("Closes #3\n\nHuman note.\n");
+      const adapter = new GitHubAdapter(transport, "conveyor");
+      const writes = [
+        () => adapter.setPullRequestDescription("o/r", 5, "What changed."),
+        () => adapter.setPullRequestChecklist("o/r", 5, CRITERIA(" ")),
+      ];
+      for (const write of order === "description-first" ? writes : writes.reverse()) await write();
+      const body = transport.body;
+      const details = body.indexOf("<details>");
+      const start = body.indexOf("<!-- conveyor:acceptance-criteria:start -->");
+      const end = body.indexOf("<!-- conveyor:acceptance-criteria:end -->");
+      expect(body.indexOf("<!-- conveyor:description:start -->")).toBeGreaterThan(-1);
+      expect(body.indexOf("<!-- conveyor:description:end -->")).toBeLessThan(details);
+      expect(details).toBeLessThan(start);
+      expect(end).toBeLessThan(body.indexOf("</details>"));
+      expect(body).not.toMatch(/<details[^>]*open/);
+      expect(body).toContain("Closes #3");
+      expect(body).toContain("Human note.");
+    }
+    const transport = new BodyTransport("Closes #3\n");
+    const adapter = new GitHubAdapter(transport, "conveyor");
+    await adapter.setPullRequestDescription("o/r", 5, "What changed.");
+    await adapter.setPullRequestChecklist("o/r", 5, CRITERIA(" "));
+    await adapter.setPullRequestChecklist("o/r", 5, CRITERIA("x"));
+    expect(count(transport.body, "<details>")).toBe(1);
+    expect(count(transport.body, "</details>")).toBe(1);
+    expect(count(transport.body, "conveyor:acceptance-criteria:start")).toBe(1);
+    expect(transport.body).toContain("- [x] First");
+    expect(transport.body).not.toContain("- [ ] First");
+  });
+});

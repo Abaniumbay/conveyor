@@ -149,7 +149,7 @@ describe("a blocked agent result under the real stage executor", () => {
     expect(h.journal.getCursor("i1")).toBeNull();
     expect(h.returns()).toBe(1);
     expect(h.runs()).toBe(1);
-    expect(h.notes.at(-1)).toContain("returning to implementation");
+    expect(h.notes.at(-1)).toContain("returning to Implementation");
   });
 
   test("failing tests in the implementation stage become a correction to the same stage", async () => {

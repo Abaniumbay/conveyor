@@ -325,7 +325,7 @@ repositories:
       { actor: "You", message: "Preserve the existing API." },
       {
         actor: "Conveyor",
-        message: "Implementation started — Implementer (Senior Developer).",
+        message: "Implementation started with Implementer, Senior Developer.",
       },
       {
         actor: "Implementer",

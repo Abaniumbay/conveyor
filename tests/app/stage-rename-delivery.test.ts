@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse, stringify } from "yaml";
 
+import { StatusCommentWriter } from "../../src/app/status-comments";
+import { stageName } from "../../src/config/stage-name";
 import { buildFindingReport } from "../../src/app/finding-report";
 import { loadConfig } from "../../src/config/load";
 import { createTaskRegistry } from "../../src/tasks/catalogue";
@@ -264,5 +266,45 @@ describe("AC-30.2: the packaged legacy pipelines, loaded unchanged, keep the rol
     await w.drive(40, () => w.store.getStageState("issue")?.status === "error");
     expect(w.store.listStageTransitions("issue").some((transition) => transition.kind === "correction")).toBe(false);
     expect(w.store.getStageState("issue")).toMatchObject({ stageId: "implementation", status: "error" });
+  });
+});
+
+describe("AC-3.4 and AC-4.2: what Conveyor writes names stages as the board does and has no emoji", () => {
+  test("AC-3.4 and AC-4.2: conversation messages and the status comment use board names and no emoji", async () => {
+    const w = await open({
+      renameStages: { quality: "ci-gate" },
+      stageDisplayNames: { review: "Code review" },
+      pushOnReturn: true,
+      review: ({ count }) => count === 1 ? CHANGES : undefined,
+    });
+    expect(await finish(w)).toEqual({ stage: "cleanup", state: "done" });
+    const messages = w.store.listConversationMessages("issue", 200).filter((message) => message.actorType === "conveyor").map((message) => message.message);
+    const all = messages.join("\n");
+    expect(all).toContain("CI Gate completed");
+    expect(all).toContain("Code review completed");
+    const failure = messages.find((message) => message.startsWith("Code review check failed"));
+    expect(failure).toMatch(/returning to Implementation/);
+    expect(all).not.toContain("Ci Gate");
+    expect(all).not.toContain("ci-gate");
+    expect(all).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+    for (const text of messages) expect(text).not.toMatch(/\p{Extended_Pictographic}/u);
+    // The status comment as the service's writer renders it for the item, over the real store and configuration.
+    const written: string[] = [];
+    const writer = new StatusCommentWriter({
+      config: { labels: { enrollment: "conveyor" }, repositories: { conveyor: { source: "github", address: "owner/conveyor" } } },
+      store: w.store,
+      source: () => ({ upsertStatusComment: async (_address, _number, markdown) => { written.push(markdown); return 1; } }),
+      refreshChangeHead: async () => {},
+      criteria: () => [{ text: "It works", approved: true }],
+      status: () => null,
+      stageName: (repositoryId, stageId) => stageName(w.config, repositoryId, stageId),
+      stopReason: () => null,
+      stopExplanation: () => null,
+    });
+    w.store.setIssueProjection("issue", { stage: "review", state: "active", warning: null });
+    await writer.update("issue");
+    expect(written).toHaveLength(1);
+    expect(written[0]).toContain("Stage: Code review");
+    expect(written[0]).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 });

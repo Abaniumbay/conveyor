@@ -6,6 +6,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { ConveyorConfig } from "../config/load";
+import { stageName } from "../config/stage-name";
 import { evaluateIssueState, preservedLabels } from "../core/issue-state";
 import { RepositoryPausedError } from "../core/repository-pause";
 import type { ConversationStore, EventStore, ItemStore, JournalStore, RunLogStore } from "../db/ports";
@@ -383,7 +384,7 @@ export class ItemRetries {
       store.appendConversationMessage({
         issueId, runId: null, stageId, actorType: "conveyor", actorId: "conveyor",
         actorName: "Conveyor", actorTitle: "Orchestrator",
-        message: status === "started" ? `Started ${stageId} after retry.` : `Queued ${stageId} after retry. The existing worktree and run history are retained.`,
+        message: status === "started" ? `Started ${stageName(config, issue.repositoryId, stageId)} after retry.` : `Queued ${stageName(config, issue.repositoryId, stageId)} after retry. The existing worktree and run history are retained.`,
       });
       return { status, stageId };
     } finally {

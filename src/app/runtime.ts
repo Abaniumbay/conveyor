@@ -31,6 +31,7 @@ import {
   conversationForPrompt,
   conveyorMessage,
   displayName,
+  stageName,
   failedEnvelope,
   finishRun,
   producerConversationMessage,
@@ -98,7 +99,7 @@ function issueFrom(context: ProducerContext | CheckContext): StoredIssue {
 }
 
 function verifierConversationMessage(
-  stageId: string,
+  stageName: string,
   phase: "enter" | "exit",
   result: CheckResult,
 ): string {
@@ -109,7 +110,7 @@ function verifierConversationMessage(
   const evidence = result.evidence.length > 0
     ? ` Evidence: ${sentence(result.evidence.join("; "), 700)}`
     : "";
-  return `${displayName(stageId)} ${phase} verification failed: ${reason}${fixes}${evidence}`;
+  return `${stageName} ${phase} verification failed: ${reason}${fixes}${evidence}`;
 }
 
 async function evidenceScript(
@@ -247,7 +248,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           issue.id,
           stage.id,
           null,
-          outcome ? outcome.summary : `${displayName(stage.id)} completed.`,
+          outcome ? outcome.summary : `${this.stageName(stage.id)} completed.`,
         );
         return {
           stageResult,
@@ -264,7 +265,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         if (error instanceof ExternalWaitError) {
           if (error.announcement) this.conveyorMessage(issue.id, stage.id, null, error.announcement);
         } else {
-          this.conveyorMessage(issue.id, stage.id, null, `${displayName(stage.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
+          this.conveyorMessage(issue.id, stage.id, null, `${this.stageName(stage.id)} failed: ${error instanceof Error ? error.message : String(error)}`);
         }
         throw error;
       }
@@ -278,7 +279,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
     try {
       let result: RunEnvelope;
       if (stage.run.type === "script") {
-        this.conveyorMessage(issue.id, stage.id, runId, `${displayName(stage.id)} script started.`);
+        this.conveyorMessage(issue.id, stage.id, runId, `${this.stageName(stage.id)} script started.`);
         result = await this.#jsonProcess({
           command: scriptCommand(stage.run.script, stage.run.interpreter),
           cwd: this.context.workspace?.path ?? this.context.repository.folder,
@@ -302,7 +303,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           issue.id,
           stage.id,
           runId,
-          `${displayName(stage.id)} started — ${agent.name ?? displayName(stage.run.agent)} (${agent.title ?? "AI Agent"}).`,
+          `${this.stageName(stage.id)} started with ${agent.name ?? displayName(stage.run.agent)}, ${agent.title ?? "AI Agent"}.`,
         );
         const lease = await this.mcp.create({
           runId,
@@ -361,14 +362,14 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           stage.id,
           runId,
           producerAgentId,
-          producerConversationMessage(stage.id, result),
+          producerConversationMessage(this.stageName(stage.id), result),
         );
       } else {
         this.conveyorMessage(
           issue.id,
           stage.id,
           runId,
-          `${displayName(stage.id)} script completed: ${sentence(result.stageResult.summary)}`,
+          `${this.stageName(stage.id)} script completed: ${sentence(result.stageResult.summary)}`,
         );
       }
       return result;
@@ -382,7 +383,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
         issue.id,
         stage.id,
         runId,
-        `${displayName(stage.id)} ${stage.run.type === "script" ? "script" : "runner"} failed: ${error instanceof Error ? error.message : String(error)}`,
+        `${this.stageName(stage.id)} ${stage.run.type === "script" ? "script" : "runner"} failed: ${error instanceof Error ? error.message : String(error)}`,
       );
       throw asInfrastructure(error);
     }
@@ -412,7 +413,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           issue.id,
           context.stageId,
           null,
-          `${displayName(context.stageId)} delivery refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+          `${this.stageName(context.stageId)} delivery refresh failed: ${error instanceof Error ? error.message : String(error)}`,
         );
         throw error;
       }
@@ -429,7 +430,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           repository: this.context.repository,
         }, scriptRunVariables(this.config, { repositoryId: this.context.repository.id, itemId: String(issue.id), stageId: context.stageId }));
       } catch (error) {
-        this.conveyorMessage(issue.id, context.stageId, null, `${displayName(context.stageId)} check script failed: ${error instanceof Error ? error.message : String(error)}`);
+        this.conveyorMessage(issue.id, context.stageId, null, `${this.stageName(context.stageId)} check script failed: ${error instanceof Error ? error.message : String(error)}`);
         throw error;
       }
     }
@@ -504,7 +505,7 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
           context.stageId,
           runId,
           definition.verifier,
-          verifierConversationMessage(context.stageId, phase, result),
+          verifierConversationMessage(this.stageName(context.stageId), phase, result),
         );
       }
       return result;
@@ -548,6 +549,11 @@ export class ConfiguredStageRuntime implements PipelineDependencies {
 
   private agentActor(agentId: string): { id: string; name: string; title: string } {
     return agentActor(this.config, agentId);
+  }
+
+  /** The name the board shows for a stage of this repository's pipeline. */
+  private stageName(stageId: string): string {
+    return stageName(this.config, this.context.repository.id, stageId);
   }
 
   private conveyorMessage(

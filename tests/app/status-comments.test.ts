@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { LiveIssueStatus } from "../../src/app/dashboard-sources";
+import { displayName } from "../../src/config/stage-name";
 import { StatusCommentWriter } from "../../src/app/status-comments";
 import { explainStop, fallbackSentence } from "../../src/core/stop-explanation";
 import { ConveyorStore } from "../../src/db/store";
@@ -45,6 +46,7 @@ async function writer(options: { labels?: string[]; upsert?: (call: Upsert) => P
     refreshChangeHead: async (stored) => { refreshed.push(stored.id); },
     criteria: () => [{ text: "Search finds issues by title", approved: true }],
     status: () => options.status ?? null,
+    stageName: (_repositoryId, stageId) => ({ review: "Code review" } as Record<string, string>)[stageId] ?? displayName(stageId),
     stopReason: () => options.stopReason ?? null,
     stopExplanation: (issueId) => explainStop(store, issueId),
   });
@@ -60,8 +62,23 @@ describe("status comments", () => {
     expect(upserts[0]!.address).toBe("owner/app");
     expect(upserts[0]!.issueNumber).toBe(1);
     expect(upserts[0]!.knownCommentId).toBeUndefined();
-    expect(upserts[0]!.markdown).toContain("build");
+    expect(upserts[0]!.markdown).toContain("Build");
     expect(upserts[0]!.markdown).toContain("Search finds issues by title");
+  });
+
+  test("the status comment names the stage by the board name", async () => {
+    for (const [stage, name] of [["ci-gate", "CI Gate"], ["review", "Code review"]] as const) {
+      const { comments, upserts, store } = await writer();
+      store.setIssueProjection("issue", { stage, state: "active", warning: null });
+      store.setStageState({ issueId: "issue", stageId: stage, status: "running", feedbackCycle: 0, configHash: "h" });
+      await comments.update("issue");
+      const markdown = upserts[0]!.markdown;
+      expect(markdown).toContain(`Stage: ${name} `);
+      expect(markdown).toContain(`${name} · running`);
+      expect(markdown).not.toContain("ci-gate");
+      expect(markdown).not.toContain("Ci Gate");
+      expect(markdown).not.toContain("Stage: review");
+    }
   });
 
   test("unchanged content is not written again", async () => {

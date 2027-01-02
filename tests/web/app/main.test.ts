@@ -690,7 +690,7 @@ describe("dashboard application", () => {
         await signIn(page, app.url);
         await page.locator(".issue-title", { hasText: "Before" }).click();
         await page.locator("dialog[open] [data-detail-tab='conversation']").click();
-        const entry = page.locator("dialog[open] .conversation-message", { hasText: "quality failed" }).locator(".markdown");
+        const entry = page.locator("dialog[open] .conversation-message", { hasText: "check failed" }).locator(".markdown");
         await entry.waitFor();
         const text = (await entry.textContent()) ?? "";
         for (const literal of [title, summary, "<b>bold</b>"]) expect(text).toContain(literal);

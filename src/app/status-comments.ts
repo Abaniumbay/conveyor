@@ -31,6 +31,8 @@ export interface StatusCommentDeps {
   criteria: (issue: StoredIssue) => ReadonlyArray<{ text: string; approved: boolean }>;
   /** Why the item waits or is queued now; null when it does neither. */
   status: (issue: StoredIssue) => LiveIssueStatus | null;
+  /** The name the board shows for a stage of the item's repository. */
+  stageName: (repositoryId: string, stageId: string) => string;
   /** The recorded reason of the item's latest stop. */
   stopReason: (issueId: string) => string | null;
   /** The explanation of the item's current stop, or null when it has none. */
@@ -129,12 +131,12 @@ export class StatusCommentWriter {
     const blocker = status || !STOPPED_ISSUE_STATES.has(issue.projectedState ?? "") ? null : this.#deps.stopReason(issue.id);
     const markdown = renderStatusComment({
       issue: { number: issue.sourceNumber, title: issue.title, state: issue.sourceState },
-      stage: issue.projectedStage ?? "unassigned",
+      stage: issue.projectedStage ? this.#deps.stageName(issue.repositoryId, issue.projectedStage) : "unassigned",
       state: issue.projectedState ?? "unknown",
       ...(status ? { status: statusCommentText(status) } : {}),
       ...(blocker ? { blocker } : {}),
       ...this.#explanationOf(issue, status !== null),
-      ...(stageState ? { activity: `${stageState.stageId} · ${stageState.status}` } : {}),
+      ...(stageState ? { activity: `${this.#deps.stageName(issue.repositoryId, stageState.stageId)} · ${stageState.status}` } : {}),
       acceptanceCriteria,
       children,
       dependencies,

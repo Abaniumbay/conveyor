@@ -167,7 +167,7 @@ repositories:
     ]);
     expect(labels).toEqual([["conveyor", "conveyor:implementation"]]);
     expect(store.listConversationMessages("issue").map((message) => [message.actorName, message.stageId, message.message])).toContainEqual(
-      ["Conveyor", "refinement", "✅ Refinement completed. Next: Implementation."],
+      ["Conveyor", "refinement", "Refinement completed. Next: Implementation."],
     );
     expect(store.getStageState("issue")).toMatchObject({
       stageId: "implementation",
@@ -432,8 +432,9 @@ repositories:
     expect(store.listStageTransitions("issue-paused-transition")).toMatchObject([{ id: transition.id, status: "completed" }]);
     store.close();
   });
-  test("a completed stage names the next one, and the last one says the item is done", () => {
-    expect(stageAdvanceMessage("Merge", "Deploy")).toBe("✅ Merge completed. Next: Deploy.");
-    expect(stageAdvanceMessage("Cleanup", null)).toBe("✅ Cleanup completed. The item is done.");
+  test("the completion message starts with the stage name", () => {
+    expect(stageAdvanceMessage("Merge", "Deploy")).toBe("Merge completed. Next: Deploy.");
+    expect(stageAdvanceMessage("Cleanup", null)).toBe("Cleanup completed. The item is done.");
+    expect(stageAdvanceMessage("Merge", "Deploy") + stageAdvanceMessage("Cleanup", null)).not.toMatch(/\p{Extended_Pictographic}/u);
   });
 });

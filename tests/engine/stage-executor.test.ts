@@ -1,3 +1,4 @@
+import { displayName } from "../../src/config/stage-name";
 import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -206,7 +207,7 @@ function pipeline(...stages: CompiledStage[]): CompiledPipeline {
   return { id: "p", repositoryId: "repo-1", stages };
 }
 
-async function harness(options: { maxReturns?: number; fallbackMs?: (kind: WaitKind) => number | null; gates?: GateEvaluator } = {}) {
+async function harness(options: { stageName?: (id: string) => string; maxReturns?: number; fallbackMs?: (kind: WaitKind) => number | null; gates?: GateEvaluator } = {}) {
   const directory = await mkdtemp(path.join(tmpdir(), "conveyor-stage-"));
   directories.push(directory);
   const store = await ConveyorStore.open(path.join(directory, "conveyor.sqlite"));
@@ -239,6 +240,7 @@ async function harness(options: { maxReturns?: number; fallbackMs?: (kind: WaitK
     new StageExecutor({
       registry, journal: j, clock,
       notify: (m) => { notes.push(m); },
+      ...(options.stageName ? { stageName: options.stageName } : {}),
       setStatus: async (m) => { statuses.push(m); await onStatus(m); },
       manualGate: (input) => manualGate(input),
       manualGateWaiting: (input) => { manualGateWaits.push(input); },
@@ -784,6 +786,48 @@ describe("routing", () => {
     expect(outcome).toMatchObject({ kind: "stopped", state: "blocked", reason: "still red", feedbackCycles: 1 });
     expect(h.world.calls.filter((c) => c === "act")).toHaveLength(2);
     expect(h.notes).toHaveLength(2); // one retry, one stop
+  });
+
+  test("gate failure notes name the stage and the next step in words", async () => {
+    const names: Record<string, string> = { review: "Code review", implementation: "Build" };
+    const stageName = (id: string) => names[id] ?? displayName(id);
+    const failing = (h: Awaited<ReturnType<typeof harness>>, id: string, onFail: CompiledTask["onFail"], retries = 2) => {
+      h.world.checkResult.criterionTests = () => fail("Two criteria have no linked test.", { details: { n: 2 } });
+      return pipeline(
+        stage("implementation", [ct(h.registry, "act", "test.act")], [ct(h.registry, "gate0", "test.check")]),
+        stage(id, [], [ct(h.registry, "criterionTests", "test.check", { onFail })], retries),
+      );
+    };
+    const noIds = (note: string) => {
+      for (const id of ["criterionTests", "test.check", "ci-gate", "change.findingsResolved", "(gate)"]) expect(note).not.toContain(id);
+      expect(note).toContain("Two criteria have no linked test.");
+    };
+
+    const retry = await harness({ stageName });
+    retry.activate();
+    await retry.run(failing(retry, "ci-gate", null), "ci-gate");
+    expect(retry.notes[0]).toStartWith("CI Gate check failed (attempt 1 of 3), retrying:");
+    noIds(retry.notes[0]!);
+    const feedback = retry.journal.contextHistory("issue-1").map((row) => row.context.run.feedback).find(Boolean);
+    expect(feedback).toMatchObject({ message: "Two criteria have no linked test.", details: { n: 2 } });
+
+    const named = await harness({ stageName });
+    named.activate();
+    expect(await named.run(failing(named, "review", { return: "implementation" }), "review")).toMatchObject({ kind: "correction", targetStageId: "implementation" });
+    expect(named.notes[0]).toContain("Code review check failed, returning to Build:");
+    noIds(named.notes[0]!);
+
+    const unnamed = await harness();
+    unnamed.activate();
+    await unnamed.run(failing(unnamed, "ci-gate", { return: "implementation" }), "ci-gate");
+    expect(unnamed.notes[0]).toContain("CI Gate check failed, returning to Implementation:");
+    noIds(unnamed.notes[0]!);
+
+    const stopped = await harness({ stageName });
+    stopped.activate();
+    expect(await stopped.run(failing(stopped, "review", { stop: "blocked" }), "review")).toMatchObject({ kind: "stopped", state: "blocked" });
+    expect(stopped.notes[0]).toContain("Code review check failed, stopping as blocked:");
+    noIds(stopped.notes[0]!);
   });
 
   test("gate onFail return and stop, and result.route overriding the instance", async () => {
