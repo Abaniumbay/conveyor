@@ -181,6 +181,8 @@ export interface IssueCardViewModel {
   cost: string | null;
   duration: string | null;
   stateChangedAt: string | null;
+  /** The card's time: seconds and, while the item is active, the ISO moment they count from; without a moment the figure is fixed. */
+  stageTime?: { seconds: number; since?: string };
   waiting: IssueWaitingViewModel | null;
   /** Where its running step runs: the worker's name or "coordinator"; only with workers configured; null once it ended in a live patch. */
   machine?: string | null;
