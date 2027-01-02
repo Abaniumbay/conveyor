@@ -2550,6 +2550,7 @@ export class ConveyorService {
       retry: (itemId, note, returnStage, expectedStopId, feedback) => this.#retries.retry(itemId, note, "Recovery Operator", true, returnStage, { ...(expectedStopId === undefined ? {} : { expectedStopId }), ...(feedback === undefined ? {} : { feedback }) }),
       verifyHumanEvidence: (issueId, evidence) => this.#retries.verifyEvidence(issueId, evidence),
       answerQuestion: (questionId, answer, source, evidence) => this.answerQuestion(questionId, answer, source, evidence),
+      authorTrusted: (repositoryId, login) => new RepositoryActorTrust(itemSource).isTrusted({ address: config.repositories[repositoryId]!.address, login, extraTrustedLogins: config.repositories[repositoryId]!.extraTrustedLogins ?? [] }),
       itemHistory: (input) => this.#steering.itemHistory(input),
       createTrackingIssue: async (repositoryId, title, body) => {
         const repository = config.repositories[repositoryId]!;

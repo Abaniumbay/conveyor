@@ -64,10 +64,32 @@ const trackCauseInput = z.object({
   evidence: z.string().min(12).max(4_000), observation: observationInput.optional(), title: z.string().min(1).max(200).optional(),
 }).strict();
 const handOverInput = z.object({ itemId: z.string().min(1), reason: z.string().min(1).max(4_000), choices: z.string().min(1).max(2_000).optional() }).strict();
+/** The categories that always stay with the owner: the Operator hands such a question over instead of answering it. */
+export const OWNER_CATEGORIES = [
+  "deleting data", "spending money", "secrets and access", "changing what a feature does for its users", "a major dependency update", "a criterion marked [Manual]",
+] as const;
+
 const answerInput = z.object({
   questionId: z.string().min(1),
   answer: z.string().min(1).max(4_000),
-  evidence: z.string().min(12).max(4_000),
+  /** A quote of current source text or a person's message that decides the question. */
+  evidence: z.string().min(12).max(4_000).optional(),
+  /** Where the owner allowed it: why this option of the question is the right one, without a quote. */
+  reason: z.string().max(4_000).optional(),
+}).strict().superRefine((input, context) => {
+  if (input.evidence === undefined && input.reason === undefined) context.addIssue({ code: "custom", path: ["evidence"], message: "give a quote as evidence, or a reason for one of the question's options" });
+  if (input.evidence !== undefined && input.reason !== undefined) context.addIssue({ code: "custom", path: ["reason"], message: "give either a quote as evidence or a reason, not both" });
+});
+const handQuestionInput = z.object({
+  questionId: z.string().min(1),
+  category: z.enum(OWNER_CATEGORIES),
+  recommended: z.string().min(1).max(4_000),
+  reason: z.string().trim().min(1).max(4_000),
+}).strict();
+const approveDependencyInput = z.object({
+  itemId: z.string().min(1),
+  headSha: z.string().min(7),
+  reason: z.string().trim().min(1).max(4_000),
 }).strict();
 const scheduledOutcomeInput = z.object({
   itemId: z.string().min(1),
@@ -326,13 +348,44 @@ const handOver: TaskDefinition<unknown, z.infer<typeof handOverInput>, Deps> = {
 const answerQuestion: TaskDefinition<unknown, z.infer<typeof answerInput>, Deps> = {
   name: "operator.answerItemQuestion",
   kind: "tool",
-  description: "Answer an open question for a scheduled-check target only when the answer follows unambiguously from the quoted current source or recorded conversation evidence.",
+  description: "Answer an open question for a scheduled-check target only when the answer follows unambiguously from the quoted current source or recorded conversation evidence (`evidence`). Where the owner allowed it (`web.steering.recovery.decide.questions`), a question that has options can instead be answered with exactly one of them and a `reason`, without a quote; the answer is recorded as the Operator's. A question in a category that always stays with the owner is handed over with operator.handQuestionToOwner, never answered.",
   reads: [], writes: [], invalidates: [], input: answerInput, mutating: true,
   async run({ deps, input }) {
     if (!operator(deps).scheduled || !operator(deps).answerQuestion) throw new Error("operator.answerItemQuestion requires a scheduled Operator check");
-    await operator(deps).answerQuestion!(input!.questionId, input!.answer, input!.evidence);
+    const proof = input!.evidence !== undefined ? { evidence: input!.evidence } : { reason: input!.reason! };
+    await operator(deps).answerQuestion!(input!.questionId, input!.answer, proof);
     const result = { questionId: input!.questionId, action: "scheduled-answer", status: "answered" };
-    audit(deps, "scheduled-answer", { questionId: input!.questionId, evidence: input!.evidence }, result);
+    audit(deps, "scheduled-answer", { questionId: input!.questionId, ...proof }, result);
+    return pass(result);
+  },
+};
+
+function decision(deps: Deps, name: string): NonNullable<NonNullable<Deps["operator"]>["decide"]> {
+  const facade = operator(deps).decide;
+  if (!facade) throw new Error(`${name} requires an Operator run the owner allowed to decide (web.steering.recovery.decide)`);
+  return facade;
+}
+
+const handQuestionToOwner: TaskDefinition<unknown, z.infer<typeof handQuestionInput>, Deps> = {
+  name: "operator.handQuestionToOwner",
+  kind: "tool",
+  description: `Hand an open question over as the owner's, naming exactly one category that keeps it theirs (${OWNER_CATEGORIES.join("; ")}) and the option you recommend. The question stays open and the owner sees the category and your recommendation with it; nothing is answered.`,
+  reads: [], writes: [], invalidates: [], input: handQuestionInput, mutating: true,
+  async run({ deps, input }) {
+    const result = { questionId: input!.questionId, action: "hand-question-to-owner", ...await decision(deps, "operator.handQuestionToOwner").handQuestionToOwner(input!) };
+    audit(deps, "hand-question-to-owner", { questionId: input!.questionId, category: input!.category }, result);
+    return pass(result);
+  },
+};
+
+const approveDependencyUpdate: TaskDefinition<unknown, z.infer<typeof approveDependencyInput>, Deps> = {
+  name: "operator.approveDependencyUpdate",
+  kind: "tool",
+  description: "Approve the change head a protected-paths gate waits on, for an item whose only protected changes are a small dependency update. Conveyor itself reads the manifests and lock files of the head, the package registry and the required checks, and approves only when every changed protected file is a supported manifest or lock file, no direct dependency was added, every version change is within `web.steering.recovery.decide.dependencyUpdates` and old enough (`minPackageAge`), and every required check is green; your reason is recorded, never trusted. The approval covers only `headSha`, the head the gate waits on; a major update always waits for the owner.",
+  reads: [], writes: [], invalidates: [], input: approveDependencyInput, mutating: true,
+  async run({ deps, input }) {
+    const result = { itemId: input!.itemId, action: "approve-dependency-update", ...await decision(deps, "operator.approveDependencyUpdate").approveDependencyUpdate(input!) };
+    audit(deps, "approve-dependency-update", { itemId: input!.itemId, headSha: input!.headSha }, result);
     return pass(result);
   },
 };
@@ -411,6 +464,8 @@ export const OPERATOR_STEERING_TOOLS = new Set([
   "operator.moveBacklogItem",
   "operator.retryStoppedItem",
   "operator.answerItemQuestion",
+  "operator.handQuestionToOwner",
+  "operator.approveDependencyUpdate",
   "operator.reportStoppedItemOutcome",
   "operator.recordStopExplanation",
   "operator.getFailureLog",
@@ -433,6 +488,8 @@ export const operatorGroup = defineGroup<OperatorTaskDeps>("operator", [
   moveBacklog,
   scheduledRetry,
   answerQuestion,
+  handQuestionToOwner,
+  approveDependencyUpdate,
   reportStoppedItemOutcome,
   recordStopExplanation,
   getFailureLog,
