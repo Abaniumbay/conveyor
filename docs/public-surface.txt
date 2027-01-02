@@ -9,6 +9,7 @@ builtin instructions/omid.md
 builtin instructions/reviewer.md
 builtin instructions/test-planner.md
 builtin instructions/work-breakdown.md
+builtin instructions/writing-rules.md
 builtin pipelines.yaml
 builtin providers.yaml
 builtin scripts/cases.js

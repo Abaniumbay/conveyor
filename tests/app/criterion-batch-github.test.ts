@@ -68,7 +68,11 @@ const prBody = (checked: readonly string[] = [], intro = INTRO, footer = "") => 
   return upsertManagedSection(body, "acceptance-criteria", checklist(checked), parseManagedSections(body).revision) + footer;
 };
 const sectionOf = (body: string) => parseManagedSections(body).sections["acceptance-criteria"]!;
-const withoutSection = (body: string) => body.replace(/<!-- conveyor:acceptance-criteria:start -->[\s\S]*<!-- conveyor:acceptance-criteria:end -->/, "");
+// The checklist, and the closed details block Conveyor puts around it when it writes the body.
+const withoutSection = (body: string) => body
+  .replace(/<!-- conveyor:acceptance-criteria:start -->[\s\S]*<!-- conveyor:acceptance-criteria:end -->/, "")
+  .replace(/<details>\n<summary>Acceptance criteria<\/summary>\n\n\n\n<\/details>\n?/, "")
+  .replace(/\n{3,}/g, "\n\n");
 const checkedIn = (body: string) => Object.fromEntries(CRITERIA.map(({ id }) => [id, new RegExp(`- \\[x\\] .*conveyor:criterion:${id} -->`).test(sectionOf(body))]));
 
 interface Setup { tasks?: string[]; pullBody?: string; approved?: string[]; headSha?: string }
